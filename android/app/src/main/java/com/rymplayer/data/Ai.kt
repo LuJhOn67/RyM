@@ -182,7 +182,7 @@ object Ai {
     @Volatile var status = ""
         private set
 
-    private val http = OkHttpClient.Builder().callTimeout(40, TimeUnit.SECONDS).build()
+    private val http = OkHttpClient.Builder().callTimeout(60, TimeUnit.SECONDS).connectTimeout(10, TimeUnit.SECONDS).build()
 
     /** One question: the model's answer as text. Automatic: when the provider says the model is
      *  gone, another is picked from its list and asked once more. */
@@ -222,21 +222,36 @@ object Ai {
             w
         }
         if (wait > 0) delay(wait)
+        // Faster and lighter: little thinking (the questions are simple sorting), a short answer, and
+        // JSON only when JSON is asked for. A provider that refuses one of these is asked without them.
+        val extras = s.provider !in extrasOff
         val body = JSONObject()
             .put("model", s.model)
             .put("temperature", 0.3)
             .put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", system)).put(JSONObject().put("role", "user").put("content", user)))
+        if (extras) {
+            body.put("max_tokens", 2000)
+            if ("JSON" in system) body.put("response_format", JSONObject().put("type", "json_object"))
+            if (s.provider == Provider.Gemini || s.provider == Provider.Groq) body.put("reasoning_effort", "low")
+        }
         val req = Request.Builder().url("${s.base}/chat/completions")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .apply { s.key?.let { header("Authorization", "Bearer $it") } }
             .apply { if (s.provider == Provider.OpenRouter) header("X-Title", "RyM") }
             .build()
         val started = System.currentTimeMillis()
-        return withContext(Dispatchers.IO) {
-            http.newCall(req).execute().use { r ->
+        val refused = withContext(Dispatchers.IO) {
+            // A timeout or a lost connection: like a busy model (the next one, or once more), with the real reason.
+            val r = try { http.newCall(req).execute() } catch (e: java.io.IOException) {
+                status = "${s.provider.title}: ${e.javaClass.simpleName}: ${e.message.orEmpty()}"
+                throw Busy(status)
+            }
+            r.use {
                 val text = r.body?.string().orEmpty()
                 if (!r.isSuccessful) {
                     val why = runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrNull() ?: text.take(160)
+                    // One of the extras refused: never sent to this provider again, and asked at once without.
+                    if (extras && r.code == 400 && refusesExtras(why)) return@withContext null
                     status = "${s.provider.title} ${r.code}: $why"
                     if (modelBusy(r.code, why)) throw Busy(status)
                     if (modelGone(r.code, why)) throw Gone(r.code, status)
@@ -247,6 +262,21 @@ object Ai {
                 answer
             }
         }
+        if (refused == null) {
+            extrasOff += s.provider
+            synchronized(this) { used = (used - 1).coerceAtLeast(0); last = 0 }
+            return ask(s, system, user)
+        }
+        return refused
+    }
+
+    /** Providers that refused the extras (thinking, length, JSON mode): asked without them. */
+    private val extrasOff = java.util.Collections.synchronizedSet(HashSet<Provider>())
+
+    /** A 400 about one of the extras. */
+    fun refusesExtras(why: String): Boolean {
+        val w = why.lowercase()
+        return listOf("reasoning", "response_format", "max_tokens", "json_object", "unknown name", "unrecognized", "not supported", "unsupported").any { it in w }
     }
 
     /** The JSON in a model's answer (it may come in a ```json fence, or with words around it). */

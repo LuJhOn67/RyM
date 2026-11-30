@@ -49,6 +49,8 @@ class AiTest {
         assertTrue(!Ai.modelGone(429, "Rate limit reached"))
         assertTrue(Ai.modelBusy(503, "This model is currently experiencing high demand. Please try again later."))
         assertTrue(!Ai.modelBusy(400, "API key not valid"))
+        assertTrue(Ai.refusesExtras("Invalid JSON payload received. Unknown name \"reasoning_effort\": Cannot find field."))
+        assertTrue(!Ai.refusesExtras("API key not valid. Please pass a valid API key."))
     }
 
     @Test

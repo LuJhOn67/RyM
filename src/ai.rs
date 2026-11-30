@@ -330,7 +330,7 @@ fn note(text: String) {
 
 fn http() -> &'static reqwest::Client {
     static C: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    C.get_or_init(|| reqwest::Client::builder().timeout(Duration::from_secs(40)).build().unwrap_or_default())
+    C.get_or_init(|| reqwest::Client::builder().timeout(Duration::from_secs(60)).connect_timeout(Duration::from_secs(10)).build().unwrap_or_default())
 }
 
 /// One question: the model's answer as text. Automatic: when the provider says the model is
@@ -349,7 +349,7 @@ pub async fn chat(s: &Settings, system: &str, user: &str) -> Result<String> {
             if s.auto {
                 mark_busy(&first.model);
                 let again = resolved(s, Some(&first.model)).await.map_err(|_| anyhow!("{} {code}: {why}", s.provider.name()))?;
-                let answer = ask(&again, system, user).await.map_err(anyhow::Error::from)?;
+                let answer = ask(&again, system, user).await.map_err(|e| anyhow!("{}: {why}; {}", first.model, anyhow::Error::from(e)))?;
                 note(format!("{} · {} {}", status(), first.model, crate::i18n::tr("was busy: another model answered")));
                 Ok(answer)
             } else {
@@ -372,7 +372,8 @@ use AskError::Gone;
 impl From<AskError> for anyhow::Error {
     fn from(e: AskError) -> Self {
         match e {
-            AskError::Gone(code, why) | AskError::Busy(code, why) => anyhow!("{code}: {why}"),
+            AskError::Gone(code, why) | AskError::Busy(code, why) if code > 0 => anyhow!("{code}: {why}"),
+            AskError::Gone(_, why) | AskError::Busy(_, why) => anyhow!("{why}"),
             AskError::Other(e) => e,
         }
     }
@@ -415,7 +416,10 @@ async fn ask(s: &Settings, system: &str, user: &str) -> std::result::Result<Stri
     if !wait.is_zero() {
         tokio::time::sleep(wait).await;
     }
-    let body = json!({
+    // Faster and lighter: little thinking (the questions are simple sorting), a short answer, and
+    // JSON only when JSON is asked for. A provider that refuses one of these is asked without them.
+    let extras = !EXTRAS_OFF.lock().map(|o| o.contains(&s.provider.name())).unwrap_or(false);
+    let mut body = json!({
         "model": s.model,
         "temperature": 0.3,
         "messages": [
@@ -423,6 +427,15 @@ async fn ask(s: &Settings, system: &str, user: &str) -> std::result::Result<Stri
             { "role": "user", "content": user },
         ],
     });
+    if extras {
+        body["max_tokens"] = json!(2000);
+        if system.contains("JSON") {
+            body["response_format"] = json!({ "type": "json_object" });
+        }
+        if matches!(s.provider, Provider::Gemini | Provider::Groq) {
+            body["reasoning_effort"] = json!("low");
+        }
+    }
     let mut req = http().post(format!("{}/chat/completions", s.base)).json(&body);
     if let Some(k) = &s.key {
         req = req.bearer_auth(k);
@@ -431,17 +444,30 @@ async fn ask(s: &Settings, system: &str, user: &str) -> std::result::Result<Stri
         req = req.header("X-Title", "RyM");
     }
     let started = Instant::now();
-    let resp = req.send().await.map_err(|e| {
-        note(format!("{}: {e}", s.provider.name()));
-        AskError::Other(anyhow!("{}: {e}", s.provider.name()))
-    })?;
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            // The real reason (a timeout, the connection cut...), not just "error sending request".
+            let why = cause_of(&e);
+            note(format!("{}: {why}", s.provider.name()));
+            // A timeout or a lost connection: like a busy model (the next one, or once more).
+            return Err(if e.is_timeout() || e.is_connect() || e.is_request() { AskError::Busy(0, why) } else { AskError::Other(anyhow!("{}: {why}", s.provider.name())) });
+        }
+    };
     let code = resp.status();
-    let text = resp.text().await?;
+    let text = resp.text().await.map_err(|e| AskError::Busy(0, cause_of(&e)))?;
     if !code.is_success() {
         let why = serde_json::from_str::<Value>(&text)
             .ok()
             .and_then(|v| v.pointer("/error/message").or_else(|| v.pointer("/0/error/message")).and_then(Value::as_str).map(str::to_string))
             .unwrap_or_else(|| text.chars().take(160).collect());
+        // One of the extras refused: never sent to this provider again, and asked at once without.
+        if extras && code.as_u16() == 400 && refuses_extras(&why) {
+            if let Ok(mut o) = EXTRAS_OFF.lock() {
+                o.push(s.provider.name());
+            }
+            return Box::pin(ask_again(s, system, user)).await;
+        }
         note(format!("{} {}: {why}", s.provider.name(), code.as_u16()));
         if model_busy(code.as_u16(), &why) {
             return Err(AskError::Busy(code.as_u16(), why));
@@ -455,6 +481,38 @@ async fn ask(s: &Settings, system: &str, user: &str) -> std::result::Result<Stri
     let answer = v.pointer("/choices/0/message/content").and_then(Value::as_str).ok_or_else(|| AskError::Other(anyhow!("no answer in the reply")))?.to_string();
     note(format!("{} · {} · {:.1} s", s.provider.name(), s.model, started.elapsed().as_secs_f32()));
     Ok(answer)
+}
+
+/// Providers that refused the extras (thinking, length, JSON mode): asked without them.
+static EXTRAS_OFF: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// A 400 about one of the extras.
+fn refuses_extras(why: &str) -> bool {
+    let w = why.to_lowercase();
+    ["reasoning", "response_format", "max_tokens", "json_object", "unknown name", "unrecognized", "not supported", "unsupported"].iter().any(|x| w.contains(x))
+}
+
+/// [`ask`] once more (after the extras were turned off), without the gap or the day's count.
+async fn ask_again(s: &Settings, system: &str, user: &str) -> std::result::Result<String, AskError> {
+    if let Ok(mut b) = BUDGET.lock() {
+        b.used = b.used.saturating_sub(1);
+        b.last = None;
+    }
+    ask(s, system, user).await
+}
+
+/// An error and the errors under it ("error sending request: operation timed out").
+fn cause_of(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut parts = vec![e.to_string()];
+    let mut at = e.source();
+    while let Some(inner) = at {
+        let t = inner.to_string();
+        if !parts.iter().any(|p| p.contains(&t)) {
+            parts.push(t);
+        }
+        at = inner.source();
+    }
+    parts.join(": ")
 }
 
 /// The JSON in a model's answer (it may come in a ```json fence, or with words around it).
@@ -737,6 +795,8 @@ mod tests {
         assert!(!model_gone(429, "Rate limit reached"));
         assert!(model_busy(503, "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later."));
         assert!(!model_busy(400, "API key not valid"));
+        assert!(refuses_extras("Invalid JSON payload received. Unknown name \"reasoning_effort\": Cannot find field."));
+        assert!(!refuses_extras("API key not valid. Please pass a valid API key."));
     }
 
     #[test]
