@@ -45,22 +45,42 @@ object Downloads {
         } else prefs.edit().remove("download_tree").apply()
     }
 
-    /** Saved songs, newest first. Files the user deleted are left out. */
-    fun list(ctx: Context): List<Track> =
+    /**
+     * Saved songs, newest first. Files the user deleted are left out. Off the main thread: each
+     * file is checked by opening it, a call to Android that's slow on some phones (a Xiaomi froze
+     * past 5 seconds with many songs, and Android closed RyM).
+     */
+    suspend fun list(ctx: Context): List<Track> = withContext(Dispatchers.IO) {
         prefs(ctx).all.mapNotNull { (id, v) ->
             val j = runCatching { Json.parseToJsonElement(v as String) }.getOrNull() ?: return@mapNotNull null
             val at = j.at("at")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() } ?: 0L
             at to Track(id, j.at("title").str.orEmpty(), j.at("artist").str.orEmpty(), j.at("album").str.orEmpty(), j.at("duration").str.orEmpty(), j.at("thumb").str)
         }.sortedByDescending { it.first }.map { it.second }.filter { uriFor(ctx, it.videoId) != null }
+    }
 
-    /** The saved file for a song, if it's still there. */
+    /** Files found there lately (song id -> file, when): not opened again for 10 minutes. */
+    private val seen = java.util.concurrent.ConcurrentHashMap<String, Pair<Uri, Long>>()
+    private const val SEEN_FOR_MS = 10 * 60 * 1000L
+
+    /**
+     * The saved file for a song, if it's still there. A song never saved answers at once; a saved
+     * one is opened to see it's there (a call to Android: callers keep it off the main thread).
+     */
     fun uriFor(ctx: Context, videoId: String): Uri? {
         val raw = prefs(ctx).getString(videoId, null) ?: return null
         val uri = runCatching { Json.parseToJsonElement(raw).at("uri").str }.getOrNull()?.let(Uri::parse) ?: return null
+        val now = System.currentTimeMillis()
+        seen[videoId]?.let { (u, at) -> if (u == uri && now - at < SEEN_FOR_MS) return uri }
         val exists = runCatching { ctx.contentResolver.openFileDescriptor(uri, "r")?.close() != null }.getOrDefault(false)
-        if (!exists) prefs(ctx).edit().remove(videoId).apply()
+        if (exists) seen[videoId] = uri to now else {
+            seen.remove(videoId)
+            prefs(ctx).edit().remove(videoId).apply()
+        }
         return uri.takeIf { exists }
     }
+
+    /** [uriFor] off the main thread, for the player. */
+    suspend fun uriForAsync(ctx: Context, videoId: String): Uri? = withContext(Dispatchers.IO) { uriFor(ctx, videoId) }
 
     /** Downloads a song into Music/RymPlayer; returns the file name. */
     /**

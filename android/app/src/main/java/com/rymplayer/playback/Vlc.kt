@@ -20,7 +20,7 @@ object Vlc {
 
     /** Opens the song in VLC. Throws when there's no link or VLC can't take it. */
     suspend fun open(ctx: Context, t: Track) {
-        val uri = Downloads.uriFor(ctx, t.videoId) ?: Uri.parse(Streams.streamLink(t.videoId))
+        val uri = Downloads.uriForAsync(ctx, t.videoId) ?: Uri.parse(Streams.streamLink(t.videoId))
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, "audio/*")
             .setPackage(PACKAGE)

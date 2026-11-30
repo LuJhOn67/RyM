@@ -342,7 +342,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
         if (again) return
         previewing = t.videoId
         previewJob = scope.launch {
-            val url = Downloads.uriFor(context, t.videoId)?.toString()
+            val url = Downloads.uriForAsync(context, t.videoId)?.toString()
                 ?: runCatching { Streams.playable(context, t.videoId) }.getOrNull()
             if (url == null || ".m3u8" in url) {
                 previewing = null
@@ -422,11 +422,11 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
             }
             // A downloaded song plays from Music/RymPlayer; then the Archive's FLAC when lossless is
             // preferred and it has the song; others stream (or play from the cache).
-            val flac = if (preferLossless && com.rymplayer.data.isYouTube(t.videoId) && Downloads.uriFor(context, t.videoId) == null)
+            val flac = if (preferLossless && com.rymplayer.data.isYouTube(t.videoId) && Downloads.uriForAsync(context, t.videoId) == null)
                 kotlinx.coroutines.withTimeoutOrNull(8000) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.rymplayer.data.Lossless.find(t) } }
             else null
             lossless = flac != null
-            val url = flac ?: Downloads.uriFor(context, t.videoId)?.toString()
+            val url = flac ?: Downloads.uriForAsync(context, t.videoId)?.toString()
                 ?: runCatching { Streams.playable(context, t.videoId) }
                     .onFailure { if (it !is kotlinx.coroutines.CancellationException) message = "${com.rymplayer.tr("Can't play")}: ${it.message}" }
                     .getOrNull()
@@ -477,7 +477,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
         val i = index + 1
         val t = queue.getOrNull(i) ?: return null
         if (useVlc && Vlc.installed(context)) return null
-        val url = Downloads.uriFor(context, t.videoId)?.toString()
+        val url = Downloads.uriForAsync(context, t.videoId)?.toString()
             ?: runCatching { Streams.playable(context, t.videoId) }.getOrNull()
             ?: return null
         if (index + 1 != i || queue.getOrNull(i)?.videoId != t.videoId) return null
