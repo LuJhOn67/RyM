@@ -224,6 +224,35 @@ fun MiniPlayer(vm: AppViewModel, tint: Color) {
         }
         return
     }
+    if (vm.materialTheme) {
+        // RyM Material: a rounded card in the scheme's secondary container, its text and buttons on it.
+        val on = MaterialTheme.colorScheme.onSecondaryContainer
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.secondaryContainer).miniGestures(vm, t),
+        ) {
+            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Cover(t.thumb, 46.dp, 120, 12.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Marquee(t.title, 15, FontWeight.SemiBold, on)
+                    Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = on.copy(alpha = 0.75f), fontSize = 13.sp)
+                }
+                PlayPause(vm, 28, on)
+                IconButton(p::next) { Icon(Icons.Default.SkipNext, tr("Next"), tint = on) }
+            }
+            val dur = p.duration
+            LinearProgressIndicator(
+                progress = { played(p.position, dur) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = on.copy(alpha = 0.15f),
+                drawStopIndicator = {},
+            )
+            Spacer(Modifier.height(6.dp))
+        }
+        return
+    }
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).clip(RoundedCornerShape(14.dp))
             .background(lerp(Color(0xFF1C1C21), tint, 0.35f)).miniGestures(vm, t),
@@ -250,13 +279,13 @@ fun MiniPlayer(vm: AppViewModel, tint: Color) {
 }
 
 @Composable
-private fun PlayPause(vm: AppViewModel, size: Int) {
+private fun PlayPause(vm: AppViewModel, size: Int, tint: Color = Color.White) {
     val p = vm.player
     if (p.loading) {
-        CircularProgressIndicator(Modifier.size((size + 14).dp).padding(8.dp), strokeWidth = 2.dp, color = Color.White)
+        CircularProgressIndicator(Modifier.size((size + 14).dp).padding(8.dp), strokeWidth = 2.dp, color = tint)
     } else {
         IconButton(p::toggle) {
-            Icon(if (p.playing) Icons.Default.Pause else Icons.Default.PlayArrow, tr(if (p.playing) "Pause" else "Play"), tint = Color.White, modifier = Modifier.size(size.dp))
+            Icon(if (p.playing) Icons.Default.Pause else Icons.Default.PlayArrow, tr(if (p.playing) "Pause" else "Play"), tint = tint, modifier = Modifier.size(size.dp))
         }
     }
 }
@@ -265,6 +294,11 @@ private enum class Panel { Cover, Lyrics, Queue }
 
 @Composable
 fun FullPlayer(vm: AppViewModel, coverTint: Color) {
+    // The player is always dark: light status bar icons while it's open, even in a light theme.
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        fullPlayerUp = true
+        onDispose { fullPlayerUp = false }
+    }
     // Remorse: the cover's color goes grey everywhere in the player.
     val tint = if (vm.colors?.muted == true) lerp(coverTint, Color(0xFF2A2F38), 0.7f) else coverTint
     val p = vm.player

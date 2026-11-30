@@ -98,6 +98,9 @@ val Accent = Color(0xFFFF2D55)
 /** The dimmer text's color: light grey, or RyM Material's own (it can be a light theme). */
 var themeDim by androidx.compose.runtime.mutableStateOf(Color(0xFFAAAAAA))
 
+/** The full player is open (always dark: the status bar's icons stay light over it). */
+var fullPlayerUp by androidx.compose.runtime.mutableStateOf(false)
+
 /** RyM Material is on (its cards take Material's surface colors). */
 var themeMaterial by androidx.compose.runtime.mutableStateOf(false)
 val Dim: Color get() = themeDim
@@ -212,6 +215,7 @@ fun RymTheme(ytm: Boolean = false, colors: com.rymplayer.data.Themes.Theme? = nu
     // RyM Material: the pages, the dim text and the status bar's icons follow its (maybe light) scheme.
     themeDim = m3?.first?.onSurfaceVariant ?: Color(0xFFAAAAAA)
     val view = androidx.compose.ui.platform.LocalView.current
+    val playerUp = fullPlayerUp
     androidx.compose.runtime.SideEffect {
         themeBg = m3?.first?.background ?: colors?.let { hex(it.bg) }
         themeCut = m3 == null && colors?.cut == true
@@ -219,7 +223,7 @@ fun RymTheme(ytm: Boolean = false, colors: com.rymplayer.data.Themes.Theme? = nu
         val window = (view.context as? android.app.Activity)?.window
         if (window != null && !view.isInEditMode) {
             val bars = androidx.core.view.WindowCompat.getInsetsController(window, view)
-            val light = m3 != null && !m3.second
+            val light = m3 != null && !m3.second && !playerUp
             bars.isAppearanceLightStatusBars = light
             bars.isAppearanceLightNavigationBars = light
         }

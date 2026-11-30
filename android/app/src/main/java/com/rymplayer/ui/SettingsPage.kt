@@ -751,6 +751,10 @@ private fun MaterialColorSettings(vm: AppViewModel) {
         val start = androidx.compose.runtime.remember(vm.m3Source) { m.hueOf(vm.m3Seed) }
         var hue by androidx.compose.runtime.remember(start) { androidx.compose.runtime.mutableFloatStateOf(start.first) }
         var colorful by androidx.compose.runtime.remember(start) { androidx.compose.runtime.mutableFloatStateOf(start.second) }
+        // A color picked another way (a swatch, a code): the sliders move to it.
+        androidx.compose.runtime.LaunchedEffect(vm.m3Seed) {
+            if (m.fromHue(hue, colorful) != vm.m3Seed) m.hueOf(vm.m3Seed).let { (h, k) -> hue = h; colorful = k }
+        }
         val live = Color(m.fromHue(hue, colorful))
         val sliderColors = androidx.compose.material3.SliderDefaults.colors(thumbColor = live, activeTrackColor = live)
         Text(tr("Hue"), fontSize = 13.sp, color = Dim, modifier = Modifier.padding(start = 56.dp))
