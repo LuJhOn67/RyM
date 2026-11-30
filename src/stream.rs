@@ -828,7 +828,10 @@ mod trim_tests {
             std::fs::write(dir.join(format!("{id}.webm")), vec![0u8; 1000]).unwrap();
             std::fs::write(dir.join(format!("{id}.secs")), "200").unwrap();
             let when = std::time::SystemTime::now() - std::time::Duration::from_secs(3600 * (3 - i as u64));
-            std::fs::File::options().write(true).open(dir.join(format!("{id}.webm"))).unwrap().set_modified(when).unwrap();
+            // Both times: on Linux the file's access time is "now" when it's written, and the newer
+            // of the two counts (all three looked new there, and the order was the folder's).
+            let times = std::fs::FileTimes::new().set_accessed(when).set_modified(when);
+            std::fs::File::options().write(true).open(dir.join(format!("{id}.webm"))).unwrap().set_times(times).unwrap();
         }
         // Room for two songs: "old" goes; "playing" is older than "new" but stays anyway.
         let freed = super::trim_dir(&dir, 2000, "playing");
