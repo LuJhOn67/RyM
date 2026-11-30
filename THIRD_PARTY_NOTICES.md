@@ -20,7 +20,7 @@ open-source work listed here, each under its own license.
 | Chathura (font) | SIL Open Font License 1.1 | `ui/fonts/OFL-chathura.txt` |
 | Doto (font) | SIL Open Font License 1.1 | `ui/fonts/OFL-doto.txt` |
 | Noto Sans JP (font, Linux builds) | SIL Open Font License 1.1 | `OFL.txt` next to it in the AppImage and the tar.gz |
-| Solar icon set, by 480 Design | CC BY 4.0 | `ui/icons/NOTICE.txt` |
+| Ionicons 7.4.0, by Ionic (the Slint app's icons) | MIT | `ui/icons/LICENSE-ionicons.txt` |
 | yt-dlp's challenge solver (github.com/yt-dlp/ejs) | Unlicense | `assets/ejs/LICENSE` |
 | meriyah (inside the solver) | ISC | `assets/ejs/LICENSE` |
 | astring (inside the solver) | MIT | `assets/ejs/LICENSE` |
