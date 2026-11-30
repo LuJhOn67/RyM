@@ -93,7 +93,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
         setContent {
             val model: AppViewModel = viewModel()
-            RymTheme(model.ytmTheme, model.colors, model.noirTheme) {
+            RymTheme(model.ytmTheme && !model.materialTheme, model.colors.takeIf { !model.materialTheme }, model.noirTheme && !model.materialTheme, model.materialLook) {
                 androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
                     RymApp(model)
                     // Rain and ash over the app (Lo-Fi Rain, Remorse), landing on the mini player.
@@ -225,9 +225,9 @@ private fun Main(vm: AppViewModel) {
                         MiniPlayer(vm, tint)
                     }
                     // RyM YTM: a black bar, the chosen tab in white without a pill behind it.
-                    NavigationBar(containerColor = if (vm.colors != null) MaterialTheme.colorScheme.surfaceVariant else if (vm.ytmTheme) Color.Black else Color(0xFF111114)) {
+                    NavigationBar(containerColor = if (vm.materialTheme) MaterialTheme.colorScheme.surfaceContainer else if (vm.colors != null) MaterialTheme.colorScheme.surfaceVariant else if (vm.ytmTheme) Color.Black else Color(0xFF111114)) {
                         val tabs = listOf(Triple(Screen.Home, tr("Home"), Icons.Default.Home), Triple(Screen.Search, tr("Search"), Icons.Default.Search), Triple(Screen.Library, tr("Library"), Icons.Default.LibraryMusic))
-                        val colors = if (vm.colors == null && vm.ytmTheme) androidx.compose.material3.NavigationBarItemDefaults.colors(
+                        val colors = if (!vm.materialTheme && vm.colors == null && vm.ytmTheme) androidx.compose.material3.NavigationBarItemDefaults.colors(
                             selectedIconColor = Color.White,
                             selectedTextColor = Color.White,
                             unselectedIconColor = com.rymplayer.ui.Dim,

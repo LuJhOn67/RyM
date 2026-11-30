@@ -36,6 +36,10 @@ import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -98,7 +102,7 @@ import com.rymplayer.tr
 
 private val Page: Color @Composable get() = MaterialTheme.colorScheme.background
 private val CardColor: Color
-    @androidx.compose.runtime.Composable get() = if (themeBg == null) Color(0xFF17171B) else MaterialTheme.colorScheme.surfaceVariant
+    @androidx.compose.runtime.Composable get() = if (com.rymplayer.ui.themeMaterial) MaterialTheme.colorScheme.surfaceContainerHigh else if (themeBg == null) Color(0xFF17171B) else MaterialTheme.colorScheme.surfaceVariant
 
 /** A page's top bar: back arrow and title. */
 @Composable
@@ -424,8 +428,10 @@ fun SettingsPage(vm: AppViewModel) {
                 }
             }
             Section(tr("Theme")) {
-                TapRow(Icons.Default.Palette, tr("Theme"), tr("Classic, RyM YTM (pure black, quick picks and big shelves) or RyM Noir (grey tiles, green, a floating player) · tap to switch"), vm.themeName) { vm.toggleTheme() }
-                TapRow(Icons.Default.Palette, tr("Colors"), tr("9 looks · tap to change"), vm.palette.ifEmpty { tr("The layout's own") }, onPrev = { vm.cyclePalette(-1) }) { vm.cyclePalette() }
+                TapRow(Icons.Default.Palette, tr("Theme"), tr("Classic, RyM YTM (pure black, quick picks and big shelves), RyM Noir (grey tiles, green, a floating player) or RyM Material (Material You, your own colors) · tap to switch"), vm.themeName) { vm.toggleTheme() }
+                // RyM Material has its own colors (below); the color themes are for the other layouts.
+                if (vm.materialTheme) MaterialColorSettings(vm)
+                else TapRow(Icons.Default.Palette, tr("Colors"), tr("9 looks · tap to change"), vm.palette.ifEmpty { tr("The layout's own") }, onPrev = { vm.cyclePalette(-1) }) { vm.cyclePalette() }
                 SwitchRow(Icons.Default.AutoAwesome, tr("Background from the cover"), tr("The player's background changes with each song's cover; off: one calm dark background"), vm.coverBackground) { vm.toggleCoverBackground() }
                 SwitchRow(Icons.Default.AutoAwesome, tr("Liquid Aurora"), tr("The cover's colors move behind the player with the bass"), vm.aurora) { vm.toggleAurora() }
                 SwitchRow(Icons.Default.GraphicEq, tr("Vinyl record"), tr("The cover turns like a record: faster with Nightcore, slower with Slowed"), vm.vinyl) { vm.toggleVinyl() }
@@ -716,4 +722,69 @@ fun LinkDialog(vm: AppViewModel) {
         },
         dismissButton = { TextButton({ vm.linkOpen = false }) { Text(tr("Cancel")) } },
     )
+}
+
+/**
+ * RyM Material's colors: where they come from (the wallpaper, the playing song's cover, or a
+ * color picked here: ready colors, a hue and a colorfulness slider, or a color code), light or
+ * dark, the style, and pure black. Every change shows on the whole app at once.
+ */
+@Composable
+private fun MaterialColorSettings(vm: AppViewModel) {
+    val m = com.rymplayer.data.MaterialColors
+    val source = when (vm.m3Source) { "wallpaper" -> tr("Wallpaper"); "cover" -> tr("The song's cover"); else -> tr("My color") }
+    TapRow(Icons.Default.Palette, tr("Material colors from"), tr("Your wallpaper (Android 12 and newer), the playing song's cover, or a color you pick · tap to change"), source, onPrev = { vm.cycleM3Source(-1) }) { vm.cycleM3Source() }
+    if (vm.m3Source == "color") {
+        androidx.compose.foundation.layout.Row(
+            Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(start = 56.dp, end = 16.dp, top = 2.dp, bottom = 10.dp),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
+        ) {
+            for (c in m.SWATCHES) {
+                val chosen = c == vm.m3Seed
+                androidx.compose.foundation.layout.Box(
+                    Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(c))
+                        .border(if (chosen) 3.dp else 1.dp, if (chosen) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.outlineVariant, androidx.compose.foundation.shape.CircleShape)
+                        .clickable { vm.chooseM3Seed(c) },
+                )
+            }
+        }
+        val start = androidx.compose.runtime.remember(vm.m3Source) { m.hueOf(vm.m3Seed) }
+        var hue by androidx.compose.runtime.remember(start) { androidx.compose.runtime.mutableFloatStateOf(start.first) }
+        var colorful by androidx.compose.runtime.remember(start) { androidx.compose.runtime.mutableFloatStateOf(start.second) }
+        val live = Color(m.fromHue(hue, colorful))
+        val sliderColors = androidx.compose.material3.SliderDefaults.colors(thumbColor = live, activeTrackColor = live)
+        Text(tr("Hue"), fontSize = 13.sp, color = Dim, modifier = Modifier.padding(start = 56.dp))
+        androidx.compose.material3.Slider(
+            hue, { hue = it; vm.previewM3Seed(m.fromHue(hue, colorful)) }, valueRange = 0f..360f,
+            onValueChangeFinished = { vm.chooseM3Seed(m.fromHue(hue, colorful)) }, colors = sliderColors,
+            modifier = Modifier.padding(start = 48.dp, end = 16.dp),
+        )
+        Text(tr("Colorfulness"), fontSize = 13.sp, color = Dim, modifier = Modifier.padding(start = 56.dp))
+        androidx.compose.material3.Slider(
+            colorful, { colorful = it; vm.previewM3Seed(m.fromHue(hue, colorful)) }, valueRange = 0f..1f,
+            onValueChangeFinished = { vm.chooseM3Seed(m.fromHue(hue, colorful)) }, colors = sliderColors,
+            modifier = Modifier.padding(start = 48.dp, end = 16.dp),
+        )
+        var code by androidx.compose.runtime.remember(vm.m3Seed) { androidx.compose.runtime.mutableStateOf(m.hex(vm.m3Seed)) }
+        androidx.compose.material3.OutlinedTextField(
+            code, { t -> code = t; m.parseHex(t)?.let { vm.chooseM3Seed(it) } },
+            label = { Text(tr("Color code (#RRGGBB)")) }, singleLine = true,
+            leadingIcon = { androidx.compose.foundation.layout.Box(Modifier.size(22.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(vm.m3Seed))) },
+            modifier = Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp, bottom = 8.dp),
+        )
+    }
+    Divider()
+    val mode = when (vm.m3Mode) { "dark" -> tr("Dark"); "light" -> tr("Light"); else -> tr("Like the phone") }
+    TapRow(Icons.Default.DarkMode, tr("Light or dark"), tr("Follows the phone, or always dark or light · tap to change"), mode, onPrev = { vm.cycleM3Mode(-1) }) { vm.cycleM3Mode() }
+    val style = when (vm.m3Style) {
+        com.rymplayer.data.MaterialColors.Style.Tonal -> tr("Tonal")
+        com.rymplayer.data.MaterialColors.Style.Vibrant -> tr("Vibrant")
+        com.rymplayer.data.MaterialColors.Style.Mono -> tr("Greys")
+    }
+    val styleAbout = tr("Tonal: calm, like Android's own. Vibrant: more colorful. Greys: no color · tap to change") +
+        if (vm.m3Source == "wallpaper") " · " + tr("the wallpaper's colors keep Android's own style") else ""
+    TapRow(Icons.Default.Tune, tr("Color style"), styleAbout, style, onPrev = { vm.cycleM3Style(-1) }) { vm.cycleM3Style() }
+    if (vm.m3Mode != "light") {
+        SwitchRow(Icons.Default.DarkMode, tr("Pure black"), tr("Dark pages pure black, for OLED screens (saves battery)"), vm.m3Black) { vm.toggleM3Black() }
+    }
 }

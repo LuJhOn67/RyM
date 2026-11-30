@@ -73,6 +73,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -93,7 +94,70 @@ import com.rymplayer.data.Track
 import com.rymplayer.data.thumbSized
 
 val Accent = Color(0xFFFF2D55)
-val Dim = Color(0xFFAAAAAA)
+
+/** The dimmer text's color: light grey, or RyM Material's own (it can be a light theme). */
+var themeDim by androidx.compose.runtime.mutableStateOf(Color(0xFFAAAAAA))
+
+/** RyM Material is on (its cards take Material's surface colors). */
+var themeMaterial by androidx.compose.runtime.mutableStateOf(false)
+val Dim: Color get() = themeDim
+
+/** RyM Material's settings, for [RymTheme]: where the color comes from ("wallpaper", "cover",
+ *  "color"), the picked color, "system"/"dark"/"light", the style, pure black, and the cover. */
+data class MaterialLook(
+    val source: String,
+    val seed: Int,
+    val mode: String,
+    val style: com.rymplayer.data.MaterialColors.Style,
+    val black: Boolean,
+    val coverUrl: String?,
+)
+
+private fun com.rymplayer.data.MaterialColors.Roles.scheme(dark: Boolean): androidx.compose.material3.ColorScheme {
+    fun c(v: Int) = Color(v)
+    return if (dark) darkColorScheme(
+        primary = c(primary), onPrimary = c(onPrimary), primaryContainer = c(primaryContainer), onPrimaryContainer = c(onPrimaryContainer), inversePrimary = c(inversePrimary),
+        secondary = c(secondary), onSecondary = c(onSecondary), secondaryContainer = c(secondaryContainer), onSecondaryContainer = c(onSecondaryContainer),
+        tertiary = c(tertiary), onTertiary = c(onTertiary), tertiaryContainer = c(tertiaryContainer), onTertiaryContainer = c(onTertiaryContainer),
+        background = c(background), onBackground = c(onBackground), surface = c(surface), onSurface = c(onSurface),
+        surfaceVariant = c(surfaceVariant), onSurfaceVariant = c(onSurfaceVariant), surfaceTint = c(surfaceTint),
+        inverseSurface = c(inverseSurface), inverseOnSurface = c(inverseOnSurface),
+        error = c(error), onError = c(onError), errorContainer = c(errorContainer), onErrorContainer = c(onErrorContainer),
+        outline = c(outline), outlineVariant = c(outlineVariant), scrim = c(scrim),
+        surfaceBright = c(surfaceBright), surfaceDim = c(surfaceDim), surfaceContainer = c(surfaceContainer),
+        surfaceContainerHigh = c(surfaceContainerHigh), surfaceContainerHighest = c(surfaceContainerHighest),
+        surfaceContainerLow = c(surfaceContainerLow), surfaceContainerLowest = c(surfaceContainerLowest),
+    ) else androidx.compose.material3.lightColorScheme(
+        primary = c(primary), onPrimary = c(onPrimary), primaryContainer = c(primaryContainer), onPrimaryContainer = c(onPrimaryContainer), inversePrimary = c(inversePrimary),
+        secondary = c(secondary), onSecondary = c(onSecondary), secondaryContainer = c(secondaryContainer), onSecondaryContainer = c(onSecondaryContainer),
+        tertiary = c(tertiary), onTertiary = c(onTertiary), tertiaryContainer = c(tertiaryContainer), onTertiaryContainer = c(onTertiaryContainer),
+        background = c(background), onBackground = c(onBackground), surface = c(surface), onSurface = c(onSurface),
+        surfaceVariant = c(surfaceVariant), onSurfaceVariant = c(onSurfaceVariant), surfaceTint = c(surfaceTint),
+        inverseSurface = c(inverseSurface), inverseOnSurface = c(inverseOnSurface),
+        error = c(error), onError = c(onError), errorContainer = c(errorContainer), onErrorContainer = c(onErrorContainer),
+        outline = c(outline), outlineVariant = c(outlineVariant), scrim = c(scrim),
+        surfaceBright = c(surfaceBright), surfaceDim = c(surfaceDim), surfaceContainer = c(surfaceContainer),
+        surfaceContainerHigh = c(surfaceContainerHigh), surfaceContainerHighest = c(surfaceContainerHighest),
+        surfaceContainerLow = c(surfaceContainerLow), surfaceContainerLowest = c(surfaceContainerLowest),
+    )
+}
+
+/** RyM Material's scheme: the wallpaper's (Android 12+), the cover's or the picked color's. */
+@Composable
+private fun materialScheme(m: MaterialLook): Pair<androidx.compose.material3.ColorScheme, Boolean> {
+    val dark = when (m.mode) { "dark" -> true; "light" -> false; else -> androidx.compose.foundation.isSystemInDarkTheme() }
+    val context = LocalContext.current
+    // The cover's color is always worked out (so switching to it is instant); used when chosen.
+    val cover = coverColor(m.coverUrl.takeIf { m.source == "cover" })
+    val scheme = if (m.source == "wallpaper" && android.os.Build.VERSION.SDK_INT >= 31) {
+        val s = if (dark) androidx.compose.material3.dynamicDarkColorScheme(context) else androidx.compose.material3.dynamicLightColorScheme(context)
+        if (dark && m.black) s.copy(background = Color.Black, surface = Color.Black, surfaceDim = Color.Black, surfaceContainerLowest = Color.Black) else s
+    } else {
+        val seed = if (m.source == "cover" && m.coverUrl != null) cover.toArgb() else m.seed
+        remember(seed, dark, m.style, m.black) { com.rymplayer.data.MaterialColors.scheme(seed, dark, m.style, m.black && dark).scheme(dark) }
+    }
+    return scheme to dark
+}
 
 /** The color theme's background (Settings > Colors); null: the app's own. */
 var themeBg by androidx.compose.runtime.mutableStateOf<Color?>(null)
@@ -143,12 +207,24 @@ private fun patternBrush(t: com.rymplayer.data.Themes.Theme, s: Float): androidx
 }
 
 @Composable
-fun RymTheme(ytm: Boolean = false, colors: com.rymplayer.data.Themes.Theme? = null, noir: Boolean = false, content: @Composable () -> Unit) {
+fun RymTheme(ytm: Boolean = false, colors: com.rymplayer.data.Themes.Theme? = null, noir: Boolean = false, material: MaterialLook? = null, content: @Composable () -> Unit) {
+    val m3 = material?.let { materialScheme(it) }
+    // RyM Material: the pages, the dim text and the status bar's icons follow its (maybe light) scheme.
+    themeDim = m3?.first?.onSurfaceVariant ?: Color(0xFFAAAAAA)
+    val view = androidx.compose.ui.platform.LocalView.current
     androidx.compose.runtime.SideEffect {
-        themeBg = colors?.let { hex(it.bg) }
-        themeCut = colors?.cut == true
+        themeBg = m3?.first?.background ?: colors?.let { hex(it.bg) }
+        themeCut = m3 == null && colors?.cut == true
+        themeMaterial = m3 != null
+        val window = (view.context as? android.app.Activity)?.window
+        if (window != null && !view.isInEditMode) {
+            val bars = androidx.core.view.WindowCompat.getInsetsController(window, view)
+            val light = m3 != null && !m3.second
+            bars.isAppearanceLightStatusBars = light
+            bars.isAppearanceLightNavigationBars = light
+        }
     }
-    val scheme = if (colors == null && noir) darkColorScheme(
+    val scheme = if (m3 != null) m3.first else if (colors == null && noir) darkColorScheme(
         // RyM Noir (the PC's colors): #121212 pages, #202020 tiles, grey words, green.
         primary = NoirGreen,
         onPrimary = Color.Black,
@@ -177,9 +253,14 @@ fun RymTheme(ytm: Boolean = false, colors: com.rymplayer.data.Themes.Theme? = nu
         onSurfaceVariant = hex(colors.dim), onBackground = hex(colors.text), onSurface = hex(colors.text), outline = hex(colors.border),
     )
     val density = androidx.compose.ui.platform.LocalDensity.current.density
-    val brush = remember(colors, density) { colors?.let { patternBrush(it, density) } }
-    MaterialTheme(colorScheme = scheme) {
-        val vignette = colors?.vignette == true
+    val brush = remember(colors, density, m3 != null) { colors?.takeIf { m3 == null }?.let { patternBrush(it, density) } }
+    // RyM Material: Material 3's rounder corners.
+    val shapes = if (m3 != null) androidx.compose.material3.Shapes(
+        extraSmall = RoundedCornerShape(8.dp), small = RoundedCornerShape(12.dp), medium = RoundedCornerShape(16.dp),
+        large = RoundedCornerShape(24.dp), extraLarge = RoundedCornerShape(32.dp),
+    ) else MaterialTheme.shapes
+    MaterialTheme(colorScheme = scheme, shapes = shapes) {
+        val vignette = m3 == null && colors?.vignette == true
         Box(Modifier.fillMaxSize().drawWithContent {
             drawContent()
             brush?.let { drawRect(it) }

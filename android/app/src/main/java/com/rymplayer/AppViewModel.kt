@@ -379,8 +379,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private var customTheme by mutableStateOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getString("custom_theme", null)
         ?.let { runCatching { com.rymplayer.data.Themes.fromJson(it) }.getOrNull() })
+    /** The color theme in use: none in RyM Material (its colors come from its own settings). */
     val colors: com.rymplayer.data.Themes.Theme?
-        get() = when (palette) { "" -> null; "Custom" -> customTheme; else -> com.rymplayer.data.Themes.preset(palette) }
+        get() = if (materialTheme) null else when (palette) { "" -> null; "Custom" -> customTheme; else -> com.rymplayer.data.Themes.preset(palette) }
 
     private fun choosePalette(name: String) {
         palette = name
@@ -538,17 +539,82 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .onFailure { player.message = "${tr("Import colors")}: ${it.message}" }
     }
 
-    /** Classic, then RyM YTM, then RyM Noir. */
+    /** Classic, then RyM YTM, then RyM Noir, then RyM Material. */
     fun toggleTheme() {
         when {
+            materialTheme -> { materialTheme = false; ytmTheme = false; noirTheme = false }
             !ytmTheme -> { ytmTheme = true; noirTheme = false }
             !noirTheme -> noirTheme = true
-            else -> { ytmTheme = false; noirTheme = false }
+            else -> { ytmTheme = false; noirTheme = false; materialTheme = true }
         }
-        getApplication<Application>().getSharedPreferences("rym", Context.MODE_PRIVATE).edit().putBoolean("theme_ytm", ytmTheme).putBoolean("theme_noir", noirTheme).apply()
+        getApplication<Application>().getSharedPreferences("rym", Context.MODE_PRIVATE).edit()
+            .putBoolean("theme_ytm", ytmTheme).putBoolean("theme_noir", noirTheme).putBoolean("theme_material", materialTheme).apply()
     }
 
-    val themeName: String get() = if (noirTheme) "RyM Noir" else if (ytmTheme) "RyM YTM" else tr("Classic")
+    val themeName: String get() = if (materialTheme) "RyM Material" else if (noirTheme) "RyM Noir" else if (ytmTheme) "RyM YTM" else tr("Classic")
+
+    // ---------------------------------------------------------------- RyM Material
+
+    private val m3Prefs get() = getApplication<Application>().getSharedPreferences("rym", Context.MODE_PRIVATE)
+
+    /** RyM Material: Material 3's look (the Classic layout), its colors all made from one color. */
+    var materialTheme by mutableStateOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getBoolean("theme_material", false))
+        private set
+
+    /** Where its color comes from: "wallpaper" (Android 12 and newer), "cover" (the playing song's) or "color" (picked). */
+    var m3Source by mutableStateOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getString("m3_source", null)
+        ?: if (android.os.Build.VERSION.SDK_INT >= 31) "wallpaper" else "color")
+        private set
+    var m3Seed by mutableStateOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getInt("m3_seed", com.rymplayer.data.MaterialColors.SWATCHES[0]))
+        private set
+    /** "system", "dark" or "light". */
+    var m3Mode by mutableStateOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getString("m3_mode", "system") ?: "system")
+        private set
+    var m3Style by mutableStateOf(runCatching { com.rymplayer.data.MaterialColors.Style.valueOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getString("m3_style", "Tonal")!!) }
+        .getOrDefault(com.rymplayer.data.MaterialColors.Style.Tonal))
+        private set
+    /** Dark pages pure black (OLED screens). */
+    var m3Black by mutableStateOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getBoolean("m3_black", false))
+        private set
+
+    fun cycleM3Source(step: Int = 1) {
+        val all = (if (android.os.Build.VERSION.SDK_INT >= 31) listOf("wallpaper") else emptyList()) + listOf("cover", "color")
+        m3Source = all[Math.floorMod(all.indexOf(m3Source).coerceAtLeast(0) + step, all.size)]
+        m3Prefs.edit().putString("m3_source", m3Source).apply()
+    }
+
+    /** The color while a slider moves: shown at once, saved when it's let go ([chooseM3Seed]). */
+    fun previewM3Seed(argb: Int) {
+        m3Seed = argb or (0xFF shl 24)
+        m3Source = "color"
+    }
+
+    fun chooseM3Seed(argb: Int) {
+        m3Seed = argb or (0xFF shl 24)
+        m3Source = "color"
+        m3Prefs.edit().putInt("m3_seed", m3Seed).putString("m3_source", "color").apply()
+    }
+
+    fun cycleM3Mode(step: Int = 1) {
+        val all = listOf("system", "dark", "light")
+        m3Mode = all[Math.floorMod(all.indexOf(m3Mode).coerceAtLeast(0) + step, all.size)]
+        m3Prefs.edit().putString("m3_mode", m3Mode).apply()
+    }
+
+    fun cycleM3Style(step: Int = 1) {
+        val all = com.rymplayer.data.MaterialColors.Style.entries
+        m3Style = all[Math.floorMod(all.indexOf(m3Style) + step, all.size)]
+        m3Prefs.edit().putString("m3_style", m3Style.name).apply()
+    }
+
+    fun toggleM3Black() {
+        m3Black = !m3Black
+        m3Prefs.edit().putBoolean("m3_black", m3Black).apply()
+    }
+
+    /** What RymTheme needs to draw RyM Material; null when it's another layout. */
+    val materialLook: com.rymplayer.ui.MaterialLook?
+        get() = if (!materialTheme) null else com.rymplayer.ui.MaterialLook(m3Source, m3Seed, m3Mode, m3Style, m3Black, player.current?.thumb)
 
     /**
      * Lyrics when the screen is off: turning the screen off while music plays shows RyM's own
