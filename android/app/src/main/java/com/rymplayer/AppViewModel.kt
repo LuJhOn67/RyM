@@ -553,6 +553,78 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     val themeName: String get() = if (materialTheme) "RyM Material" else if (noirTheme) "RyM Noir" else if (ytmTheme) "RyM YTM" else tr("Classic")
 
+    // ---------------------------------------------------------------- RyM AI
+
+    private val aiPrefs get() = getApplication<Application>().getSharedPreferences("rym", Context.MODE_PRIVATE)
+
+    /** The AI's provider (see [com.rymplayer.data.Ai]), its model (empty: the provider's), a custom address. */
+    var aiProvider by mutableStateOf(com.rymplayer.data.Ai.Provider.of(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getString("ai_provider", "Off")))
+        private set
+    var aiModel by mutableStateOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getString("ai_model", "").orEmpty())
+        private set
+    var aiBase by mutableStateOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getString("ai_base", "").orEmpty())
+        private set
+    var aiKeySaved by mutableStateOf(com.rymplayer.data.SecureCookie.readNamed(app.getSharedPreferences("rym", Context.MODE_PRIVATE), com.rymplayer.data.Ai.KEY) != null)
+        private set
+    var aiKinds by mutableStateOf(com.rymplayer.data.Ai.wants(app, "kinds"))
+        private set
+    var aiUpNext by mutableStateOf(com.rymplayer.data.Ai.wants(app, "up_next"))
+        private set
+    var aiPicks by mutableStateOf(com.rymplayer.data.Ai.wants(app, "picks"))
+        private set
+    /** The last test's answer (or how the last question went). */
+    var aiStatus by mutableStateOf("")
+        private set
+
+    fun cycleAiProvider(step: Int = 1) {
+        val all = com.rymplayer.data.Ai.Provider.entries
+        aiProvider = all[Math.floorMod(all.indexOf(aiProvider) + step, all.size)]
+        // Another provider's model name doesn't fit this one.
+        aiModel = ""
+        aiStatus = ""
+        aiPrefs.edit().putString("ai_provider", aiProvider.name).putString("ai_model", "").apply()
+        com.rymplayer.data.Ai.forgetPicks(getApplication())
+    }
+
+    fun setAiKey(key: String) {
+        com.rymplayer.data.SecureCookie.writeNamed(aiPrefs, com.rymplayer.data.Ai.KEY, key)
+        aiKeySaved = key.isNotBlank()
+        com.rymplayer.data.Ai.forgetPicks(getApplication())
+    }
+
+    fun chooseAiModel(model: String) {
+        aiModel = model.trim()
+        aiPrefs.edit().putString("ai_model", aiModel).apply()
+    }
+
+    fun chooseAiBase(base: String) {
+        aiBase = base.trim()
+        aiPrefs.edit().putString("ai_base", aiBase).apply()
+    }
+
+    /** "kinds", "up_next" or "picks" on or off. */
+    fun toggleAi(what: String) {
+        val on = !com.rymplayer.data.Ai.wants(getApplication(), what)
+        aiPrefs.edit().putBoolean("ai_$what", on).apply()
+        when (what) {
+            "kinds" -> aiKinds = on
+            "up_next" -> aiUpNext = on
+            "picks" -> { aiPicks = on; com.rymplayer.data.Ai.forgetPicks(getApplication()) }
+        }
+    }
+
+    fun testAi() {
+        val s = com.rymplayer.data.Ai.settings(getApplication())
+        if (s == null) {
+            aiStatus = tr("Pick an AI and paste its key first")
+            return
+        }
+        aiStatus = tr("Asking…")
+        viewModelScope.launch {
+            aiStatus = runCatching { com.rymplayer.data.Ai.test(s) }.getOrElse { it.message ?: it.javaClass.simpleName }
+        }
+    }
+
     // ---------------------------------------------------------------- RyM Material
 
     private val m3Prefs get() = getApplication<Application>().getSharedPreferences("rym", Context.MODE_PRIVATE)
@@ -1139,6 +1211,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** RyM AI's shelf on the home page. */
+    private val AI_PICKS = "AI picks for you"
+
     /** When the feed was last fetched; coming back after half an hour fetches a fresh one. */
     var homeLoadedAt = 0L
         private set
@@ -1165,6 +1240,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val user = api.signedIn
                     val recent = Recent.tracks(ctx)
                     val page = async { api.homePaged(3) }
+                    // RyM AI's shelf: kept 6 hours, so mostly instant; a slow answer doesn't hold the page up.
+                    val aiPicks = async { kotlinx.coroutines.withTimeoutOrNull(12_000) { runCatching { com.rymplayer.data.Ai.picks(ctx, api) }.getOrNull() }.orEmpty() }
                     val likedSongs = async { if (user) runCatching { readLiked() }.getOrNull() else null }
                     val played = async { if (user) runCatching { api.history() }.getOrDefault(emptyList()) else emptyList() }
                     val home = page.await()
@@ -1229,7 +1306,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     com.rymplayer.data.RamPoints.save(ctx, notes)
                     FeedMemory.seen(ctx, forYou)
                     val inMix = forYou.map { it.videoId }.toSet()
-                    val out = recentRow + forYou + fitting.filter { it.link != null || it.videoId !in inMix }
+                    val onPage = inMix + recentRow.map { it.videoId }
+                    val picks = com.rymplayer.data.RamPoints.keepKinds(notes, aiPicks.await(), kinds, only != null)
+                        .filter { it.videoId !in onPage }.map { it.copy(album = AI_PICKS) }
+                    val out = recentRow + forYou + picks + fitting.filter { it.link != null || it.videoId !in inMix }
+                    // RyM AI: the page's artists RaM points doesn't know get their kind (in the background).
+                    viewModelScope.launch { runCatching { com.rymplayer.data.Ai.learnKinds(ctx, out) } }
                     homeCursor = HomeCursor((home.more as? com.rymplayer.data.MusicApi.More.Home)?.token, (freshSeeds + newSeeds).toMutableList(),
                         out.map(FeedMemory::key).toMutableSet(), likedList.orEmpty(), history, kinds.first())
                     out

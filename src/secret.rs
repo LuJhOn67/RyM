@@ -53,6 +53,42 @@ pub fn write_cookie(text: &str) -> std::io::Result<()> {
     }
 }
 
+/// Another secret (the AI's API key): sealed with DPAPI on Windows (`<name>.bin`), owner-only on
+/// Linux (`<name>.txt`). Empty text removes it.
+pub fn write_named(name: &str, text: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(crate::data_dir())?;
+    let sealed = crate::data_dir().join(format!("{name}.bin"));
+    let plain = crate::data_dir().join(format!("{name}.txt"));
+    if text.trim().is_empty() {
+        let _ = std::fs::remove_file(&sealed);
+        let _ = std::fs::remove_file(&plain);
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        let bytes = dpapi::protect(text.trim().as_bytes()).ok_or_else(|| std::io::Error::other("DPAPI couldn't encrypt it"))?;
+        std::fs::write(sealed, bytes)
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let _ = sealed;
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&plain)?;
+        f.write_all(text.trim().as_bytes())?;
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o600))
+    }
+}
+
+/// A secret saved by [`write_named`], if there is one.
+pub fn read_named(name: &str) -> Option<String> {
+    #[cfg(windows)]
+    let text = std::fs::read(crate::data_dir().join(format!("{name}.bin"))).ok().and_then(|b| dpapi::unprotect(&b)).and_then(|b| String::from_utf8(b).ok());
+    #[cfg(not(windows))]
+    let text = std::fs::read_to_string(crate::data_dir().join(format!("{name}.txt"))).ok();
+    text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+}
+
 /// Signs out: the saved sign-in is gone (both the sealed and any plain file).
 pub fn forget_cookie() {
     let _ = std::fs::remove_file(sealed_path());

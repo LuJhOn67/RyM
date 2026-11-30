@@ -62,6 +62,19 @@ object SecureCookie {
         return plain
     }
 
+    /** Another secret (the AI's API key) sealed with the same key, under [name]; null or blank removes it. */
+    fun writeNamed(prefs: SharedPreferences, name: String, text: String?) {
+        if (text.isNullOrBlank()) {
+            prefs.edit().remove("${name}_sealed").apply()
+            return
+        }
+        runCatching { seal(text.trim()) }.getOrNull()?.let { prefs.edit().putString("${name}_sealed", it).apply() }
+    }
+
+    /** A secret saved by [writeNamed], if there is one (and it still opens). */
+    fun readNamed(prefs: SharedPreferences, name: String): String? =
+        prefs.getString("${name}_sealed", null)?.let { open(it) }?.takeIf { it.isNotBlank() }
+
     /** Saves the cookie header encrypted (null: signed out, everything removed). */
     fun write(prefs: SharedPreferences, cookie: String?) {
         if (cookie == null) {

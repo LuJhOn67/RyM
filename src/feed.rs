@@ -24,6 +24,8 @@ use crate::ram_points::{self, Candidate, Kind, Notes};
 
 pub const RECENTLY_PLAYED: &str = "Recently played";
 pub const FOR_YOU: &str = "For you";
+/// RyM AI's shelf (see `ai::picks`).
+pub const AI_PICKS: &str = "AI picks for you";
 pub const MORE_FOR_YOU: &str = "More for you";
 const TIRED_AFTER: u32 = 3;
 const REST_SECS: u64 = 2 * 24 * 60 * 60;
@@ -62,10 +64,12 @@ pub struct Cursor {
 pub async fn refresh(api: Api) -> Result<Refreshed> {
     let user = api.logged_in();
     let recent = crate::recent::tracks();
-    let (home, liked, history) = tokio::join!(
+    let (home, liked, history, ai_picks) = tokio::join!(
         api.clone().home_pages(3),
         async { if user { api.clone().playlist_tracks(LIKED_ID.into()).await.ok() } else { None } },
         async { if user { api.clone().history().await.ok() } else { None } },
+        // RyM AI: kept 6 hours, so mostly instant; a slow answer doesn't hold the page up.
+        async { tokio::time::timeout(std::time::Duration::from_secs(12), crate::ai::picks(api.clone())).await.unwrap_or_default() },
     );
     let home = home?;
     let liked_list = liked.clone().unwrap_or_default();
@@ -176,6 +180,14 @@ pub async fn refresh(api: Api) -> Result<Refreshed> {
     let shelves: Vec<Track> = arranged.into_iter().filter(|t| t.link.is_some() || !in_mix.contains(t.video_id.as_str())).collect();
     let mut out = recent_row;
     out.extend(for_you);
+    // RyM AI's picks, kept to the page's kinds like the rest, not already on it.
+    let on_page: HashSet<String> = out.iter().map(|t| t.video_id.clone()).collect();
+    let picks: Vec<Track> = ram_points::keep_kinds(&notes, ai_picks, &kinds, only.is_some())
+        .into_iter()
+        .filter(|t| !on_page.contains(&t.video_id))
+        .map(|t| Track { album: AI_PICKS.into(), ..t })
+        .collect();
+    out.extend(picks);
     out.extend(shelves);
     let cursor = Cursor {
         home: match home.more {

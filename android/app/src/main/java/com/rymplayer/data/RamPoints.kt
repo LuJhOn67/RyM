@@ -189,6 +189,13 @@ object RamPoints {
         /** The artist last heard (not skipped) and when (ms), for [together]. */
         var lastHeard: Pair<String, Long>? = null
 
+        /** Artists the AI put in a kind (RyM AI, see [Ai]): below the user's word and the song's
+         *  own words, above what radios taught. */
+        val ai: MutableMap<String, Kind> = HashMap()
+
+        /** Artists already asked about (the AI couldn't tell for some): not asked again. */
+        val aiAsked: MutableSet<String> = HashSet()
+
         /** When all points were last reset (ms, 0: never): it goes to the other device, which resets too. */
         var resetAt = 0L
 
@@ -371,7 +378,7 @@ object RamPoints {
         }
 
         /** The song's kind: its words, else its artist's; null when nothing tells. */
-        fun kindOf(t: Track): Kind? = firstArtist(t.artist).let { a -> fixed[a] ?: wordKind(t) ?: artistKind(a) }
+        fun kindOf(t: Track): Kind? = firstArtist(t.artist).let { a -> fixed[a] ?: wordKind(t) ?: ai[a] ?: artistKind(a) }
 
         /** A radio's song's kind: its own, else the kind known for most of its radio, else songs. */
         fun seedKind(seed: Track, radio: List<Track>): Kind {
@@ -638,6 +645,11 @@ object RamPoints {
         return Notes(rekey(base.artists) { a, b -> IntArray(a.size) { a[it] + b.getOrElse(it) { 0 } } }, rekey(base.fixed) { a, _ -> a }, rekey(bias) { a, b -> a + b }, hidden, tracks, rekey(affinity) { a, b -> a + b }, rekey(names) { a, _ -> a }, hours, together).also { n ->
             p.getString("last_heard", "").orEmpty().split('\t').takeIf { it.size == 2 }?.let { (a, at) -> at.toLongOrNull()?.let { n.lastHeard = a to it } }
             n.resetAt = p.getLong("reset_at", 0L)
+            p.getString("ai_kinds", "").orEmpty().lineSequence().forEach { line ->
+                val (a, k) = line.split('\t').takeIf { it.size == 2 } ?: return@forEach
+                Kind.entries.firstOrNull { it.name == k }?.let { n.ai[a] = it }
+            }
+            n.aiAsked += p.getStringSet("ai_asked", emptySet()).orEmpty()
         }
     }
 
@@ -667,9 +679,43 @@ object RamPoints {
             .putString("together", notes.together.entries.sortedByDescending { it.value }.take(3000).joinToString("\n") { (k, n) -> clean(k) + "\t" + n })
             .putString("last_heard", notes.lastHeard?.let { clean(it.first) + "\t" + it.second }.orEmpty())
             .putLong("reset_at", notes.resetAt)
+            .putString("ai_kinds", notes.ai.entries.joinToString("\n") { (a, k) -> clean(a) + "\t" + k.name })
+            .putStringSet("ai_asked", notes.aiAsked.toSet())
             .putString("hours", (0..4).flatMap { k -> (0..23).filter { notes.hours[k][it] > 0 }.map { h -> "$k\t$h\t${notes.hours[k][h]}" } }.joinToString("\n"))
             .apply()
     }
+
+    /** Artists of [tracks] to ask the AI about (at most [max]): never put in a kind by the user, the
+     *  AI or their songs' words, and not asked before; each with up to 3 of their titles. */
+    fun unknownForAi(notes: Notes, tracks: List<Track>, max: Int): List<Pair<String, List<String>>> {
+        val out = LinkedHashMap<String, Pair<String, MutableList<String>>>()
+        for (t in tracks) {
+            val key = firstArtist(t.artist)
+            if (key.isEmpty() || key in notes.fixed || key in notes.ai || key in notes.aiAsked || wordKind(t) != null) continue
+            val entry = out[key]
+            if (entry != null) {
+                if (entry.second.size < 3 && t.title !in entry.second) entry.second += t.title
+            } else if (out.size < max) {
+                out[key] = t.artist.split(',', '&', '·').first().trim() to mutableListOf(t.title)
+            }
+        }
+        return out.values.map { it.first to it.second.toList() }
+    }
+
+    /** The AI's kinds for the artists in [asked] (as sent), kept; each asked is marked, told or not. */
+    fun learnAiKinds(ctx: Context, asked: List<String>, found: Map<String, Kind>) {
+        whole.clear()
+        val notes = load(ctx)
+        for (a in asked) {
+            val key = firstArtist(a).takeIf { it.isNotEmpty() } ?: continue
+            found[a]?.let { notes.ai[key] = it }
+            notes.aiAsked += key
+        }
+        save(ctx, notes)
+    }
+
+    /** How many artists the AI has put in a kind (for the settings). */
+    fun aiKindCount(ctx: Context): Int = load(ctx).ai.size
 
     /** "Recommend more": the song's artist comes up more in Up next and For you. */
     fun recommendMore(ctx: Context, t: Track) {

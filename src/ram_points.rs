@@ -188,6 +188,13 @@ pub struct Notes {
     /// Artists the user put in a kind by hand ("Not this kind" in a song's menu): it wins.
     #[serde(default)]
     fixed: HashMap<String, Kind>,
+    /// Artists the AI put in a kind (RyM AI, see `ai`): below the user's word and the song's
+    /// own words, above what radios taught.
+    #[serde(default)]
+    ai: HashMap<String, Kind>,
+    /// Artists already asked about (the AI couldn't tell for some): not asked again.
+    #[serde(default)]
+    ai_asked: std::collections::HashSet<String>,
     /// "Recommend more" / "Don't recommend": points added to (or taken from) an artist.
     #[serde(default)]
     bias: HashMap<String, i32>,
@@ -857,6 +864,59 @@ pub fn keep_kinds(notes: &Notes, items: Vec<Track>, kinds: &[Kind], strict: bool
         .collect()
 }
 
+/// Artists of `tracks` to ask the AI about (at most `max`): never put in a kind by the user, the
+/// AI or their songs' words, and not asked before; each with up to 3 of their titles.
+pub fn unknown_for_ai(tracks: &[Track], max: usize) -> Vec<(String, Vec<String>)> {
+    let notes = Notes::load();
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+    for t in tracks {
+        let key = first_artist(&t.artist);
+        if key.is_empty() || notes.fixed.contains_key(&key) || notes.ai.contains_key(&key) || notes.ai_asked.contains(&key) || word_kind(t).is_some() {
+            continue;
+        }
+        match keys.iter().position(|k| *k == key) {
+            Some(i) => {
+                if out[i].1.len() < 3 && !out[i].1.contains(&t.title) {
+                    out[i].1.push(t.title.clone());
+                }
+            }
+            None if out.len() < max => {
+                keys.push(key);
+                let shown = t.artist.split([',', '&', '·']).next().unwrap_or(&t.artist).trim().to_string();
+                out.push((shown, vec![t.title.clone()]));
+            }
+            None => {}
+        }
+    }
+    out
+}
+
+/// The AI's kinds for the artists in `asked` (as sent: [`unknown_for_ai`]'s names), kept; each
+/// artist asked is marked, told or not.
+pub fn learn_ai_kinds(asked: &[String], found: &HashMap<String, Kind>) {
+    if let Ok(mut m) = WHOLE.lock() {
+        m.clear();
+    }
+    let mut notes = Notes::load();
+    for a in asked {
+        let key = first_artist(a);
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(k) = found.get(a) {
+            notes.ai.insert(key.clone(), *k);
+        }
+        notes.ai_asked.insert(key);
+    }
+    notes.save();
+}
+
+/// How many artists the AI has put in a kind (for the settings).
+pub fn ai_kind_count() -> usize {
+    Notes::load().ai.len()
+}
+
 /// The kind of a song by its artist and words, with what's learned (for the menus).
 pub fn kind_of_track(t: &Track) -> Kind {
     Notes::load().kind_of(t).unwrap_or(Kind::Songs)
@@ -1181,7 +1241,7 @@ impl Notes {
     /// `None` when nothing tells.
     pub fn kind_of(&self, t: &Track) -> Option<Kind> {
         let artist = first_artist(&t.artist);
-        self.fixed.get(&artist).copied().or_else(|| word_kind(t)).or_else(|| self.artist_kind(&artist))
+        self.fixed.get(&artist).copied().or_else(|| word_kind(t)).or_else(|| self.ai.get(&artist).copied()).or_else(|| self.artist_kind(&artist))
     }
 
     /// The kind of a radio's song: its own, else the kind known for most of its radio (a few
@@ -1478,6 +1538,20 @@ mod keep_kinds_tests {
 
     fn t(id: &str, title: &str, artist: &str, shelf: &str) -> Track {
         Track { video_id: id.into(), title: title.into(), artist: artist.into(), album: shelf.into(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None }
+    }
+
+    #[test]
+    fn the_ais_kind_counts_after_the_users_and_the_words() {
+        let mut notes = Notes::default();
+        let reciter = t("r", "سلام عليك", "Unknown reciter", "");
+        assert_eq!(notes.kind_of(&reciter), None);
+        notes.ai.insert(first_artist("Unknown reciter"), Kind::Husseini);
+        assert_eq!(notes.kind_of(&reciter), Some(Kind::Husseini));
+        // The song's own words win over the AI, and the user's word over both.
+        notes.ai.insert(first_artist("TV Girl"), Kind::Talk);
+        assert_eq!(notes.kind_of(&t("s", "لطمية", "TV Girl", "")), Some(Kind::Husseini));
+        notes.fixed.insert(first_artist("Unknown reciter"), Kind::Songs);
+        assert_eq!(notes.kind_of(&reciter), Some(Kind::Songs));
     }
 
     #[test]

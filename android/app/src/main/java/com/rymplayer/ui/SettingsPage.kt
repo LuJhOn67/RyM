@@ -441,6 +441,7 @@ fun SettingsPage(vm: AppViewModel) {
                 SwitchRow(Icons.Default.Tune, tr("Performance monitor"), tr("Frames a second, frame time and memory in a corner"), vm.perfBadge) { vm.togglePerfBadge() }
                 SwitchRow(Icons.Default.GraphicEq, tr("Prefer lossless (FLAC)"), tr("Looks for the song as FLAC on the Internet Archive first (free and legal); YouTube when it isn't there"), vm.preferLossless) { vm.togglePreferLossless() }
             }
+            Section(tr("AI (smarter RaM points)")) { AiSettings(vm) }
             Section(tr("Sound")) {
                 val snd = vm.sound
                 TapRow(Icons.Default.SwapHoriz, tr("Crossfade"), tr("The end of a song fades out as the next fades in · tap to change"), if (snd.crossfade == 0) tr("Off") else "${snd.crossfade} s", onPrev = { vm.changeSound(snd.copy(crossfade = Math.floorMod(snd.crossfade - 1, 11))) }) {
@@ -791,4 +792,51 @@ private fun MaterialColorSettings(vm: AppViewModel) {
     if (vm.m3Mode != "light") {
         SwitchRow(Icons.Default.DarkMode, tr("Pure black"), tr("Dark pages pure black, for OLED screens (saves battery)"), vm.m3Black) { vm.toggleM3Black() }
     }
+}
+
+/**
+ * RyM AI: the provider (Gemini, Groq and OpenRouter have free keys; Ollama runs on a computer),
+ * its key (kept sealed), the model, which helps are on, and a test. Only song titles and artists
+ * are sent.
+ */
+@Composable
+private fun AiSettings(vm: AppViewModel) {
+    val p = vm.aiProvider
+    TapRow(Icons.Default.AutoAwesome, tr("AI"), tr("Helps RaM points: tells the kinds apart, orders Up next, picks songs for you · tap to change"), tr(p.title), onPrev = { vm.cycleAiProvider(-1) }) { vm.cycleAiProvider() }
+    if (p == com.rymplayer.data.Ai.Provider.Off) return
+    Text(tr(p.keyFrom), fontSize = 13.sp, color = Dim, modifier = Modifier.padding(start = 56.dp, end = 16.dp, bottom = 6.dp))
+    if (p.needsKey || p == com.rymplayer.data.Ai.Provider.Custom) {
+        var key by androidx.compose.runtime.remember(p) { androidx.compose.runtime.mutableStateOf("") }
+        androidx.compose.material3.OutlinedTextField(
+            key, { key = it },
+            label = { Text(if (vm.aiKeySaved) tr("API key (saved; paste a new one to change)") else tr("API key")) },
+            singleLine = true,
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            trailingIcon = { TextButton({ vm.setAiKey(key); key = "" }) { Text(tr("Save")) } },
+            modifier = Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp, bottom = 8.dp),
+        )
+    }
+    var model by androidx.compose.runtime.remember(p) { androidx.compose.runtime.mutableStateOf(vm.aiModel) }
+    androidx.compose.material3.OutlinedTextField(
+        model, { model = it; vm.chooseAiModel(it) },
+        label = { Text(tr("Model")) }, placeholder = { Text(p.model) }, singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp, bottom = 8.dp),
+    )
+    if (p == com.rymplayer.data.Ai.Provider.Custom || p == com.rymplayer.data.Ai.Provider.Ollama) {
+        var base by androidx.compose.runtime.remember(p) { androidx.compose.runtime.mutableStateOf(vm.aiBase) }
+        androidx.compose.material3.OutlinedTextField(
+            base, { base = it; vm.chooseAiBase(it) },
+            label = { Text(tr("Address (Custom only)")) }, placeholder = { Text("http://192.168.1.10:11434/v1") }, singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp, bottom = 8.dp),
+        )
+    }
+    Divider()
+    SwitchRow(Icons.Default.Tune, tr("Tell the kinds apart"), tr("Artists RaM points doesn't know: the AI says songs, Husseini, Quran, nasheeds or talks (your own word still wins)"), vm.aiKinds) { vm.toggleAi("kinds") }
+    SwitchRow(Icons.Default.Tune, tr("Order Up next"), tr("The songs RaM points picked, in the order that fits what's playing"), vm.aiUpNext) { vm.toggleAi("up_next") }
+    SwitchRow(Icons.Default.AutoAwesome, tr("AI picks on the home page"), tr("A shelf of songs for your taste (asked every 6 hours)"), vm.aiPicks) { vm.toggleAi("picks") }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val sorted = androidx.compose.runtime.remember(vm.aiStatus) { com.rymplayer.data.RamPoints.aiKindCount(ctx) }
+    val about = listOf(vm.aiStatus.ifEmpty { com.rymplayer.data.Ai.status }, if (sorted > 0) "${tr("Artists sorted by the AI")}: $sorted" else "", tr("What's sent: song titles and artists only"))
+        .filter { it.isNotEmpty() }.joinToString(" · ")
+    TapRow(Icons.Default.AutoAwesome, tr("Test the AI"), about, tr("Test")) { vm.testAi() }
 }

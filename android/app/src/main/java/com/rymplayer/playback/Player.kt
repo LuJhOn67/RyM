@@ -577,7 +577,34 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
     private fun keepGoing(t: Track) {
         if (index != queue.lastIndex || !::api.isInitialized) return
         scope.launch {
-            runCatching { com.rymplayer.data.Radio.forTrack(api, t) }.getOrNull()?.let { radio -> append(tidy(radio, t)) }
+            runCatching { com.rymplayer.data.Radio.forTrack(api, t) }.getOrNull()?.let { radio ->
+                val fresh = tidy(radio, t)
+                append(fresh)
+                askAiOrder(fresh)
+                // RyM AI: the radio's artists RaM points doesn't know get their kind (in the background).
+                scope.launch { runCatching { com.rymplayer.data.Ai.learnKinds(context, radio) } }
+            }
+        }
+    }
+
+    /**
+     * RyM AI: the songs just added to Up next put in the order that fits what's playing (when the
+     * AI and this help are on). The next song stays where it is (it may be loading already).
+     */
+    private fun askAiOrder(added: List<Track>) {
+        if (added.size < 3 || !com.rymplayer.data.Ai.wants(context, "up_next")) return
+        val s = com.rymplayer.data.Ai.settings(context) ?: return
+        val now = current ?: return
+        val recent = queue.take(index.coerceAtLeast(0)).asReversed().take(15)
+        scope.launch {
+            val order = runCatching { com.rymplayer.data.Ai.order(s, now, recent, added) }.getOrNull() ?: return@launch
+            if (current?.videoId != now.videoId) return@launch
+            val start = index + 2
+            if (start >= queue.size) return@launch
+            val tail = queue.subList(start, queue.size).toMutableList()
+            val moved = order.mapNotNull { id -> tail.indexOfFirst { it.videoId == id }.takeIf { it >= 0 }?.let { tail.removeAt(it) } }
+            if (moved.isEmpty()) return@launch
+            (moved + tail).forEachIndexed { i, t -> queue[start + i] = t }
         }
     }
 

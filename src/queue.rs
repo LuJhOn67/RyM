@@ -9,6 +9,25 @@ use crate::api::Track;
 /// Songs kept above a new start, at most (the oldest go first).
 pub const HISTORY: usize = 100;
 
+/// The coming songs put in `order` (ids: the AI's order, see `ai`): from the song after the next
+/// one (the next may be loading already), those named come first in that order, the others after
+/// them as they were. True when something moved.
+pub fn reorder_coming(songs: &mut Vec<Track>, current: Option<usize>, order: &[String]) -> bool {
+    let start = current.map_or(0, |c| c + 2);
+    if start >= songs.len() || order.is_empty() {
+        return false;
+    }
+    let before: Vec<String> = songs[start..].iter().map(|t| t.video_id.clone()).collect();
+    let mut tail = songs.split_off(start);
+    for id in order {
+        if let Some(i) = tail.iter().position(|t| t.video_id == *id) {
+            songs.push(tail.remove(i));
+        }
+    }
+    songs.extend(tail);
+    songs[start..].iter().map(|t| &t.video_id).ne(before.iter())
+}
+
 /// `fresh` without the songs the queue already has under another upload (the same song from a
 /// lyrics video, a remaster...), so one song never comes twice in a row (backlog 58).
 pub fn without_repeats(queue: &[Track], fresh: Vec<Track>) -> Vec<Track> {
@@ -176,6 +195,17 @@ pub fn share_link(t: &Track) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_ai_order_moves_only_the_later_songs() {
+        let t = |id: &str| crate::api::Track { video_id: id.into(), title: id.into(), artist: String::new(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None };
+        let mut q: Vec<crate::api::Track> = ["now", "next", "a", "b", "c", "d"].map(t).to_vec();
+        // The playing song and the next stay; d and b first, then the rest as they were.
+        assert!(super::reorder_coming(&mut q, Some(0), &["d".into(), "zz".into(), "b".into()]));
+        assert_eq!(q.iter().map(|t| t.video_id.as_str()).collect::<Vec<_>>(), ["now", "next", "d", "b", "a", "c"]);
+        assert!(!super::reorder_coming(&mut q, Some(0), &["d".into(), "b".into()]), "already so");
+        assert!(!super::reorder_coming(&mut q, Some(4), &["c".into()]), "nothing after the next");
+    }
+
     use super::*;
 
     #[test]

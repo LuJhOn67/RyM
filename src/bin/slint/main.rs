@@ -100,6 +100,9 @@ enum Ev {
     Parsers(String),
     /// The PO Token helper's install finished: what happened.
     Bgutil(String),
+    /// RyM AI: the test's answer; Up next in the AI's order (for the song it was asked for).
+    AiTested(String),
+    AiOrder(String, anyhow::Result<Vec<String>>),
     /// What ytmusicapi is (version, or why it isn't working).
     ParsersStatus(String),
     LastFmToken(anyhow::Result<(String, String)>),
@@ -310,6 +313,8 @@ struct State {
     parsers_status: String,
     /// The PO Token helper's install: what it's doing or did.
     bgutil_text: String,
+    /// RyM AI's last test, for the settings.
+    ai_text: String,
     update_text: String,
     /// The plugin store's list once loaded.
     store: Vec<rymplayer::plugins::Plugin>,
@@ -718,6 +723,7 @@ fn build(ui: &AppWindow, config: Config) -> Shared {
         parsers_text: String::new(),
         parsers_status: String::new(),
         bgutil_text: String::new(),
+        ai_text: String::new(),
         update_text: String::new(),
     }));
     if let Some(saved) = session {
@@ -1858,6 +1864,25 @@ fn fill_settings(st: &Shared) {
         field("lastfm-key", "API key", "", &c.lastfm_key),
         field("lastfm-secret", "Shared secret", "", &c.lastfm_secret),
         lastfm,
+        head("AI (smarter RaM points)"),
+        choice("ai-provider", "AI", t(rymplayer::ai::Provider::from_name(&c.ai_provider).name())),
+        field("ai-key", "API key", rymplayer::ai::Provider::from_name(&c.ai_provider).key_from(), if rymplayer::secret::read_named(rymplayer::ai::KEY_NAME).is_some() { "••••••••" } else { "" }),
+        field("ai-model", "Model", &format!("{}: {}", t("Empty: the provider's default"), rymplayer::ai::Provider::from_name(&c.ai_provider).default_model()), &c.ai_model),
+        field("ai-base", "Address (Custom only)", "Like http://localhost:1234/v1", &c.ai_base),
+        switch("ai-kinds", "Tell the kinds apart", "Artists RaM points doesn't know: the AI says songs, Husseini, Quran, nasheeds or talks (your own word still wins)", c.ai_kinds),
+        switch("ai-upnext", "Order Up next", "The songs RaM points picked, in the order that fits what's playing", c.ai_up_next),
+        switch("ai-picks", "AI picks on the home page", "A shelf of songs for your taste (asked every 6 hours)", c.ai_picks),
+        button("ai-test", "Test the AI", {
+            let shown = if s.ai_text.is_empty() { rymplayer::ai::status() } else { s.ai_text.clone() };
+            let n = rymplayer::ram_points::ai_kind_count();
+            let about = t("What's sent: song titles and artists only");
+            match (shown.is_empty(), n) {
+                (true, 0) => about,
+                (true, n) => format!("{about} · {}: {n}", t("Artists sorted by the AI")),
+                (false, 0) => shown,
+                (false, n) => format!("{shown} · {}: {n}", t("Artists sorted by the AI")),
+            }
+        }, "Test"),
         head("Network & Parsers"),
         choice("engine", "Song finder", t(rymplayer::ytmusicapi::Engine::from_index(c.music_engine).label())),
         button("parsers", "Update parsers", {
@@ -1957,6 +1982,12 @@ fn set_toggle(st: &Shared, id: &str, on: bool) {
             "announce" => c.link_announce = on,
             "link-auto" => c.link_auto = on,
             "hub-share" => c.hub_share = on,
+            "ai-kinds" => c.ai_kinds = on,
+            "ai-upnext" => c.ai_up_next = on,
+            "ai-picks" => {
+                c.ai_picks = on;
+                rymplayer::ai::forget_picks();
+            }
             "headphones" => c.headphones_prompt = on,
             "remote" => c.remote_control = on,
             "gapless" => c.gapless = on,
@@ -2120,6 +2151,17 @@ fn choose(st: &Shared, id: &str, step: i32) {
             let at = names.iter().position(|n| *n == s.config.close_action).unwrap_or(0);
             s.config.close_action = names[cycle(at, names.len())].to_string();
             s.config.save();
+        }
+        "ai-provider" => {
+            let all = rymplayer::ai::Provider::ALL;
+            let mut s = st.borrow_mut();
+            let at = all.iter().position(|p| *p == rymplayer::ai::Provider::from_name(&s.config.ai_provider)).unwrap_or(0);
+            s.config.ai_provider = all[cycle(at, all.len())].name().to_string();
+            // Another provider's model name doesn't fit this one.
+            s.config.ai_model.clear();
+            s.ai_text.clear();
+            s.config.save();
+            rymplayer::ai::forget_picks();
         }
         "engine" => {
             let mut s = st.borrow_mut();
@@ -2338,6 +2380,14 @@ fn set_text(st: &Shared, id: &str, text: &str) {
         "discord-id" => c.discord_app_id = text,
         "hub-name" => c.hub_name = text.trim().chars().take(32).collect(),
         "lastfm-key" => c.lastfm_key = text,
+        // Sealed apart, never in config.json; the dots shown for a saved key leave it as it is.
+        "ai-key" if text.chars().all(|ch| ch == '•') && !text.is_empty() => {}
+        "ai-key" => {
+            let _ = rymplayer::secret::write_named(rymplayer::ai::KEY_NAME, &text);
+            rymplayer::ai::forget_picks();
+        }
+        "ai-model" => c.ai_model = text.trim().to_string(),
+        "ai-base" => c.ai_base = text.trim().to_string(),
         "lastfm-secret" => c.lastfm_secret = text,
         "ram-reset-date" => {
             if text.is_empty() {
@@ -2812,6 +2862,16 @@ fn press(st: &Shared, id: &str) {
             st.borrow_mut().bgutil_text = tr("Installing… (git, npm; a minute or two)").into();
             fill_settings(st);
             post(async move { Ev::Bgutil(rymplayer::bgutil::install().await.unwrap_or_else(|e| e.to_string())) });
+        }
+        "ai-test" => {
+            let Some(s) = rymplayer::ai::settings() else {
+                st.borrow_mut().ai_text = tr("Pick an AI and paste its key first").into();
+                fill_settings(st);
+                return;
+            };
+            st.borrow_mut().ai_text = tr("Asking…").into();
+            fill_settings(st);
+            post(async move { Ev::AiTested(rymplayer::ai::test(&s).await.unwrap_or_else(|e| e.to_string())) });
         }
         "parsers" => {
             let nightly = st.borrow().config.ytdlp_nightly;
@@ -3857,6 +3917,27 @@ where
     if cfg!(windows) && std::path::Path::new(&std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into())).join("Fonts").join("segoeui.ttf").exists() {
         ui.global::<Ui>().set_font("Segoe UI".into());
     }
+}
+
+/// RyM AI: the songs just added to Up next, put in the order that fits what's playing (when the
+/// AI and this help are on); the answer comes back as [`Ev::AiOrder`].
+fn ask_ai_order(st: &Shared, added: &[Track]) {
+    if added.len() < 3 || !rymplayer::ai::wants("up-next") {
+        return;
+    }
+    let Some(settings) = rymplayer::ai::settings() else { return };
+    let (now, recent) = {
+        let s = st.borrow();
+        let Some(now) = s.q.now().cloned() else { return };
+        let upto = s.q.current.unwrap_or(0);
+        let recent: Vec<Track> = s.q.songs[..upto.min(s.q.songs.len())].iter().rev().take(15).cloned().collect();
+        (now, recent)
+    };
+    let added = added.to_vec();
+    post(async move {
+        let seed = now.video_id.clone();
+        Ev::AiOrder(seed, rymplayer::ai::order(&settings, &now, &recent, &added).await)
+    });
 }
 
 thread_local! {
@@ -5834,6 +5915,12 @@ fn handle(st: &Shared, ev: Ev) {
             with_app(st, |a| a.set_home_loading(false));
             match result {
                 Ok(fresh) => {
+                    // RyM AI: the page's artists RaM points doesn't know get their kind (in the background).
+                    let for_kinds = fresh.home.clone();
+                    post(async move {
+                        rymplayer::ai::learn_kinds(for_kinds).await;
+                        Ev::Done
+                    });
                     if let Some(liked) = fresh.liked {
                         {
                             let mut s = st.borrow_mut();
@@ -6197,6 +6284,12 @@ fn handle(st: &Shared, ev: Ev) {
         Ev::Radio(result) => {
             st.borrow_mut().radio_pending = false;
             let Ok(tracks) = result else { return };
+            // RyM AI: the radio's artists RaM points doesn't know get their kind (in the background).
+            let for_kinds = tracks.clone();
+            post(async move {
+                rymplayer::ai::learn_kinds(for_kinds).await;
+                Ev::Done
+            });
             let (fresh, at_end) = {
                 let s = st.borrow();
                 let Some(seed) = s.q.now().cloned() else { return };
@@ -6210,6 +6303,7 @@ fn handle(st: &Shared, ev: Ev) {
                 (fresh, at_end)
             };
             let next = st.borrow().q.songs.len();
+            ask_ai_order(st, &fresh);
             st.borrow_mut().q.songs.extend(fresh);
             let grew = next < st.borrow().q.songs.len();
             if at_end && grew {
@@ -6514,6 +6608,22 @@ fn handle(st: &Shared, ev: Ev) {
             fill_settings(st);
             post(async { Ev::YtDlpStatus(rymplayer::ytdlp::status().await) });
         }
+        Ev::AiTested(text) => {
+            st.borrow_mut().ai_text = text;
+            fill_settings(st);
+        }
+        Ev::AiOrder(seed, Ok(order)) => {
+            let moved = {
+                let mut s = st.borrow_mut();
+                let still = s.q.now().is_some_and(|t| t.video_id == seed);
+                let current = s.q.current;
+                still && rymplayer::queue::reorder_coming(&mut s.q.songs, current, &order)
+            };
+            if moved {
+                render_queue(st);
+            }
+        }
+        Ev::AiOrder(_, Err(e)) => log(&format!("AI order: {e}")),
         Ev::Bgutil(text) => {
             toast(st, &text);
             st.borrow_mut().bgutil_text = text;
