@@ -102,6 +102,8 @@ enum Ev {
     Bgutil(String),
     /// RyM AI: the test's answer; Up next in the AI's order (for the song it was asked for).
     AiTested(String),
+    /// The provider's models, for the settings' list.
+    AiModels(anyhow::Result<Vec<String>>),
     AiOrder(String, anyhow::Result<Vec<String>>),
     /// What ytmusicapi is (version, or why it isn't working).
     ParsersStatus(String),
@@ -315,6 +317,8 @@ struct State {
     bgutil_text: String,
     /// RyM AI's last test, for the settings.
     ai_text: String,
+    /// The provider's models (read the first time the list is stepped through).
+    ai_models: Vec<String>,
     update_text: String,
     /// The plugin store's list once loaded.
     store: Vec<rymplayer::plugins::Plugin>,
@@ -724,6 +728,7 @@ fn build(ui: &AppWindow, config: Config) -> Shared {
         parsers_status: String::new(),
         bgutil_text: String::new(),
         ai_text: String::new(),
+        ai_models: Vec::new(),
         update_text: String::new(),
     }));
     if let Some(saved) = session {
@@ -1867,7 +1872,16 @@ fn fill_settings(st: &Shared) {
         head("AI (smarter RaM points)"),
         choice("ai-provider", "AI", t(rymplayer::ai::Provider::from_name(&c.ai_provider).name())),
         field("ai-key", "API key", rymplayer::ai::Provider::from_name(&c.ai_provider).key_from(), if rymplayer::secret::read_named(rymplayer::ai::KEY_NAME).is_some() { "••••••••" } else { "" }),
-        field("ai-model", "Model", &format!("{}: {}", t("Empty: the provider's default"), rymplayer::ai::Provider::from_name(&c.ai_provider).default_model()), &c.ai_model),
+        choice("ai-model", "Model", {
+            let p = rymplayer::ai::Provider::from_name(&c.ai_provider);
+            if c.ai_model.is_empty() {
+                let now = rymplayer::ai::auto_model(p).unwrap_or_else(|| p.default_model().to_string());
+                format!("{} ({})", t("Automatic"), if now.is_empty() { "?".into() } else { now })
+            } else {
+                c.ai_model.clone()
+            }
+        }),
+        field("ai-model-typed", "Model name (Custom only)", "Empty: automatic", &c.ai_model),
         field("ai-base", "Address (Custom only)", "Like http://localhost:1234/v1", &c.ai_base),
         switch("ai-kinds", "Tell the kinds apart", "Artists RaM points doesn't know: the AI says songs, Husseini, Quran, nasheeds or talks (your own word still wins)", c.ai_kinds),
         switch("ai-upnext", "Order Up next", "The songs RaM points picked, in the order that fits what's playing", c.ai_up_next),
@@ -2159,9 +2173,29 @@ fn choose(st: &Shared, id: &str, step: i32) {
             s.config.ai_provider = all[cycle(at, all.len())].name().to_string();
             // Another provider's model name doesn't fit this one.
             s.config.ai_model.clear();
+            s.ai_models.clear();
             s.ai_text.clear();
             s.config.save();
             rymplayer::ai::forget_picks();
+        }
+        "ai-model" => {
+            // Automatic, then each of the provider's models (read the first time).
+            if st.borrow().ai_models.is_empty() {
+                let Some(s) = rymplayer::ai::settings() else {
+                    st.borrow_mut().ai_text = tr("Pick an AI and paste its key first").into();
+                    fill_settings(st);
+                    return;
+                };
+                st.borrow_mut().ai_text = tr("Asking…").into();
+                fill_settings(st);
+                post(async move { Ev::AiModels(rymplayer::ai::models(&s).await) });
+                return;
+            }
+            let mut s = st.borrow_mut();
+            let all: Vec<String> = std::iter::once(String::new()).chain(s.ai_models.iter().cloned()).collect();
+            let at = all.iter().position(|m| *m == s.config.ai_model).unwrap_or(0);
+            s.config.ai_model = all[cycle(at, all.len())].clone();
+            s.config.save();
         }
         "engine" => {
             let mut s = st.borrow_mut();
@@ -2386,7 +2420,7 @@ fn set_text(st: &Shared, id: &str, text: &str) {
             let _ = rymplayer::secret::write_named(rymplayer::ai::KEY_NAME, &text);
             rymplayer::ai::forget_picks();
         }
-        "ai-model" => c.ai_model = text.trim().to_string(),
+        "ai-model-typed" => c.ai_model = text.trim().to_string(),
         "ai-base" => c.ai_base = text.trim().to_string(),
         "lastfm-secret" => c.lastfm_secret = text,
         "ram-reset-date" => {
@@ -6607,6 +6641,24 @@ fn handle(st: &Shared, ev: Ev) {
             }
             fill_settings(st);
             post(async { Ev::YtDlpStatus(rymplayer::ytdlp::status().await) });
+        }
+        Ev::AiModels(Ok(list)) => {
+            let n = list.len();
+            {
+                let mut s = st.borrow_mut();
+                s.ai_models = list;
+                s.ai_text = format!("{}: {n}", tr("Models"));
+                // The first step: from automatic to the first model.
+                if let Some(first) = s.ai_models.first().cloned() {
+                    s.config.ai_model = first;
+                    s.config.save();
+                }
+            }
+            fill_settings(st);
+        }
+        Ev::AiModels(Err(e)) => {
+            st.borrow_mut().ai_text = e.to_string();
+            fill_settings(st);
         }
         Ev::AiTested(text) => {
             st.borrow_mut().ai_text = text;

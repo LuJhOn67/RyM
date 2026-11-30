@@ -66,15 +66,16 @@ impl Provider {
         }
     }
 
-    /// The model used when none is written in the settings.
+    /// The model used when the provider's list can't be read (it is read: [`models`], [`choose`]).
+    /// As of November 2026.
     pub fn default_model(self) -> &'static str {
         match self {
-            Provider::Gemini => "gemini-2.5-flash",
-            Provider::Groq => "llama-3.3-70b-versatile",
-            Provider::OpenRouter => "deepseek/deepseek-chat-v3-0324:free",
-            Provider::DeepSeek => "deepseek-chat",
-            Provider::Ollama => "llama3.2",
-            Provider::Off | Provider::Custom => "",
+            Provider::Gemini => "gemini-3.8-flash",
+            Provider::Groq => "openai/gpt-oss-120b",
+            // OpenRouter's router to whichever free model is up.
+            Provider::OpenRouter => "openrouter/free",
+            Provider::DeepSeek => "deepseek-flash",
+            Provider::Ollama | Provider::Off | Provider::Custom => "",
         }
     }
 
@@ -106,6 +107,9 @@ pub struct Settings {
     pub base: String,
     pub model: String,
     pub key: Option<String>,
+    /// No model picked in the settings: the newest fitting one from the provider's own list,
+    /// looked up again every few days and when the provider says it's gone.
+    pub auto: bool,
 }
 
 /// The AI as set in the settings; None when it's off (or has no key where one is needed).
@@ -123,11 +127,141 @@ pub fn settings() -> Option<Settings> {
     if provider.needs_key() && key.is_none() {
         return None;
     }
-    let model = if c.ai_model.trim().is_empty() { provider.default_model().to_string() } else { c.ai_model.trim().to_string() };
-    if model.is_empty() {
-        return None;
+    let auto = c.ai_model.trim().is_empty();
+    let model = if auto { auto_model(provider).unwrap_or_else(|| provider.default_model().to_string()) } else { c.ai_model.trim().to_string() };
+    Some(Settings { provider, base, model, key, auto })
+}
+
+// ---------------------------------------------------------------- the model
+
+/// The provider's models (`GET <base>/models`), their ids as the chat wants them.
+pub async fn models(s: &Settings) -> Result<Vec<String>> {
+    let mut req = http().get(format!("{}/models", s.base));
+    if let Some(k) = &s.key {
+        req = req.bearer_auth(k);
     }
-    Some(Settings { provider, base, model, key })
+    let resp = req.send().await?;
+    let code = resp.status();
+    let v: Value = resp.json().await?;
+    if !code.is_success() {
+        bail!("{} {}: {}", s.provider.name(), code.as_u16(), v.pointer("/error/message").and_then(Value::as_str).unwrap_or("no list"));
+    }
+    Ok(model_ids(&v, s.provider))
+}
+
+/// The ids in a `/models` answer. Gemini writes them "models/<id>"; OpenRouter's free ones are
+/// those priced 0 (or named ":free"), with its free router.
+pub fn model_ids(v: &Value, provider: Provider) -> Vec<String> {
+    let mut ids: Vec<String> = v["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| {
+            provider != Provider::OpenRouter
+                || m["id"].as_str().is_some_and(|id| id.ends_with(":free") || id == "openrouter/free")
+                || (m.pointer("/pricing/prompt").and_then(Value::as_str) == Some("0") && m.pointer("/pricing/completion").and_then(Value::as_str) == Some("0"))
+        })
+        .filter_map(|m| m["id"].as_str())
+        .map(|id| id.strip_prefix("models/").unwrap_or(id).to_string())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// The first number in a model's name ("gemini-3.8-flash": 3.8), for "the newest".
+fn version_of(id: &str) -> f64 {
+    let mut num = String::new();
+    for ch in id.chars() {
+        if ch.is_ascii_digit() || (ch == '.' && !num.is_empty() && !num.contains('.')) {
+            num.push(ch);
+        } else if !num.is_empty() {
+            break;
+        }
+    }
+    num.trim_end_matches('.').parse().unwrap_or(0.0)
+}
+
+/// The model to use from the provider's list: a fast general one (not for pictures, speech,
+/// embeddings or moderation), the newest of those; previews only when nothing else fits.
+pub fn choose(provider: Provider, ids: &[String]) -> Option<String> {
+    let not_for_text = ["embed", "image", "imagen", "tts", "audio", "live", "whisper", "guard", "vision", "veo", "learnlm", "aqa", "moderation", "transcribe", "speech", "omni-moderation"];
+    let text: Vec<&String> = ids.iter().filter(|id| !not_for_text.iter().any(|w| id.to_lowercase().contains(w))).collect();
+    let stable = |id: &&&String| !["preview", "exp", "experimental"].iter().any(|w| id.to_lowercase().contains(w));
+    let pick = |want: &dyn Fn(&str) -> bool| -> Option<String> {
+        let fitting: Vec<&&String> = text.iter().filter(|id| want(&id.to_lowercase())).collect();
+        let best = |list: Vec<&&String>| list.into_iter().max_by(|a, b| version_of(a).partial_cmp(&version_of(b)).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.len().cmp(&a.len()))).map(|s| (*s).clone());
+        best(fitting.iter().copied().filter(stable).collect()).or_else(|| best(fitting))
+    };
+    match provider {
+        // Gemini 4 Hydrogen first when the key's list has it, then the newest Flash.
+        Provider::Gemini => pick(&|id| id.contains("gemini") && id.contains("hydrogen"))
+            .or_else(|| pick(&|id| id.contains("gemini") && id.contains("flash") && !id.contains("lite")))
+            .or_else(|| pick(&|id| id.contains("gemini") && id.contains("flash")))
+            .or_else(|| pick(&|id| id.contains("gemini"))),
+        Provider::Groq => pick(&|id| id.contains("gpt-oss-120b"))
+            .or_else(|| pick(&|id| id.contains("gpt-oss")))
+            .or_else(|| pick(&|id| id.contains("llama") || id.contains("qwen") || id.contains("kimi")))
+            .or_else(|| pick(&|_| true)),
+        Provider::OpenRouter => text.iter().find(|id| id.as_str() == "openrouter/free").map(|s| (*s).clone())
+            .or_else(|| pick(&|id| id.contains("deepseek")))
+            .or_else(|| pick(&|id| id.contains("llama") || id.contains("qwen") || id.contains("gemma")))
+            .or_else(|| pick(&|_| true)),
+        Provider::DeepSeek => text.iter().find(|id| id.as_str() == "deepseek-flash").map(|s| (*s).clone())
+            .or_else(|| pick(&|id| id.contains("flash")))
+            .or_else(|| pick(&|id| id.contains("chat") || id.contains("v4") || id.contains("v3")))
+            .or_else(|| pick(&|_| true)),
+        Provider::Ollama | Provider::Custom => text.first().map(|s| (*s).clone()),
+        Provider::Off => None,
+    }
+}
+
+fn auto_path() -> std::path::PathBuf {
+    crate::data_dir().join("ai-model.json")
+}
+
+/// Kept this long before the provider's list is read again.
+const AUTO_FOR: u64 = 3 * 86_400;
+
+/// The model picked last time for `provider`, while it's fresh.
+pub fn auto_model(provider: Provider) -> Option<String> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(auto_path()).ok()?).ok()?;
+    let fresh = crate::updates::now().saturating_sub(v["at"].as_u64().unwrap_or(0)) < AUTO_FOR;
+    (fresh && v["provider"].as_str() == Some(provider.name())).then(|| v["model"].as_str().map(str::to_string)).flatten().filter(|m| !m.is_empty())
+}
+
+fn forget_auto() {
+    let _ = std::fs::remove_file(auto_path());
+}
+
+/// The settings with the model to use: the one picked, or (automatic) the newest fitting one
+/// from the provider's list (looked up when the kept one is old or gone), `avoid` left out.
+async fn resolved(s: &Settings, avoid: Option<&str>) -> Result<Settings> {
+    if !s.auto || (avoid.is_none() && auto_model(s.provider).is_some()) {
+        return Ok(s.clone());
+    }
+    let mut out = s.clone();
+    match models(s).await {
+        Ok(ids) => {
+            let ids: Vec<String> = ids.into_iter().filter(|id| Some(id.as_str()) != avoid).collect();
+            if let Some(m) = choose(s.provider, &ids) {
+                let _ = std::fs::write(auto_path(), json!({ "provider": s.provider.name(), "model": m, "at": crate::updates::now() }).to_string());
+                out.model = m;
+            }
+        }
+        Err(e) if out.model.is_empty() => return Err(e),
+        Err(_) => {}
+    }
+    if out.model.is_empty() {
+        bail!("{}: no model to use", s.provider.name());
+    }
+    Ok(out)
+}
+
+/// The model's name in an error says it's gone (retired, renamed, not on this tier).
+fn model_gone(code: u16, why: &str) -> bool {
+    let w = why.to_lowercase();
+    code == 404 || (w.contains("model") && ["not found", "does not exist", "decommission", "deprecated", "no longer", "not supported", "unknown", "invalid"].iter().any(|x| w.contains(x)))
 }
 
 /// Which helps are on (the settings), each on its own.
@@ -172,17 +306,64 @@ fn http() -> &'static reqwest::Client {
     C.get_or_init(|| reqwest::Client::builder().timeout(Duration::from_secs(40)).build().unwrap_or_default())
 }
 
-/// One question: the model's answer as text.
+/// One question: the model's answer as text. Automatic: when the provider says the model is
+/// gone, another is picked from its list and asked once more.
 pub async fn chat(s: &Settings, system: &str, user: &str) -> Result<String> {
+    let first = resolved(s, None).await?;
+    match ask(&first, system, user).await {
+        Err(Gone(code, why)) if s.auto => {
+            forget_auto();
+            let again = resolved(s, Some(&first.model)).await.map_err(|_| anyhow!("{} {code}: {why}", s.provider.name()))?;
+            ask(&again, system, user).await.map_err(|e| e.into())
+        }
+        r => r.map_err(|e| e.into()),
+    }
+}
+
+/// An error from [`ask`]: the model is gone (code, why), or anything else.
+enum AskError {
+    Gone(u16, String),
+    Other(anyhow::Error),
+}
+use AskError::Gone;
+
+impl From<AskError> for anyhow::Error {
+    fn from(e: AskError) -> Self {
+        match e {
+            AskError::Gone(code, why) => anyhow!("{code}: {why}"),
+            AskError::Other(e) => e,
+        }
+    }
+}
+
+impl From<anyhow::Error> for AskError {
+    fn from(e: anyhow::Error) -> Self {
+        AskError::Other(e)
+    }
+}
+
+impl From<reqwest::Error> for AskError {
+    fn from(e: reqwest::Error) -> Self {
+        AskError::Other(e.into())
+    }
+}
+
+impl From<serde_json::Error> for AskError {
+    fn from(e: serde_json::Error) -> Self {
+        AskError::Other(e.into())
+    }
+}
+
+async fn ask(s: &Settings, system: &str, user: &str) -> std::result::Result<String, AskError> {
     let wait = {
-        let mut b = BUDGET.lock().map_err(|_| anyhow!("busy"))?;
+        let mut b = BUDGET.lock().map_err(|_| AskError::Other(anyhow!("busy")))?;
         let today = crate::updates::now() / 86_400;
         if b.day != today {
             b.day = today;
             b.used = 0;
         }
         if b.used >= A_DAY {
-            bail!("today's questions are used up ({A_DAY})");
+            return Err(anyhow!("today's questions are used up ({A_DAY})").into());
         }
         b.used += 1;
         let wait = b.last.map_or(Duration::ZERO, |t| GAP.saturating_sub(t.elapsed()));
@@ -210,7 +391,7 @@ pub async fn chat(s: &Settings, system: &str, user: &str) -> Result<String> {
     let started = Instant::now();
     let resp = req.send().await.map_err(|e| {
         note(format!("{}: {e}", s.provider.name()));
-        anyhow!("{}: {e}", s.provider.name())
+        AskError::Other(anyhow!("{}: {e}", s.provider.name()))
     })?;
     let code = resp.status();
     let text = resp.text().await?;
@@ -220,10 +401,13 @@ pub async fn chat(s: &Settings, system: &str, user: &str) -> Result<String> {
             .and_then(|v| v.pointer("/error/message").or_else(|| v.pointer("/0/error/message")).and_then(Value::as_str).map(str::to_string))
             .unwrap_or_else(|| text.chars().take(160).collect());
         note(format!("{} {}: {why}", s.provider.name(), code.as_u16()));
-        bail!("{} {}: {why}", s.provider.name(), code.as_u16());
+        if model_gone(code.as_u16(), &why) {
+            return Err(Gone(code.as_u16(), why));
+        }
+        return Err(anyhow!("{} {}: {why}", s.provider.name(), code.as_u16()).into());
     }
     let v: Value = serde_json::from_str(&text)?;
-    let answer = v.pointer("/choices/0/message/content").and_then(Value::as_str).ok_or_else(|| anyhow!("no answer in the reply"))?.to_string();
+    let answer = v.pointer("/choices/0/message/content").and_then(Value::as_str).ok_or_else(|| AskError::Other(anyhow!("no answer in the reply")))?.to_string();
     note(format!("{} · {} · {:.1} s", s.provider.name(), s.model, started.elapsed().as_secs_f32()));
     Ok(answer)
 }
@@ -483,6 +667,32 @@ mod tests {
     }
 
     #[test]
+    fn the_newest_fitting_model_is_chosen() {
+        let ids = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let gemini = ids(&["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.9-flash-preview", "gemini-3.8-flash-image", "text-embedding-004", "gemini-3.8-pro"]);
+        assert_eq!(choose(Provider::Gemini, &gemini).as_deref(), Some("gemini-3.8-flash"), "stable over preview, flash over pro, not for pictures");
+        let with_hydrogen = ids(&["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-carbon"]);
+        assert_eq!(choose(Provider::Gemini, &with_hydrogen).as_deref(), Some("gemini-4-hydrogen"));
+        let groq = ids(&["whisper-large-v3", "openai/gpt-oss-20b", "openai/gpt-oss-120b", "meta-llama/llama-prompt-guard-2-86m"]);
+        assert_eq!(choose(Provider::Groq, &groq).as_deref(), Some("openai/gpt-oss-120b"));
+        assert_eq!(choose(Provider::OpenRouter, &ids(&["meta-llama/llama-3.3-8b:free", "openrouter/free"])).as_deref(), Some("openrouter/free"));
+        assert_eq!(choose(Provider::DeepSeek, &ids(&["deepseek-v4-pro", "deepseek-flash", "deepseek-v4-flash"])).as_deref(), Some("deepseek-flash"));
+        assert_eq!(choose(Provider::Ollama, &ids(&["qwen3:8b"])).as_deref(), Some("qwen3:8b"));
+        assert_eq!(choose(Provider::Gemini, &[]), None);
+    }
+
+    #[test]
+    fn model_lists_are_read() {
+        let gemini: Value = serde_json::from_str(r#"{"object":"list","data":[{"id":"models/gemini-3.8-flash"},{"id":"models/gemini-3.5-flash-lite"}]}"#).unwrap();
+        assert_eq!(model_ids(&gemini, Provider::Gemini), ["gemini-3.5-flash-lite", "gemini-3.8-flash"]);
+        let router: Value = serde_json::from_str(r#"{"data":[{"id":"x/paid","pricing":{"prompt":"0.000001","completion":"0.000002"}},{"id":"y/free-one","pricing":{"prompt":"0","completion":"0"}},{"id":"z/m:free"},{"id":"openrouter/free"}]}"#).unwrap();
+        assert_eq!(model_ids(&router, Provider::OpenRouter), ["openrouter/free", "y/free-one", "z/m:free"]);
+        assert!(model_gone(404, "Not found"));
+        assert!(model_gone(400, "The model `llama-3.3-70b-versatile` has been decommissioned"));
+        assert!(!model_gone(429, "Rate limit reached"));
+    }
+
+    #[test]
     fn providers_by_name() {
         assert_eq!(Provider::from_name("gemini"), Provider::Gemini);
         assert_eq!(Provider::from_name("nothing"), Provider::Off);
@@ -498,7 +708,7 @@ mod tests {
     #[ignore]
     async fn through_a_server() {
         let Ok(base) = std::env::var("RYM_AI_BASE") else { return };
-        let s = Settings { provider: Provider::Custom, base, model: "test-model".into(), key: Some("sk-test".into()) };
+        let s = Settings { provider: Provider::Custom, base, model: "test-model".into(), key: Some("sk-test".into()), auto: false };
         assert_eq!(test(&s).await.unwrap(), "RyM is connected.");
         let got = kinds(&s, &[("باسم الكربلائي".into(), vec!["يا حسين".into()]), ("TV Girl".into(), vec!["Lovers Rock".into()])]).await.unwrap();
         assert_eq!(got.get("باسم الكربلائي"), Some(&Kind::Husseini));
@@ -510,7 +720,7 @@ mod tests {
     #[ignore]
     async fn live_kinds() {
         let Ok(key) = std::env::var("RYM_AI_KEY") else { return };
-        let s = Settings { provider: Provider::Gemini, base: Provider::Gemini.base().into(), model: Provider::Gemini.default_model().into(), key: Some(key) };
+        let s = Settings { provider: Provider::Gemini, base: Provider::Gemini.base().into(), model: String::new(), key: Some(key), auto: true };
         let got = kinds(&s, &[("باسم الكربلائي".into(), vec!["يا حسين".into()]), ("TV Girl".into(), vec!["Lovers Rock".into()])]).await.unwrap();
         println!("{got:?}");
     }

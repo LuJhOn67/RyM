@@ -581,6 +581,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         aiProvider = all[Math.floorMod(all.indexOf(aiProvider) + step, all.size)]
         // Another provider's model name doesn't fit this one.
         aiModel = ""
+        aiModels = emptyList()
         aiStatus = ""
         aiPrefs.edit().putString("ai_provider", aiProvider.name).putString("ai_model", "").apply()
         com.rymplayer.data.Ai.forgetPicks(getApplication())
@@ -595,6 +596,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun chooseAiModel(model: String) {
         aiModel = model.trim()
         aiPrefs.edit().putString("ai_model", aiModel).apply()
+    }
+
+    /** The provider's models (read from it), for the settings' list; "" first is automatic. */
+    var aiModels by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    /** Steps through automatic and the provider's models (read the first time). */
+    fun cycleAiModel(step: Int = 1) {
+        val s = com.rymplayer.data.Ai.settings(getApplication()) ?: run { aiStatus = tr("Pick an AI and paste its key first"); return }
+        if (aiModels.isEmpty()) {
+            aiStatus = tr("Asking…")
+            viewModelScope.launch {
+                runCatching { com.rymplayer.data.Ai.models(s) }
+                    .onSuccess { aiModels = it; aiStatus = "${tr("Models")}: ${it.size}"; if (it.isNotEmpty()) cycleAiModel(step) }
+                    .onFailure { aiStatus = it.message ?: it.javaClass.simpleName }
+            }
+            return
+        }
+        val all = listOf("") + aiModels
+        chooseAiModel(all[Math.floorMod(all.indexOf(aiModel).coerceAtLeast(0) + step, all.size)])
     }
 
     fun chooseAiBase(base: String) {

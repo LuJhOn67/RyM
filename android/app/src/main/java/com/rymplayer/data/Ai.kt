@@ -25,11 +25,12 @@ import java.util.concurrent.TimeUnit
 object Ai {
     enum class Provider(val title: String, val base: String, val model: String, val keyFrom: String, val needsKey: Boolean) {
         Off("Off", "", "", "", false),
-        Gemini("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash", "Free key: aistudio.google.com/apikey", true),
-        Groq("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", "Free key: console.groq.com/keys", true),
-        OpenRouter("OpenRouter", "https://openrouter.ai/api/v1", "deepseek/deepseek-chat-v3-0324:free", "Free key: openrouter.ai/keys (models ending in :free cost nothing)", true),
-        DeepSeek("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", "Paid (cheap): platform.deepseek.com/api_keys; free through OpenRouter", true),
-        Ollama("Ollama", "http://localhost:11434/v1", "llama3.2", "No key: Ollama on a computer (its address in Custom)", false),
+        // The models are fallbacks (as of November 2026): the provider's own list is read ([models], [choose]).
+        Gemini("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.8-flash", "Free key: aistudio.google.com/apikey", true),
+        Groq("Groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b", "Free key: console.groq.com/keys", true),
+        OpenRouter("OpenRouter", "https://openrouter.ai/api/v1", "openrouter/free", "Free key: openrouter.ai/keys (models ending in :free cost nothing)", true),
+        DeepSeek("DeepSeek", "https://api.deepseek.com/v1", "deepseek-flash", "Paid (cheap): platform.deepseek.com/api_keys; free through OpenRouter", true),
+        Ollama("Ollama", "http://localhost:11434/v1", "", "No key: Ollama on a computer (its address in Custom)", false),
         Custom("Custom", "", "", "Any address that speaks the chat completions API", false);
 
         companion object {
@@ -37,7 +38,9 @@ object Ai {
         }
     }
 
-    data class Settings(val provider: Provider, val base: String, val model: String, val key: String?)
+    /** [auto]: no model picked; the newest fitting one from the provider's list (looked up again
+     *  every few days, and when the provider says it's gone). */
+    data class Settings(val provider: Provider, val base: String, val model: String, val key: String?, val auto: Boolean = false)
 
     const val KEY = "ai_key"
 
@@ -45,6 +48,7 @@ object Ai {
 
     /** The AI as set in the settings; null when it's off (or has no key where one is needed). */
     fun settings(ctx: Context): Settings? {
+        attach(ctx)
         val p = prefs(ctx)
         val provider = Provider.of(p.getString("ai_provider", "Off"))
         if (provider == Provider.Off) return null
@@ -52,9 +56,96 @@ object Ai {
         if (base.isEmpty()) return null
         val key = SecureCookie.readNamed(p, KEY)
         if (provider.needsKey && key == null) return null
-        val model = p.getString("ai_model", "").orEmpty().trim().ifEmpty { provider.model }
-        if (model.isEmpty()) return null
-        return Settings(provider, base, model, key)
+        val picked = p.getString("ai_model", "").orEmpty().trim()
+        val auto = picked.isEmpty()
+        val model = if (auto) autoModel(ctx, provider) ?: provider.model else picked
+        return Settings(provider, base, model, key, auto)
+    }
+
+    // ---------------------------------------------------------------- the model
+
+    /** The provider's models (`GET <base>/models`), their ids as the chat wants them. */
+    suspend fun models(s: Settings): List<String> = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url("${s.base}/models").get().apply { s.key?.let { header("Authorization", "Bearer $it") } }.build()
+        http.newCall(req).execute().use { r ->
+            val text = r.body?.string().orEmpty()
+            check(r.isSuccessful) { "${s.provider.title} ${r.code}: " + (runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrNull() ?: "no list") }
+            modelIds(JSONObject(text), s.provider)
+        }
+    }
+
+    /** The ids in a `/models` answer (Gemini writes "models/<id>"; OpenRouter's free ones only). */
+    fun modelIds(v: JSONObject, provider: Provider): List<String> {
+        val data = v.optJSONArray("data") ?: return emptyList()
+        return (0 until data.length()).mapNotNull { i ->
+            val m = data.optJSONObject(i) ?: return@mapNotNull null
+            val id = m.optString("id").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val pricing = m.optJSONObject("pricing")
+            val free = id.endsWith(":free") || id == "openrouter/free" || (pricing?.optString("prompt") == "0" && pricing.optString("completion") == "0")
+            if (provider == Provider.OpenRouter && !free) null else id.removePrefix("models/")
+        }.distinct().sorted()
+    }
+
+    private fun versionOf(id: String): Double = Regex("""\d+(\.\d+)?""").find(id)?.value?.toDoubleOrNull() ?: 0.0
+
+    /** The model to use from the provider's list: a fast general one (not for pictures, speech,
+     *  embeddings or moderation), the newest of those; previews only when nothing else fits. The
+     *  same as the PC's. */
+    fun choose(provider: Provider, ids: List<String>): String? {
+        val notForText = listOf("embed", "image", "imagen", "tts", "audio", "live", "whisper", "guard", "vision", "veo", "learnlm", "aqa", "moderation", "transcribe", "speech")
+        val text = ids.filter { id -> notForText.none { id.lowercase().contains(it) } }
+        fun stable(id: String) = listOf("preview", "exp", "experimental").none { id.lowercase().contains(it) }
+        fun pick(want: (String) -> Boolean): String? {
+            val fitting = text.filter { want(it.lowercase()) }
+            val order = compareBy<String> { versionOf(it) }.thenByDescending { it.length }
+            return fitting.filter(::stable).maxWithOrNull(order) ?: fitting.maxWithOrNull(order)
+        }
+        return when (provider) {
+            // Gemini 4 Hydrogen first when the key's list has it, then the newest Flash.
+            Provider.Gemini -> pick { "gemini" in it && "hydrogen" in it } ?: pick { "gemini" in it && "flash" in it && "lite" !in it } ?: pick { "gemini" in it && "flash" in it } ?: pick { "gemini" in it }
+            Provider.Groq -> pick { "gpt-oss-120b" in it } ?: pick { "gpt-oss" in it } ?: pick { "llama" in it || "qwen" in it || "kimi" in it } ?: pick { true }
+            Provider.OpenRouter -> text.firstOrNull { it == "openrouter/free" } ?: pick { "deepseek" in it } ?: pick { "llama" in it || "qwen" in it || "gemma" in it } ?: pick { true }
+            Provider.DeepSeek -> text.firstOrNull { it == "deepseek-flash" } ?: pick { "flash" in it } ?: pick { "chat" in it || "v4" in it || "v3" in it } ?: pick { true }
+            Provider.Ollama, Provider.Custom -> text.firstOrNull()
+            Provider.Off -> null
+        }
+    }
+
+    private const val AUTO_FOR_MS = 3 * 86_400_000L
+
+    /** The model picked last time for [provider], while it's fresh. */
+    fun autoModel(ctx: Context, provider: Provider): String? {
+        val p = prefs(ctx)
+        val fresh = System.currentTimeMillis() - p.getLong("ai_auto_at", 0) < AUTO_FOR_MS
+        return p.getString("ai_auto_model", null)?.takeIf { fresh && p.getString("ai_auto_provider", null) == provider.name && it.isNotEmpty() }
+    }
+
+    /** The settings with the model to use: the picked one, or the newest fitting one from the
+     *  provider's list (looked up when the kept one is old or gone), [avoid] left out. */
+    private suspend fun resolved(ctx: Context?, s: Settings, avoid: String? = null): Settings {
+        if (!s.auto || ctx == null || (avoid == null && autoModel(ctx, s.provider) != null)) return s
+        val chosen = runCatching { choose(s.provider, models(s).filter { it != avoid }) }.getOrNull()
+        if (chosen != null) {
+            prefs(ctx).edit().putString("ai_auto_model", chosen).putString("ai_auto_provider", s.provider.name).putLong("ai_auto_at", System.currentTimeMillis()).apply()
+            return s.copy(model = chosen)
+        }
+        check(s.model.isNotEmpty()) { "${s.provider.title}: no model to use" }
+        return s
+    }
+
+    /** The model's name in an error says it's gone (retired, renamed, not on this tier). */
+    fun modelGone(code: Int, why: String): Boolean {
+        val w = why.lowercase()
+        return code == 404 || ("model" in w && listOf("not found", "does not exist", "decommission", "deprecated", "no longer", "not supported", "unknown", "invalid").any { it in w })
+    }
+
+    private class Gone(val code: Int, message: String) : Exception(message)
+
+    /** The app's context for the automatic model (set when the AI is first asked). */
+    @Volatile private var appContext: Context? = null
+
+    fun attach(ctx: Context) {
+        appContext = ctx.applicationContext
     }
 
     /** Which helps are on: "kinds", "up_next", "picks" (each on unless turned off). */
@@ -74,8 +165,21 @@ object Ai {
 
     private val http = OkHttpClient.Builder().callTimeout(40, TimeUnit.SECONDS).build()
 
-    /** One question: the model's answer as text. */
+    /** One question: the model's answer as text. Automatic: when the provider says the model is
+     *  gone, another is picked from its list and asked once more. */
     suspend fun chat(s: Settings, system: String, user: String): String {
+        val ctx = appContext
+        val first = resolved(ctx, s)
+        return try {
+            ask(first, system, user)
+        } catch (g: Gone) {
+            if (!s.auto || ctx == null) throw IllegalStateException(g.message)
+            prefs(ctx).edit().remove("ai_auto_at").apply()
+            ask(resolved(ctx, s, first.model), system, user)
+        }
+    }
+
+    private suspend fun ask(s: Settings, system: String, user: String): String {
         val wait = synchronized(this) {
             val today = System.currentTimeMillis() / 86_400_000
             if (day != today) { day = today; used = 0 }
@@ -103,6 +207,7 @@ object Ai {
                 if (!r.isSuccessful) {
                     val why = runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrNull() ?: text.take(160)
                     status = "${s.provider.title} ${r.code}: $why"
+                    if (modelGone(r.code, why)) throw Gone(r.code, status)
                     error(status)
                 }
                 val answer = JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")

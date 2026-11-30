@@ -816,12 +816,19 @@ private fun AiSettings(vm: AppViewModel) {
             modifier = Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp, bottom = 8.dp),
         )
     }
-    var model by androidx.compose.runtime.remember(p) { androidx.compose.runtime.mutableStateOf(vm.aiModel) }
-    androidx.compose.material3.OutlinedTextField(
-        model, { model = it; vm.chooseAiModel(it) },
-        label = { Text(tr("Model")) }, placeholder = { Text(p.model) }, singleLine = true,
-        modifier = Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp, bottom = 8.dp),
-    )
+    // The model: automatic (the newest fitting one from the provider's list), or one picked from that list.
+    val ctx0 = androidx.compose.ui.platform.LocalContext.current
+    val auto = com.rymplayer.data.Ai.autoModel(ctx0, p) ?: p.model.ifEmpty { "?" }
+    TapRow(Icons.Default.Tune, tr("Model"), tr("Automatic: the newest that fits, from the provider's own list · tap to pick another"),
+        vm.aiModel.ifEmpty { "${tr("Automatic")} ($auto)" }, onPrev = { vm.cycleAiModel(-1) }) { vm.cycleAiModel() }
+    if (p == com.rymplayer.data.Ai.Provider.Custom) {
+        var model by androidx.compose.runtime.remember(p) { androidx.compose.runtime.mutableStateOf(vm.aiModel) }
+        androidx.compose.material3.OutlinedTextField(
+            model, { model = it; vm.chooseAiModel(it) },
+            label = { Text(tr("Model")) }, singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp, bottom = 8.dp),
+        )
+    }
     if (p == com.rymplayer.data.Ai.Provider.Custom || p == com.rymplayer.data.Ai.Provider.Ollama) {
         var base by androidx.compose.runtime.remember(p) { androidx.compose.runtime.mutableStateOf(vm.aiBase) }
         androidx.compose.material3.OutlinedTextField(

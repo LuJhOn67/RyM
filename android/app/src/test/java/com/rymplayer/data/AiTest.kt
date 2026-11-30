@@ -31,6 +31,25 @@ class AiTest {
     }
 
     @Test
+    fun theNewestFittingModelIsChosen() {
+        assertEquals("gemini-3.8-flash", Ai.choose(Ai.Provider.Gemini, listOf("gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.9-flash-preview", "gemini-3.8-flash-image", "text-embedding-004", "gemini-3.8-pro")))
+        assertEquals("openai/gpt-oss-120b", Ai.choose(Ai.Provider.Groq, listOf("whisper-large-v3", "openai/gpt-oss-20b", "openai/gpt-oss-120b", "meta-llama/llama-prompt-guard-2-86m")))
+        assertEquals("openrouter/free", Ai.choose(Ai.Provider.OpenRouter, listOf("meta-llama/llama-3.3-8b:free", "openrouter/free")))
+        assertEquals("deepseek-flash", Ai.choose(Ai.Provider.DeepSeek, listOf("deepseek-v4-pro", "deepseek-flash", "deepseek-v4-flash")))
+        assertEquals(null, Ai.choose(Ai.Provider.Gemini, emptyList()))
+    }
+
+    @Test
+    fun modelListsAreRead() {
+        val gemini = org.json.JSONObject("""{"object":"list","data":[{"id":"models/gemini-3.8-flash"},{"id":"models/gemini-3.5-flash-lite"}]}""")
+        assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.8-flash"), Ai.modelIds(gemini, Ai.Provider.Gemini))
+        val router = org.json.JSONObject("""{"data":[{"id":"x/paid","pricing":{"prompt":"0.000001","completion":"0.000002"}},{"id":"y/free-one","pricing":{"prompt":"0","completion":"0"}},{"id":"z/m:free"},{"id":"openrouter/free"}]}""")
+        assertEquals(listOf("openrouter/free", "y/free-one", "z/m:free"), Ai.modelIds(router, Ai.Provider.OpenRouter))
+        assertTrue(Ai.modelGone(400, "The model `llama-3.3-70b-versatile` has been decommissioned"))
+        assertTrue(!Ai.modelGone(429, "Rate limit reached"))
+    }
+
+    @Test
     fun picksAreRead() {
         assertEquals(listOf("Lovers Rock" to "TV Girl"), Ai.parsePicks("{\"songs\": [{\"title\": \"Lovers Rock\", \"artist\": \"TV Girl\"}, {\"title\": \"\", \"artist\": \"x\"}, {\"artist\": \"no title\"}]}"))
     }
