@@ -47,6 +47,8 @@ class AiTest {
         assertEquals(listOf("openrouter/free", "y/free-one", "z/m:free"), Ai.modelIds(router, Ai.Provider.OpenRouter))
         assertTrue(Ai.modelGone(400, "The model `llama-3.3-70b-versatile` has been decommissioned"))
         assertTrue(!Ai.modelGone(429, "Rate limit reached"))
+        assertTrue(Ai.modelBusy(503, "This model is currently experiencing high demand. Please try again later."))
+        assertTrue(!Ai.modelBusy(400, "API key not valid"))
     }
 
     @Test

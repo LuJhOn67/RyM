@@ -123,15 +123,34 @@ object Ai {
     /** The settings with the model to use: the picked one, or the newest fitting one from the
      *  provider's list (looked up when the kept one is old or gone), [avoid] left out. */
     private suspend fun resolved(ctx: Context?, s: Settings, avoid: String? = null): Settings {
-        if (!s.auto || ctx == null || (avoid == null && autoModel(ctx, s.provider) != null)) return s
-        val chosen = runCatching { choose(s.provider, models(s).filter { it != avoid }) }.getOrNull()
+        val busyOnes = busyNow()
+        if (!s.auto || ctx == null || (avoid == null && autoModel(ctx, s.provider)?.let { it !in busyOnes } == true)) return s
+        val chosen = runCatching { choose(s.provider, models(s).filter { it != avoid && it !in busyOnes }) }.getOrNull()
         if (chosen != null) {
-            prefs(ctx).edit().putString("ai_auto_model", chosen).putString("ai_auto_provider", s.provider.name).putLong("ai_auto_at", System.currentTimeMillis()).apply()
+            // A model picked only because the usual one is busy isn't kept as the usual one.
+            if (busyOnes.isEmpty()) prefs(ctx).edit().putString("ai_auto_model", chosen).putString("ai_auto_provider", s.provider.name).putLong("ai_auto_at", System.currentTimeMillis()).apply()
             return s.copy(model = chosen)
         }
         check(s.model.isNotEmpty()) { "${s.provider.title}: no model to use" }
         return s
     }
+
+    /** Models the provider said were too busy (503 "high demand"), until when: left alone 10 minutes. */
+    private val busy = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private fun busyNow(): Set<String> {
+        val now = System.currentTimeMillis()
+        busy.entries.removeIf { it.value < now }
+        return busy.keys.toSet()
+    }
+
+    /** The provider's answer says the model is busy for now (overloaded, high demand), not gone. */
+    fun modelBusy(code: Int, why: String): Boolean {
+        val w = why.lowercase()
+        return code == 503 || code == 529 || listOf("high demand", "overloaded", "unavailable", "try again later").any { it in w }
+    }
+
+    private class Busy(message: String) : Exception(message)
 
     /** The model's name in an error says it's gone (retired, renamed, not on this tier). */
     fun modelGone(code: Int, why: String): Boolean {
@@ -176,6 +195,18 @@ object Ai {
             if (!s.auto || ctx == null) throw IllegalStateException(g.message)
             prefs(ctx).edit().remove("ai_auto_at").apply()
             ask(resolved(ctx, s, first.model), system, user)
+        } catch (b: Busy) {
+            // Busy for now: automatic goes to the next fitting model and leaves this one 10
+            // minutes; a model picked by hand is asked once more after a moment.
+            if (s.auto && ctx != null) {
+                busy[first.model] = System.currentTimeMillis() + 10 * 60_000L
+                val answer = ask(resolved(ctx, s, first.model), system, user)
+                status = "$status · ${first.model} ${com.rymplayer.tr("was busy: another model answered")}"
+                answer
+            } else {
+                delay(3000)
+                ask(first, system, user)
+            }
         }
     }
 
@@ -207,6 +238,7 @@ object Ai {
                 if (!r.isSuccessful) {
                     val why = runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrNull() ?: text.take(160)
                     status = "${s.provider.title} ${r.code}: $why"
+                    if (modelBusy(r.code, why)) throw Busy(status)
                     if (modelGone(r.code, why)) throw Gone(r.code, status)
                     error(status)
                 }

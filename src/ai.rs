@@ -237,15 +237,19 @@ fn forget_auto() {
 /// The settings with the model to use: the one picked, or (automatic) the newest fitting one
 /// from the provider's list (looked up when the kept one is old or gone), `avoid` left out.
 async fn resolved(s: &Settings, avoid: Option<&str>) -> Result<Settings> {
-    if !s.auto || (avoid.is_none() && auto_model(s.provider).is_some()) {
+    let busy = busy_now();
+    if !s.auto || (avoid.is_none() && auto_model(s.provider).is_some_and(|m| !busy.contains(&m))) {
         return Ok(s.clone());
     }
     let mut out = s.clone();
     match models(s).await {
         Ok(ids) => {
-            let ids: Vec<String> = ids.into_iter().filter(|id| Some(id.as_str()) != avoid).collect();
-            if let Some(m) = choose(s.provider, &ids) {
-                let _ = std::fs::write(auto_path(), json!({ "provider": s.provider.name(), "model": m, "at": crate::updates::now() }).to_string());
+            let free: Vec<String> = ids.iter().filter(|id| Some(id.as_str()) != avoid && !busy.contains(id)).cloned().collect();
+            if let Some(m) = choose(s.provider, &free) {
+                // A model picked only because the usual one is busy isn't kept as the usual one.
+                if busy.is_empty() {
+                    let _ = std::fs::write(auto_path(), json!({ "provider": s.provider.name(), "model": m, "at": crate::updates::now() }).to_string());
+                }
                 out.model = m;
             }
         }
@@ -256,6 +260,29 @@ async fn resolved(s: &Settings, avoid: Option<&str>) -> Result<Settings> {
         bail!("{}: no model to use", s.provider.name());
     }
     Ok(out)
+}
+
+/// Models the provider said were too busy (503 "high demand"), until when: left alone 10 minutes.
+static BUSY: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+const BUSY_FOR: Duration = Duration::from_secs(10 * 60);
+
+fn busy_now() -> Vec<String> {
+    let Ok(mut b) = BUSY.lock() else { return Vec::new() };
+    b.retain(|(_, until)| Instant::now() < *until);
+    b.iter().map(|(m, _)| m.clone()).collect()
+}
+
+fn mark_busy(model: &str) {
+    if let Ok(mut b) = BUSY.lock() {
+        b.retain(|(m, _)| m != model);
+        b.push((model.to_string(), Instant::now() + BUSY_FOR));
+    }
+}
+
+/// The provider's answer says the model is busy for now (overloaded, high demand), not gone.
+fn model_busy(code: u16, why: &str) -> bool {
+    let w = why.to_lowercase();
+    matches!(code, 503 | 529) || ["high demand", "overloaded", "unavailable", "try again later"].iter().any(|x| w.contains(x))
 }
 
 /// The model's name in an error says it's gone (retired, renamed, not on this tier).
@@ -316,6 +343,20 @@ pub async fn chat(s: &Settings, system: &str, user: &str) -> Result<String> {
             let again = resolved(s, Some(&first.model)).await.map_err(|_| anyhow!("{} {code}: {why}", s.provider.name()))?;
             ask(&again, system, user).await.map_err(|e| e.into())
         }
+        // Busy for now (a new model's first days): automatic goes to the next fitting model and
+        // leaves this one 10 minutes; a model picked by hand is asked once more after a moment.
+        Err(AskError::Busy(code, why)) => {
+            if s.auto {
+                mark_busy(&first.model);
+                let again = resolved(s, Some(&first.model)).await.map_err(|_| anyhow!("{} {code}: {why}", s.provider.name()))?;
+                let answer = ask(&again, system, user).await.map_err(anyhow::Error::from)?;
+                note(format!("{} · {} {}", status(), first.model, crate::i18n::tr("was busy: another model answered")));
+                Ok(answer)
+            } else {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                ask(&first, system, user).await.map_err(|e| e.into())
+            }
+        }
         r => r.map_err(|e| e.into()),
     }
 }
@@ -323,6 +364,7 @@ pub async fn chat(s: &Settings, system: &str, user: &str) -> Result<String> {
 /// An error from [`ask`]: the model is gone (code, why), or anything else.
 enum AskError {
     Gone(u16, String),
+    Busy(u16, String),
     Other(anyhow::Error),
 }
 use AskError::Gone;
@@ -330,7 +372,7 @@ use AskError::Gone;
 impl From<AskError> for anyhow::Error {
     fn from(e: AskError) -> Self {
         match e {
-            AskError::Gone(code, why) => anyhow!("{code}: {why}"),
+            AskError::Gone(code, why) | AskError::Busy(code, why) => anyhow!("{code}: {why}"),
             AskError::Other(e) => e,
         }
     }
@@ -401,6 +443,9 @@ async fn ask(s: &Settings, system: &str, user: &str) -> std::result::Result<Stri
             .and_then(|v| v.pointer("/error/message").or_else(|| v.pointer("/0/error/message")).and_then(Value::as_str).map(str::to_string))
             .unwrap_or_else(|| text.chars().take(160).collect());
         note(format!("{} {}: {why}", s.provider.name(), code.as_u16()));
+        if model_busy(code.as_u16(), &why) {
+            return Err(AskError::Busy(code.as_u16(), why));
+        }
         if model_gone(code.as_u16(), &why) {
             return Err(Gone(code.as_u16(), why));
         }
@@ -690,6 +735,8 @@ mod tests {
         assert!(model_gone(404, "Not found"));
         assert!(model_gone(400, "The model `llama-3.3-70b-versatile` has been decommissioned"));
         assert!(!model_gone(429, "Rate limit reached"));
+        assert!(model_busy(503, "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later."));
+        assert!(!model_busy(400, "API key not valid"));
     }
 
     #[test]

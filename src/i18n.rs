@@ -398,6 +398,7 @@ fn arabic(en: &str) -> Option<&'static str> {
         "AI picks on the home page" => "اختيارات الذكاء الاصطناعي بالرئيسية",
         "A shelf of songs for your taste (asked every 6 hours)" => "رف أغاني على ذوقك (يتحدّث كل 6 ساعات)",
         "Test the AI" => "جرّب الذكاء الاصطناعي",
+        "was busy: another model answered" => "جان مزدحم، وجاوب موديل ثاني",
         "Models" => "الموديلات",
         "Model name (Custom only)" => "اسم الموديل (للمخصّص بس)",
         "Empty: automatic" => "فارغ: تلقائي",

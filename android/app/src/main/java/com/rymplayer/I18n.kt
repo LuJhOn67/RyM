@@ -402,6 +402,7 @@ object I18n {
         "AI picks on the home page" to "اختيارات الذكاء الاصطناعي بالرئيسية",
         "A shelf of songs for your taste (asked every 6 hours)" to "رف أغاني على ذوقك (يتحدّث كل 6 ساعات)",
         "Test the AI" to "جرّب الذكاء الاصطناعي",
+        "was busy: another model answered" to "جان مزدحم، وجاوب موديل ثاني",
         "Automatic" to "تلقائي",
         "Automatic: the newest that fits, from the provider's own list · tap to pick another" to "تلقائي: أحدث موديل يناسب، من قائمة الخدمة نفسها · اضغط حتى تختار غيره",
         "Models" to "الموديلات",
