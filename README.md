@@ -100,6 +100,7 @@ settings and plugins.
 - Five layouts on the PC (Dusk, Noir, Flow, Top, Side) and **twelve color themes**: OLED Black, Frosted Glass, Tactical Beige, Stellar Neon, Dot Matrix, Hi-Fi Rack, Cyber HUD, Lo-Fi Rain, Aqua Glass, Manga Ink, Tactical Olive and Ashen Remorse. The phone has nine of them (all but Tactical Beige, Cyber HUD and Manga Ink).
 - **Liquid Glass** (PC and phone): see-through glass tinted by the cover, with a lit rim, over the blurred cover; on the panels only or everywhere. On Windows 11 it works with Windows' own Acrylic; on the phone the blur is real on Android 12 and newer.
 - **RyM Material** on the phone: Material You colors from your wallpaper, the song's cover or a color you pick; light, dark or like the phone; Tonal, Vibrant or Greys, and pure black.
+- **RyM Expressive** on the phone: RyM Material's colors with rounder, bolder shapes: a floating tab bar, recent songs as tinted pills and a week of listening on Home, and a player in the cover's colors with big rounded buttons.
 - **Ashen Remorse**, for sadness and guilt: a grey winter night, a lowered voice, an old wound's faded wine, ash falling slowly, and a cover that lost its color.
 - **Liquid Aurora**: the cover's four main colors glow behind everything and pulse with the bass.
 - **Vinyl record**: the cover turns like a record, faster with Nightcore and slower with Slowed.
@@ -257,6 +258,7 @@ cd android && ./gradlew assembleRelease                                         
 - خمس واجهات على الحاسوب (Dusk وNoir وFlow وTop وSide)، و**اثنا عشر ثيمًا لونيًا**: OLED Black وFrosted Glass وTactical Beige وStellar Neon وDot Matrix وHi-Fi Rack وCyber HUD وLo-Fi Rain وAqua Glass وManga Ink وTactical Olive وAshen Remorse. وعلى الهاتف تسعة منها (كلها عدا Tactical Beige وCyber HUD وManga Ink).
 - **Liquid Glass** (الحاسوب والهاتف): زجاج شفاف ملوّن بلون الغلاف، بحافة لامعة، فوق الغلاف المضبّب؛ على اللوحات فقط أو في كل مكان. على ويندوز 11 يعمل مع زجاج Acrylic من ويندوز نفسه، وعلى الهاتف الضبابية حقيقية في أندرويد 12 وأحدث.
 - **RyM Material** على الهاتف: ألوان Material You من خلفية الشاشة أو غلاف الأغنية أو لون تختاره؛ فاتح أو داكن أو مثل الهاتف؛ هادئ أو حيوي أو رمادي، وأسود خالص.
+- **RyM Expressive** على الهاتف: ألوان RyM Material بأشكال أكثر استدارة وجرأة: شريط تبويبات عائم، وآخر الأغاني كحبات ملوّنة وأسبوع من الاستماع في الرئيسية، ومشغّل بألوان الغلاف وأزرار كبيرة مدوّرة.
 - **Ashen Remorse** للحزن والشعور بالذنب: ليلة شتاء رمادية، وصوت خافت، ولون نبيذي باهت كجرح قديم، ورماد يتساقط ببطء، وغلاف فقد ألوانه.
 - **الشفق السائل (Liquid Aurora)**: تتوهج ألوان الغلاف الأربعة الرئيسية خلف الواجهة وتنبض مع الجهير.
 - **الأسطوانة**: يدور الغلاف كأسطوانة، أسرع مع Nightcore وأبطأ مع Slowed.
