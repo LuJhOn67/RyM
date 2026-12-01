@@ -16,7 +16,7 @@ engine that mixes songs like a DJ.
 
 | App | Platform | What it is |
 |---|---|---|
-| **RyM Slint** | Windows, Linux | The main window app: the playing song beside Up next, similar songs and the artist's songs. Two layouts (Dusk, Wide) and twelve color themes. |
+| **RyM Slint** | Windows, Linux | The main window app: the playing song beside Up next, similar songs and the artist's songs. Five layouts (Dusk, Noir, Flow, Top, Side), twelve color themes and Liquid Glass. |
 | **RyM for Android** | Android 10+ | The phone app (Kotlin, Jetpack Compose), in `android/`. |
 | **RyM GTK** | Linux | A GTK 4 window app, with the same color themes. |
 | **RyM** | Windows, Linux | The same player in the terminal. |
@@ -28,9 +28,13 @@ settings and plugins.
 
 ### Layouts
 
-| Dusk | Wide |
+| Dusk | Noir |
 |---|---|
-| ![Dusk](docs/screenshots/slint-dusk.jpg) | ![Wide](docs/screenshots/slint-wide.jpg) |
+| ![Dusk](docs/screenshots/slint-dusk.jpg) | ![Noir](docs/screenshots/slint-noir.jpg) |
+| **Flow** | **Top** |
+| ![Flow](docs/screenshots/slint-flow.jpg) | ![Top](docs/screenshots/slint-top.jpg) |
+| **Side** | **Flow with Liquid Glass** |
+| ![Side](docs/screenshots/slint-side.jpg) | ![Liquid Glass](docs/screenshots/slint-liquid-glass.jpg) |
 
 | Synced lyrics (Japanese with romaji and English) | Home: suggestions by RaM points |
 |---|---|
@@ -45,26 +49,22 @@ settings and plugins.
 | ![Stellar Neon](docs/screenshots/theme-stellar-neon.jpg) | ![Dot Matrix](docs/screenshots/theme-dot-matrix.jpg) | ![Hi-Fi Rack](docs/screenshots/theme-hi-fi-rack.jpg) |
 | **Cyber HUD** | **Lo-Fi Rain** | **Aqua Glass** |
 | ![Cyber HUD](docs/screenshots/theme-cyber-hud.jpg) | ![Lo-Fi Rain](docs/screenshots/theme-lo-fi-rain.jpg) | ![Aqua Glass](docs/screenshots/theme-aqua-glass.jpg) |
-| **Manga Ink** | **Tactical Olive** | **Remorse** |
-| ![Manga Ink](docs/screenshots/theme-manga-ink.jpg) | ![Tactical Olive](docs/screenshots/theme-tactical-olive.jpg) | ![Remorse](docs/screenshots/theme-remorse.jpg) |
+| **Manga Ink** | **Tactical Olive** | **Ashen Remorse** |
+| ![Manga Ink](docs/screenshots/theme-manga-ink.jpg) | ![Tactical Olive](docs/screenshots/theme-tactical-olive.jpg) | ![Ashen Remorse](docs/screenshots/theme-remorse.jpg) |
 
 ### Extras
 
 | Vinyl record | Liquid Aurora |
 |---|---|
 | ![Vinyl](docs/screenshots/feature-vinyl.jpg) | ![Aurora](docs/screenshots/feature-aurora.jpg) |
-| **Wide + Cyber HUD** | **Wide + Hi-Fi Rack (needle meters)** |
-| ![Wide HUD](docs/screenshots/feature-wide-hud.jpg) | ![Wide Hi-Fi](docs/screenshots/feature-wide-hifi.jpg) |
 
 ### On the phone
 
-| OLED Black | Cyber HUD | Hi-Fi Rack | Dot Matrix |
+| OLED Black | Hi-Fi Rack | Dot Matrix | Lo-Fi Rain |
 |---|---|---|---|
-| ![](docs/screenshots/phone-player-oled-black.jpg) | ![](docs/screenshots/phone-player-cyber-hud.jpg) | ![](docs/screenshots/phone-player-hi-fi-rack.jpg) | ![](docs/screenshots/phone-player-dot-matrix.jpg) |
-| **Lo-Fi Rain** | **Frosted Glass** | **Vinyl record** | **Liquid Aurora** |
-| ![](docs/screenshots/phone-player-lo-fi-rain.jpg) | ![](docs/screenshots/phone-player-frosted-glass.jpg) | ![](docs/screenshots/phone-player-vinyl.jpg) | ![](docs/screenshots/phone-player-aurora.jpg) |
-| **Settings, Tactical Beige** | **Settings, Manga Ink** | **Search, Aqua Glass** | |
-| ![](docs/screenshots/phone-settings-tactical-beige.jpg) | ![](docs/screenshots/phone-settings-manga-ink.jpg) | ![](docs/screenshots/phone-search-aqua-glass.jpg) | |
+| ![](docs/screenshots/phone-player-oled-black.jpg) | ![](docs/screenshots/phone-player-hi-fi-rack.jpg) | ![](docs/screenshots/phone-player-dot-matrix.jpg) | ![](docs/screenshots/phone-player-lo-fi-rain.jpg) |
+| **Frosted Glass** | **Vinyl record** | **Liquid Aurora** | **Search, Aqua Glass** |
+| ![](docs/screenshots/phone-player-frosted-glass.jpg) | ![](docs/screenshots/phone-player-vinyl.jpg) | ![](docs/screenshots/phone-player-aurora.jpg) | ![](docs/screenshots/phone-search-aqua-glass.jpg) |
 
 ## Features
 
@@ -79,6 +79,12 @@ settings and plugins.
 - A song you just played rests for six hours, and points fade a little each day, so the same songs don't top every list.
 - "Recommend more" and "Don't recommend" in a song's menu, and buttons in Settings to reset all points or only the negative ones.
 
+**RyM AI (optional, with your own key)**
+- Tells apart the artists RyM doesn't know (songs, Husseini, Quran, nasheeds or talks), orders Up next by mood and language, and adds an "AI picks for you" shelf. Your own choice always comes first.
+- Gemini, Groq and OpenRouter have free keys; DeepSeek, Ollama on your computer, or any address that speaks the chat completions API work too. The model is picked by itself (the newest that fits), or by you.
+- Light on the free limits: clear words are recognized without asking, artists go 20 to 30 per question and only once, Up next goes 15 songs at a time, and answers are short plain lines. A busy model gets one fallback, then the AI rests and RaM points carries on alone.
+- Only song titles and artists are sent, and the key is kept encrypted.
+
 **Lyrics**
 - Synced lyrics from LRCLIB, NetEase and KuGou (asked at once), then Genius and YouTube Music. One button per source.
 - Japanese lyrics with romaji and an English translation under each line.
@@ -91,13 +97,15 @@ settings and plugins.
 - Plays songs as YouTube sends them (Opus first, the best format it has), with no re-encoding.
 
 **Looks**
-- Two layouts on the PC (Dusk, Wide) and **twelve color themes**: OLED Black, Frosted Glass, Tactical Beige, Stellar Neon, Dot Matrix, Hi-Fi Rack, Cyber HUD, Lo-Fi Rain, Aqua Glass, Manga Ink, Tactical Olive and Remorse. The first eleven are on every app; Remorse is on the PC for now.
-- **Remorse**, for sadness and guilt: a grey winter night, a lowered voice, an old wound's faded wine, ash falling slowly, and a cover that lost its color.
+- Five layouts on the PC (Dusk, Noir, Flow, Top, Side) and **twelve color themes**: OLED Black, Frosted Glass, Tactical Beige, Stellar Neon, Dot Matrix, Hi-Fi Rack, Cyber HUD, Lo-Fi Rain, Aqua Glass, Manga Ink, Tactical Olive and Ashen Remorse. The phone has nine of them (all but Tactical Beige, Cyber HUD and Manga Ink).
+- **Liquid Glass** (PC and phone): see-through glass tinted by the cover, with a lit rim, over the blurred cover; on the panels only or everywhere. On Windows 11 it works with Windows' own Acrylic; on the phone the blur is real on Android 12 and newer.
+- **RyM Material** on the phone: Material You colors from your wallpaper, the song's cover or a color you pick; light, dark or like the phone; Tonal, Vibrant or Greys, and pure black.
+- **Ashen Remorse**, for sadness and guilt: a grey winter night, a lowered voice, an old wound's faded wine, ash falling slowly, and a cover that lost its color.
 - **Liquid Aurora**: the cover's four main colors glow behind everything and pulse with the bass.
 - **Vinyl record**: the cover turns like a record, faster with Nightcore and slower with Slowed.
 - Needle meters (Hi-Fi Rack), dot-matrix digits (Dot Matrix), frosted glass over the cover, and glowing frames in the cover's color.
 - Themes travel as `.json` files: export one on the PC and import it on the phone, or the other way round.
-- English and Arabic (right to left). On Windows the title bar follows the system's light or dark mode.
+- English and Arabic: short modern Arabic, proper Arabic plurals, Western digits, and the layout right to left while the seekbar, time and playback buttons stay left to right. On Windows the title bar follows the system's light or dark mode.
 
 **Between your devices**
 - **Seamless Music**: open RyM on the phone and it takes the song playing on the PC, at the same second, and the other way round (same Wi-Fi and account).
@@ -187,8 +195,9 @@ cd android && ./gradlew assembleRelease                                         
 - **GitHub Actions** builds every push for Windows, Linux and Android, runs the tests and keeps the
   programs on the run's page. A version tag (`v7.1.3`) publishes a release with the files; a tag
   with a dash (`v7.2.0-beta`) publishes a pre-release.
-- `RyM-Slint --render out.png [dark|light|wide] [page] ["Theme name"] [vinyl|aurora]` draws the
-  window with sample songs, without opening it. The PC screenshots above come from it.
+- `RyM-Slint --render out.png <layout> [page] ["Theme name"] [vinyl|aurora|liquid1|liquid2|compact|arabic|toast]`
+  draws the window with sample songs, without opening it (layouts: 0 Dusk, 3 Noir, 4 Flow, 5 Top,
+  6 Side). The PC screenshots above come from it.
 
 ---
 
@@ -206,7 +215,7 @@ cd android && ./gradlew assembleRelease                                         
 
 | التطبيق | النظام | الوصف |
 |---|---|---|
-| **RyM Slint** | ويندوز، لينكس | التطبيق الرئيسي: الأغنية الحالية بجانب قائمة «التالي» والأغاني المشابهة وأغاني الفنان نفسه، بواجهتين (Dusk وWide) واثني عشر ثيمًا لونيًا. |
+| **RyM Slint** | ويندوز، لينكس | التطبيق الرئيسي: الأغنية الحالية بجانب قائمة «التالي» والأغاني المشابهة وأغاني الفنان نفسه، بخمس واجهات (Dusk وNoir وFlow وTop وSide) واثني عشر ثيمًا لونيًا وLiquid Glass. |
 | **RyM للهاتف** | أندرويد 10 فأحدث | تطبيق الهاتف (Kotlin وJetpack Compose)، في مجلد `android/`. |
 | **RyM GTK** | لينكس | تطبيق نوافذ بـ GTK 4، بالثيمات اللونية نفسها. |
 | **RyM** | ويندوز، لينكس | المشغّل نفسه داخل الطرفية. |
@@ -227,6 +236,12 @@ cd android && ./gradlew assembleRelease                                         
 - تستريح الأغنية التي سمعتها للتو ست ساعات، وتخفّ النقاط قليلًا كل يوم، حتى لا تتصدّر الأغاني نفسها كل قائمة.
 - خيارا «اقترح أكثر» و«لا تقترح» في قائمة الأغنية، وزرّان في الإعدادات لتصفير كل النقاط أو السالبة منها فقط.
 
+**RyM AI (اختياري، بمفتاحك)**
+- يميّز الفنانين الذين لا يعرفهم RyM (أغانٍ أو حسيني أو قرآن أو أناشيد أو محاضرات)، ويرتّب «التالي» حسب الجو واللغة، ويضيف رف «مختارات الذكاء الاصطناعي». واختيارك يبقى أولًا دائمًا.
+- مفاتيح مجانية من Gemini وGroq وOpenRouter، ويعمل أيضًا مع DeepSeek وOllama على حاسوبك وأي عنوان يدعم chat completions API. والنموذج يُختار تلقائيًا (الأحدث المناسب) أو تختاره أنت.
+- خفيف على الحد المجاني: الكلمات الواضحة تُعرف دون سؤال، والفنانون يُسألون 20 إلى 30 معًا ومرة واحدة فقط، و«التالي» 15 أغنية بسؤال واحد، والإجابات أسطر قصيرة. وإن انشغل النموذج يُجرَّب بديل مرة واحدة، ثم يتوقف مؤقتًا وتكمل نقاط RaM وحدها.
+- لا يُرسل إلا أسماء الأغاني والفنانين، والمفتاح محفوظ مشفّرًا.
+
 **الكلمات**
 - كلمات متزامنة من LRCLIB وNetEase وKuGou معًا، ثم Genius وYouTube Music، مع زر لكل مصدر.
 - الكلمات اليابانية مكتوبة بالحروف اللاتينية (روماجي) ومعها ترجمة إنجليزية تحت كل سطر.
@@ -239,13 +254,15 @@ cd android && ./gradlew assembleRelease                                         
 - يشغّل الأغاني كما يرسلها YouTube (بصيغة Opus أولًا، وهي أفضل ما يقدّمه) دون إعادة ترميز.
 
 **المظهر**
-- واجهتان على الحاسوب (Dusk وWide)، و**اثنا عشر ثيمًا لونيًا**: OLED Black وFrosted Glass وTactical Beige وStellar Neon وDot Matrix وHi-Fi Rack وCyber HUD وLo-Fi Rain وAqua Glass وManga Ink وTactical Olive وRemorse. الأحد عشر الأولى متوفرة في كل التطبيقات، وRemorse على الحاسوب حاليًا.
-- **Remorse** للحزن والشعور بالذنب: ليلة شتاء رمادية، وصوت خافت، ولون نبيذي باهت كجرح قديم، ورماد يتساقط ببطء، وغلاف فقد ألوانه.
+- خمس واجهات على الحاسوب (Dusk وNoir وFlow وTop وSide)، و**اثنا عشر ثيمًا لونيًا**: OLED Black وFrosted Glass وTactical Beige وStellar Neon وDot Matrix وHi-Fi Rack وCyber HUD وLo-Fi Rain وAqua Glass وManga Ink وTactical Olive وAshen Remorse. وعلى الهاتف تسعة منها (كلها عدا Tactical Beige وCyber HUD وManga Ink).
+- **Liquid Glass** (الحاسوب والهاتف): زجاج شفاف ملوّن بلون الغلاف، بحافة لامعة، فوق الغلاف المضبّب؛ على اللوحات فقط أو في كل مكان. على ويندوز 11 يعمل مع زجاج Acrylic من ويندوز نفسه، وعلى الهاتف الضبابية حقيقية في أندرويد 12 وأحدث.
+- **RyM Material** على الهاتف: ألوان Material You من خلفية الشاشة أو غلاف الأغنية أو لون تختاره؛ فاتح أو داكن أو مثل الهاتف؛ هادئ أو حيوي أو رمادي، وأسود خالص.
+- **Ashen Remorse** للحزن والشعور بالذنب: ليلة شتاء رمادية، وصوت خافت، ولون نبيذي باهت كجرح قديم، ورماد يتساقط ببطء، وغلاف فقد ألوانه.
 - **الشفق السائل (Liquid Aurora)**: تتوهج ألوان الغلاف الأربعة الرئيسية خلف الواجهة وتنبض مع الجهير.
 - **الأسطوانة**: يدور الغلاف كأسطوانة، أسرع مع Nightcore وأبطأ مع Slowed.
 - عدّادات بإبرة (Hi-Fi Rack)، وأرقام نقطية (Dot Matrix)، وزجاج ضبابي فوق الغلاف، وإطارات متوهجة بلون الغلاف.
 - تنتقل الثيمات كملفات `.json`: صدّر ثيمًا من الحاسوب واستورده في الهاتف، أو العكس.
-- العربية والإنجليزية (العربية من اليمين إلى اليسار). وعلى ويندوز يتبع شريط العنوان الوضع الفاتح أو الداكن للنظام.
+- العربية والإنجليزية: عربية عصرية مختصرة، وجمع عربي صحيح، وأرقام 0-9، والواجهة من اليمين إلى اليسار مع بقاء شريط التقدّم والوقت وأزرار التشغيل من اليسار إلى اليمين. وعلى ويندوز يتبع شريط العنوان الوضع الفاتح أو الداكن للنظام.
 
 **بين أجهزتك**
 - **الموسيقى المتصلة (Seamless Music)**: افتح RyM على الهاتف فيأخذ الأغنية التي تعمل على الحاسوب من الثانية نفسها، والعكس صحيح (على شبكة Wi-Fi نفسها والحساب نفسه).
@@ -253,9 +270,9 @@ cd android && ./gradlew assembleRelease                                         
 **البحث عن الأغاني: ytmusicapi مع بديل احتياطي**
 - يأتي البحث والراديو والمزيجات من [ytmusicapi](https://github.com/sigma67/ytmusicapi) على الحاسوب والهاتف.
 - إن فشل أو أفسده تغيير من YouTube، يجيب محرّك RyM المدمج (InnerTube) وحده دون أن يقطع استماعك.
-- **الإعدادات ← الشبكة والمحلّلات:**
-  - **محرّك البحث عن الأغاني:** تلقائي (ytmusicapi، والمدمج حين يفشل)، أو ytmusicapi فقط، أو المدمج فقط (للرجوع إلى القديم).
-  - **تحديث المحلّلات:** يحدّث yt-dlp وytmusicapi إلى أحدث نسخة ويمسح الإجابات المحفوظة.
+- **الإعدادات ← الشبكة والمحرك:**
+  - **باحث الأغاني:** تلقائي (ytmusicapi، والمدمج حين يفشل)، أو ytmusicapi فقط، أو المدمج فقط (للرجوع إلى القديم).
+  - **تحديث المحرك:** يحدّث yt-dlp وytmusicapi إلى أحدث نسخة ويمسح الإجابات المحفوظة.
 - على الحاسوب يعمل على Python الموجودة لديك ويثبّت ytmusicapi وحده أول مرة، وعلى الهاتف يأتي مع التطبيق.
 
 **تسجيل دخولك يبقى لك**
@@ -279,7 +296,8 @@ cd android && ./gradlew assembleRelease                                         
 | `RyM-Slint.exe` | ويندوز: شغّله مباشرة (ملف واحد) |
 | `RyM.exe` | ويندوز: نسخة الطرفية (في Windows Terminal) |
 | `RyM-Android-<الإصدار>.apk` | أندرويد: ثبّته على الهاتف |
-| `RyM-x86_64.AppImage` | لينكس: نفّذ `chmod +x RyM-x86_64.AppImage` ثم شغّله |
+| `RyM-Slint-x86_64.AppImage` | لينكس: RyM Slint، تطبيق النوافذ نفسه الذي على ويندوز (`chmod +x` ثم شغّله) |
+| `RyM-x86_64.AppImage` | لينكس: RyM GTK (نفّذ `chmod +x RyM-x86_64.AppImage` ثم شغّله) |
 | `RyM-linux-x86_64.tar.gz` | لينكس: البرامج نفسها دون تغليف، على GTK 4 الموجودة في النظام (اقرأ ملف README.txt بداخله) |
 
 **لينكس:** يحتوي ملف AppImage على GTK 4 والخطوط اللازمة، ومنها الخط الياباني. ويحتاج إلى FUSE 2
