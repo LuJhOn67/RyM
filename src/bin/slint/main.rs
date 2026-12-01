@@ -4037,11 +4037,11 @@ fn windows_font<C: slint::ComponentHandle>(ui: &C)
 where
     for<'a> Ui<'a>: slint::Global<'a, C>,
 {
-    if rymplayer::i18n::is_arabic() {
-        if let Some(f) = rymplayer::i18n::arabic_font() {
-            ui.global::<Ui>().set_font(f.into());
-            return;
-        }
+    if rymplayer::i18n::is_arabic()
+        && let Some(f) = rymplayer::i18n::arabic_font()
+    {
+        ui.global::<Ui>().set_font(f.into());
+        return;
     }
     if cfg!(windows) && std::path::Path::new(&std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into())).join("Fonts").join("segoeui.ttf").exists() {
         ui.global::<Ui>().set_font("Segoe UI".into());
