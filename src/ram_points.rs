@@ -74,11 +74,14 @@ const HUSSEINI: &[&str] = &[
     "ابا الفضل", "ابو الفضل", "يا عباس", "العباس", "السجاد", "علي الاكبر", "الامام", "الائمة", "اهل البيت", "يا مهدي",
     "صاحب الزمان", "الاربعين", "مشاية", "موكب", "مواكب", "مواليد", "الكربلائي", "latmiya", "latmiyat", "latmya", "latmia",
     "nauha", "nohay", "nohe", "majlis", "muharram", "ashura", "karbala", "karbalaei", "karbalai", "matam", "radood", "ya hussain", "ya hussein",
-    "ya husayn", "imam hussain", "imam hussein", "ya abbas", "ya zahra",
+    "ya husayn", "imam hussain", "imam hussein", "ya abbas", "ya zahra", "مقتل", "قصيدة حسينية", "قصائد حسينية",
 ];
-const QURAN: &[&str] = &["قرآن", "القرآن", "سورة", "تلاوة", "ترتيل", "مرتل", "مجود", "quran", "surah", "surat", "tilawat", "tilawah"];
-const NASHEED: &[&str] = &["نشيد", "اناشيد", "انشودة", "nasheed", "nasheeds", "anasheed"];
-const TALK: &[&str] = &["بودكاست", "محاضرة", "خطبة", "podcast", "lecture", "sermon", "khutbah"];
+const QURAN: &[&str] = &["قرآن", "القرآن", "سورة", "تلاوة", "ترتيل", "مرتل", "مجود", "quran", "surah", "surat", "tilawat", "tilawah", "recitation"];
+const NASHEED: &[&str] = &["نشيد", "اناشيد", "انشودة", "منشد", "المنشد", "nasheed", "nasheeds", "anasheed", "munshid"];
+const TALK: &[&str] = &["بودكاست", "محاضرة", "خطبة", "podcast", "lecture", "sermon", "khutbah", "episode", "ted talk", "talk show"];
+/// Words that lean to Quran ("the sheikh", "the reciter") but also come with lectures and
+/// nasheeds: they count only when no other word tells.
+const QURAN_WEAK: &[&str] = &["الشيخ", "القارئ", "قارئ", "sheikh", "shaykh", "qari"];
 /// Arabic word beginnings ("and", "the", "with the"...) a word may carry.
 const PREFIXES: [&str; 8] = ["وال", "بال", "فال", "لل", "ال", "و", "ب", "ف"];
 
@@ -131,10 +134,16 @@ pub fn word_kind(t: &Track) -> Option<Kind> {
     let text = normalize(&format!("{} {} {}", t.title, t.artist, t.album));
     let words: Vec<&str> = text.split_whitespace().collect();
     let spaced = format!(" {} ", words.join(" "));
-    telling_words().iter().find_map(|(kind, single, phrases)| {
-        let word_hit = words.iter().any(|w| single.contains(*w) || PREFIXES.iter().any(|p| w.strip_prefix(p).is_some_and(|rest| single.contains(rest))));
-        (word_hit || phrases.iter().any(|p| spaced.contains(p.as_str()))).then_some(*kind)
-    })
+    telling_words()
+        .iter()
+        .find_map(|(kind, single, phrases)| {
+            let word_hit = words.iter().any(|w| single.contains(*w) || PREFIXES.iter().any(|p| w.strip_prefix(p).is_some_and(|rest| single.contains(rest))));
+            (word_hit || phrases.iter().any(|p| spaced.contains(p.as_str()))).then_some(*kind)
+        })
+        .or_else(|| {
+            let weak: Vec<String> = QURAN_WEAK.iter().map(|w| normalize(w).trim().to_string()).collect();
+            words.iter().any(|w| weak.iter().any(|k| k == w)).then_some(Kind::Quran)
+        })
 }
 
 /// The writing a song's title and artist are in.
@@ -872,7 +881,13 @@ pub fn unknown_for_ai(tracks: &[Track], max: usize) -> Vec<(String, Vec<String>)
     let mut keys: Vec<String> = Vec::new();
     for t in tracks {
         let key = first_artist(&t.artist);
-        if key.is_empty() || notes.fixed.contains_key(&key) || notes.ai.contains_key(&key) || notes.ai_asked.contains(&key) || word_kind(t).is_some() {
+        if key.is_empty()
+            || notes.fixed.contains_key(&key)
+            || notes.ai.contains_key(&key)
+            || notes.ai_asked.contains(&key)
+            || word_kind(t).is_some()
+            || notes.artist_kind(&key).is_some()
+        {
             continue;
         }
         match keys.iter().position(|k| *k == key) {
@@ -1601,6 +1616,10 @@ mod tests {
         assert_eq!(word_kind(&t("a", "وين", "الرادود علي")), Some(Kind::Husseini));
         assert_eq!(word_kind(&t("a", "سورة الكهف", "مشاري العفاسي")), Some(Kind::Quran));
         assert_eq!(word_kind(&t("a", "Ya Hussain (Latmiya)", "Ali")), Some(Kind::Husseini));
+        assert_eq!(word_kind(&t("a", "سورة البقرة", "الشيخ عبد الباسط")), Some(Kind::Quran));
+        assert_eq!(word_kind(&t("a", "الحلقة الاولى", "الشيخ احمد")), Some(Kind::Quran), "the sheikh alone leans to Quran");
+        assert_eq!(word_kind(&t("a", "محاضرة عن الصبر", "الشيخ احمد")), Some(Kind::Talk), "a stronger word wins over the sheikh");
+        assert_eq!(word_kind(&t("a", "Episode 12", "My Podcast")), Some(Kind::Talk));
         // A singer named Hussein, a child (الطفل), a love song: songs.
         assert_eq!(word_kind(&t("a", "بشرة خير", "حسين الجسمي")), None);
         assert_eq!(word_kind(&t("a", "الطفل", "Someone")), None);

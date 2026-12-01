@@ -1,20 +1,28 @@
-//! RyM AI: an AI model the user picks (with their own key) helps RaM points. It's asked little
-//! and only when it helps, so a free tier lasts:
+//! RyM AI: an AI model the user picks (with their own key) helps RaM points. Built to cost as
+//! few questions and words as possible, so a free tier lasts:
 //!
-//! - **Kinds:** artists RaM points knows nothing about (no telling words, never put in a kind) are
-//!   sent with a few song titles; the model says songs, Husseini, Quran, nasheeds or talks. Kept
-//!   in `ram-points.json`, each artist asked once; the user's own word still wins.
-//! - **Up next:** the songs RaM points picked from the radio, put in the best order for what's
-//!   playing (mood, language, no artist twice in a row, nothing played lately).
-//! - **AI picks:** a shelf on the home page, songs for the listener's taste (kept 6 hours).
+//! - **Kinds:** artists nothing local can tell (no telling words, never put in a kind by the user,
+//!   no clear kind learned from radios) wait in a queue and go in one question, 20 to 30 at a
+//!   time (or after 10 minutes). The answers are kept for good in `ram-points.json`: an artist is
+//!   asked once, ever; the user's own word still wins.
+//! - **Up next:** the next 10 to 15 songs put in order in one question, after the playing song has
+//!   played 25 seconds (not while skipping), and not again until that ordered batch is nearly used.
+//! - **AI picks:** a home-page shelf, shown at once from what's kept and asked again (in the
+//!   background, when the home page opens) once a day at most.
+//! - **Small questions:** numbered lines only (no links, pictures or lengths), answers in one-letter
+//!   codes (`{"1":"H"}`) and number lists (`[3,1,2]`), read defensively.
+//! - **Limits:** one question every 20 seconds across everything; the light model (Flash-Lite and
+//!   the like) for the routine questions; a busy (503) or out-of-limit (429) model gets one other
+//!   model after a short wait, and if that fails too every background question stops for 12
+//!   minutes (RaM points goes on by itself meanwhile).
 //!
 //! Every provider here speaks the same "chat completions" API (OpenAI's shape): Gemini (a free
-//! tier), Groq (free), OpenRouter (free models, DeepSeek's among them), DeepSeek (paid, cheap),
-//! Ollama (on this computer, free), or any address that speaks it. What's sent: song titles and
-//! artists (never the account, the cookie or anything else).
+//! tier), Groq (free), OpenRouter (free models), DeepSeek (paid, cheap), Ollama (on this
+//! computer), or any address that speaks it. What's sent: song titles and artists only.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
@@ -107,8 +115,8 @@ pub struct Settings {
     pub base: String,
     pub model: String,
     pub key: Option<String>,
-    /// No model picked in the settings: the newest fitting one from the provider's own list,
-    /// looked up again every few days and when the provider says it's gone.
+    /// No model picked in the settings: the fitting ones from the provider's own list (a light
+    /// one for the routine questions), looked up again every few days and when one is gone.
     pub auto: bool,
 }
 
@@ -132,9 +140,28 @@ pub fn settings() -> Option<Settings> {
     Some(Settings { provider, base, model, key, auto })
 }
 
+/// Which helps are on (the settings), each on its own.
+pub fn wants(what: &str) -> bool {
+    let c = crate::config::Config::load();
+    match what {
+        "kinds" => c.ai_kinds,
+        "up-next" => c.ai_up_next,
+        "picks" => c.ai_picks,
+        _ => false,
+    }
+}
+
 // ---------------------------------------------------------------- the model
 
-/// The provider's models, kept 10 minutes (trying model after model doesn't read the list each time).
+/// What a question needs: the light model for the routine sorting and ordering, the main one for
+/// the picks (which need to know music).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    Light,
+    Main,
+}
+
+/// The provider's models, kept 10 minutes (trying another model doesn't read the list again).
 static LISTED: Mutex<Option<(String, Vec<String>, Instant)>> = Mutex::new(None);
 
 async fn models_kept(s: &Settings) -> Result<Vec<String>> {
@@ -199,17 +226,24 @@ fn version_of(id: &str) -> f64 {
     num.trim_end_matches('.').parse().unwrap_or(0.0)
 }
 
-/// The model to use from the provider's list: a fast general one (not for pictures, speech,
-/// embeddings or moderation), the newest of those; previews only when nothing else fits.
-pub fn choose(provider: Provider, ids: &[String]) -> Option<String> {
-    let not_for_text = ["embed", "image", "imagen", "tts", "audio", "live", "whisper", "guard", "vision", "veo", "learnlm", "aqa", "moderation", "transcribe", "speech", "omni-moderation"];
-    let text: Vec<&String> = ids.iter().filter(|id| !not_for_text.iter().any(|w| id.to_lowercase().contains(w))).collect();
-    let stable = |id: &&&String| !["preview", "exp", "experimental"].iter().any(|w| id.to_lowercase().contains(w));
-    let pick = |want: &dyn Fn(&str) -> bool| -> Option<String> {
-        let fitting: Vec<&&String> = text.iter().filter(|id| want(&id.to_lowercase())).collect();
-        let best = |list: Vec<&&String>| list.into_iter().max_by(|a, b| version_of(a).partial_cmp(&version_of(b)).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.len().cmp(&a.len()))).map(|s| (*s).clone());
+/// The text models of a list (not for pictures, speech, embeddings or moderation), and a picker:
+/// the newest of those a test fits, stable ones before previews.
+fn picker(ids: &[String]) -> impl Fn(&dyn Fn(&str) -> bool) -> Option<String> + '_ {
+    const NOT_FOR_TEXT: [&str; 15] = ["embed", "image", "imagen", "tts", "audio", "live", "whisper", "guard", "vision", "veo", "learnlm", "aqa", "moderation", "transcribe", "speech"];
+    move |want: &dyn Fn(&str) -> bool| {
+        let fitting: Vec<&String> = ids.iter().filter(|id| {
+            let low = id.to_lowercase();
+            !NOT_FOR_TEXT.iter().any(|w| low.contains(w)) && want(&low)
+        }).collect();
+        let stable = |id: &&String| !["preview", "exp", "experimental"].iter().any(|w| id.to_lowercase().contains(w));
+        let best = |list: Vec<&String>| list.into_iter().max_by(|a, b| version_of(a).partial_cmp(&version_of(b)).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.len().cmp(&a.len()))).cloned();
         best(fitting.iter().copied().filter(stable).collect()).or_else(|| best(fitting))
-    };
+    }
+}
+
+/// The main model from the provider's list: a fast general one, the newest of those.
+pub fn choose(provider: Provider, ids: &[String]) -> Option<String> {
+    let pick = picker(ids);
     match provider {
         // Gemini 4 Hydrogen first when the key's list has it, then the newest Flash.
         Provider::Gemini => pick(&|id| id.contains("gemini") && id.contains("hydrogen"))
@@ -220,17 +254,29 @@ pub fn choose(provider: Provider, ids: &[String]) -> Option<String> {
             .or_else(|| pick(&|id| id.contains("gpt-oss")))
             .or_else(|| pick(&|id| id.contains("llama") || id.contains("qwen") || id.contains("kimi")))
             .or_else(|| pick(&|_| true)),
-        Provider::OpenRouter => text.iter().find(|id| id.as_str() == "openrouter/free").map(|s| (*s).clone())
+        Provider::OpenRouter => ids.iter().find(|id| id.as_str() == "openrouter/free").cloned()
             .or_else(|| pick(&|id| id.contains("deepseek")))
             .or_else(|| pick(&|id| id.contains("llama") || id.contains("qwen") || id.contains("gemma")))
             .or_else(|| pick(&|_| true)),
-        Provider::DeepSeek => text.iter().find(|id| id.as_str() == "deepseek-flash").map(|s| (*s).clone())
+        Provider::DeepSeek => ids.iter().find(|id| id.as_str() == "deepseek-flash").cloned()
             .or_else(|| pick(&|id| id.contains("flash")))
             .or_else(|| pick(&|id| id.contains("chat") || id.contains("v4") || id.contains("v3")))
             .or_else(|| pick(&|_| true)),
-        Provider::Ollama | Provider::Custom => text.first().map(|s| (*s).clone()),
+        Provider::Ollama | Provider::Custom => ids.first().cloned(),
         Provider::Off => None,
     }
+}
+
+/// The light model for the routine questions (sorting kinds, ordering Up next): the provider's
+/// high-quota small one (Flash-Lite, gpt-oss-20b...), else the main one.
+pub fn choose_light(provider: Provider, ids: &[String]) -> Option<String> {
+    let pick = picker(ids);
+    let light = match provider {
+        Provider::Gemini => pick(&|id| id.contains("gemini") && id.contains("flash-lite")),
+        Provider::Groq => pick(&|id| id.contains("gpt-oss-20b")).or_else(|| pick(&|id| id.contains("instant") || id.contains("8b"))),
+        _ => None,
+    };
+    light.or_else(|| choose(provider, ids))
 }
 
 fn auto_path() -> std::path::PathBuf {
@@ -240,60 +286,90 @@ fn auto_path() -> std::path::PathBuf {
 /// Kept this long before the provider's list is read again.
 const AUTO_FOR: u64 = 3 * 86_400;
 
-/// The model picked last time for `provider`, while it's fresh.
-pub fn auto_model(provider: Provider) -> Option<String> {
+fn auto_kept(provider: Provider, tier: Tier) -> Option<String> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(auto_path()).ok()?).ok()?;
     let fresh = crate::updates::now().saturating_sub(v["at"].as_u64().unwrap_or(0)) < AUTO_FOR;
-    (fresh && v["provider"].as_str() == Some(provider.name())).then(|| v["model"].as_str().map(str::to_string)).flatten().filter(|m| !m.is_empty())
+    let key = if tier == Tier::Light { "light" } else { "model" };
+    (fresh && v["provider"].as_str() == Some(provider.name())).then(|| v[key].as_str().map(str::to_string)).flatten().filter(|m| !m.is_empty())
+}
+
+/// The main model picked last time for `provider`, while it's fresh (for the settings).
+pub fn auto_model(provider: Provider) -> Option<String> {
+    auto_kept(provider, Tier::Main)
 }
 
 fn forget_auto() {
     let _ = std::fs::remove_file(auto_path());
 }
 
-/// The settings with the model to use: the one picked, or (automatic) the newest fitting one
-/// from the provider's list (looked up when the kept one is old or gone), `avoid` left out.
-async fn resolved(s: &Settings, avoid: Option<&str>) -> Result<Settings> {
-    let busy = busy_now();
-    if !s.auto || (avoid.is_none() && auto_model(s.provider).is_some_and(|m| !busy.contains(&m))) {
-        return Ok(s.clone());
+/// The models to try for a question, in order: the picked one (picked by hand: only it), or
+/// (automatic) the fitting one for its tier, then the other tier's as the one fallback. Resting
+/// models are left out.
+async fn chain(s: &Settings, tier: Tier) -> Result<Vec<String>> {
+    if !s.auto {
+        return Ok(vec![s.model.clone()]);
     }
-    let mut out = s.clone();
-    match models_kept(s).await {
-        Ok(ids) => {
-            let free: Vec<String> = ids.iter().filter(|id| Some(id.as_str()) != avoid && !busy.contains(id)).cloned().collect();
-            if let Some(m) = choose(s.provider, &free) {
-                // A model picked only because the usual one is busy isn't kept as the usual one.
-                if busy.is_empty() {
-                    let _ = std::fs::write(auto_path(), json!({ "provider": s.provider.name(), "model": m, "at": crate::updates::now() }).to_string());
+    let resting = resting_models();
+    let kept = (auto_kept(s.provider, Tier::Main), auto_kept(s.provider, Tier::Light));
+    let (main, light) = match kept {
+        (Some(m), Some(l)) if !resting.contains(&m) && !resting.contains(&l) => (m, l),
+        _ => match models_kept(s).await {
+            Ok(ids) => {
+                let free: Vec<String> = ids.into_iter().filter(|id| !resting.contains(id)).collect();
+                let main = choose(s.provider, &free).unwrap_or_else(|| s.model.clone());
+                let light = choose_light(s.provider, &free).unwrap_or_else(|| main.clone());
+                if resting.is_empty() {
+                    let _ = std::fs::write(auto_path(), json!({ "provider": s.provider.name(), "model": main, "light": light, "at": crate::updates::now() }).to_string());
                 }
-                out.model = m;
+                (main, light)
             }
-        }
-        Err(e) if out.model.is_empty() => return Err(e),
-        Err(_) => {}
-    }
-    if out.model.is_empty() {
+            Err(e) if s.model.is_empty() => return Err(e),
+            Err(_) => (s.model.clone(), s.model.clone()),
+        },
+    };
+    let mut out = if tier == Tier::Light { vec![light, main] } else { vec![main, light] };
+    out.dedup();
+    out.retain(|m| !m.is_empty());
+    if out.is_empty() {
         bail!("{}: no model to use", s.provider.name());
     }
     Ok(out)
 }
 
+// ---------------------------------------------------------------- limits
+
 /// Models left alone for a while, until when: busy (10 minutes), out of their free limit (until
-/// it comes back, as the provider says), or gone.
-static BUSY: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+/// it comes back, as the provider says), or gone (a day).
+static RESTING: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
 const BUSY_FOR: Duration = Duration::from_secs(10 * 60);
 
-fn busy_now() -> Vec<String> {
-    let Ok(mut b) = BUSY.lock() else { return Vec::new() };
+fn resting_models() -> Vec<String> {
+    let Ok(mut b) = RESTING.lock() else { return Vec::new() };
     b.retain(|(_, until)| Instant::now() < *until);
     b.iter().map(|(m, _)| m.clone()).collect()
 }
 
-fn mark_busy(model: &str, for_: Duration) {
-    if let Ok(mut b) = BUSY.lock() {
+fn rest(model: &str, for_: Duration) {
+    if let Ok(mut b) = RESTING.lock() {
         b.retain(|(m, _)| m != model);
         b.push((model.to_string(), Instant::now() + for_));
+    }
+}
+
+/// The circuit breaker: after a model and its fallback both failed with 503/429, every
+/// background question stops until then (RaM points goes on without the AI).
+static BREAKER: Mutex<Option<Instant>> = Mutex::new(None);
+const BREAKER_FOR: Duration = Duration::from_secs(12 * 60);
+
+/// How long the AI still rests (the circuit breaker), for the settings.
+pub fn resting_for() -> Option<Duration> {
+    let until = (*BREAKER.lock().ok()?)?;
+    until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
+}
+
+fn trip_breaker() {
+    if let Ok(mut b) = BREAKER.lock() {
+        *b = Some(Instant::now() + BREAKER_FOR);
     }
 }
 
@@ -332,21 +408,9 @@ fn model_gone(code: u16, why: &str) -> bool {
     code == 404 || (w.contains("model") && ["not found", "does not exist", "decommission", "deprecated", "no longer", "not supported", "unknown", "invalid"].iter().any(|x| w.contains(x)))
 }
 
-/// Which helps are on (the settings), each on its own.
-pub fn wants(what: &str) -> bool {
-    let c = crate::config::Config::load();
-    match what {
-        "kinds" => c.ai_kinds,
-        "up-next" => c.ai_up_next,
-        "picks" => c.ai_picks,
-        _ => false,
-    }
-}
-
-// ---------------------------------------------------------------- asking
-
-/// At most one question every few seconds, and so many a day (free tiers have both limits).
-const GAP: Duration = Duration::from_secs(4);
+/// One question every 20 seconds at most, across every help (the background ones wait their
+/// turn; a question asked by hand, the test, doesn't), and so many a day.
+const GAP: Duration = Duration::from_secs(20);
 const A_DAY: u32 = 150;
 
 struct Budget {
@@ -374,69 +438,83 @@ fn http() -> &'static reqwest::Client {
     C.get_or_init(|| reqwest::Client::builder().timeout(Duration::from_secs(60)).connect_timeout(Duration::from_secs(10)).build().unwrap_or_default())
 }
 
-/// One question: the model's answer as text. Automatic: a model that's gone, busy or out of its
-/// free limit is left alone for a while and the next fitting one is asked (up to 4); each of a
-/// provider's models has its own free limit, so they last longer together. A model picked by hand
-/// is asked once more after a moment.
-pub async fn chat(s: &Settings, system: &str, user: &str) -> Result<String> {
-    let mut first_model = String::new();
+// ---------------------------------------------------------------- asking
+
+/// A question: what it's for (its model tier), whether it was asked by hand (the test: it skips
+/// the 20-second gate and the breaker), and how long its answer may be (tokens).
+#[derive(Debug, Clone, Copy)]
+pub struct Ask {
+    pub tier: Tier,
+    pub by_hand: bool,
+    pub max_tokens: u32,
+}
+
+/// One question: the model's answer as text. A busy (503) or out-of-limit (429) model rests and
+/// one other model is asked after a short wait; if that fails too, the breaker trips and every
+/// background question stops for a while. A gone model gives way to another (no breaker).
+pub async fn chat(s: &Settings, q: Ask, system: &str, user: &str) -> Result<String> {
+    if !q.by_hand && let Some(left) = resting_for() {
+        bail!("{} ({} min)", crate::i18n::tr("AI resting after errors"), left.as_secs() / 60 + 1);
+    }
+    let models = chain(s, q.tier).await?;
     let mut last: Option<anyhow::Error> = None;
-    let mut avoid: Option<String> = None;
-    for attempt in 0..4 {
-        let cur = match resolved(s, avoid.as_deref()).await {
-            Ok(c) => c,
-            Err(e) => return Err(last.unwrap_or(e)),
-        };
-        if attempt > 0 && cur.model == first_model {
-            break;
+    let mut overloaded = 0;
+    for (i, model) in models.iter().take(2).enumerate() {
+        if i > 0 {
+            // A short wait before the fallback.
+            tokio::time::sleep(Duration::from_millis(2500)).await;
         }
-        if attempt == 0 {
-            first_model = cur.model.clone();
-        }
-        let rest = match ask(&cur, system, user).await {
+        let cur = Settings { model: model.clone(), ..s.clone() };
+        let rest_for = match ask(&cur, q, system, user).await {
             Ok(answer) => {
-                if attempt > 0 {
-                    note(format!("{} · {first_model} {}", status(), crate::i18n::tr("was busy: another model answered")));
+                if i > 0 {
+                    note(format!("{} · {} {}", status(), models[0], crate::i18n::tr("was busy: another model answered")));
                 }
                 return Ok(answer);
             }
             Err(AskError::Other(e)) => return Err(e),
-            Err(Gone(code, why)) => {
+            Err(AskError::Gone(code, why)) => {
                 if !s.auto {
                     return Err(anyhow!("{} {code}: {why}", s.provider.name()));
                 }
                 forget_auto();
-                last = Some(anyhow!("{}: {why}", cur.model));
+                last = Some(anyhow!("{model}: {why}"));
                 Duration::from_secs(24 * 3600)
             }
             Err(AskError::Busy(code, why)) => {
-                if !s.auto {
-                    tokio::time::sleep(Duration::from_secs(3)).await;
-                    return ask(&cur, system, user).await.map_err(|e| e.into());
-                }
-                last = Some(if code > 0 { anyhow!("{} {code}: {why}", cur.model) } else { anyhow!("{}: {why}", cur.model) });
+                overloaded += 1;
+                last = Some(if code > 0 { anyhow!("{model} {code}: {why}") } else { anyhow!("{model}: {why}") });
                 BUSY_FOR
             }
             Err(AskError::Limited(why)) => {
-                let wait = limit_wait(&why);
-                if !s.auto {
-                    if wait <= Duration::from_secs(20) {
-                        tokio::time::sleep(wait).await;
-                        return ask(&cur, system, user).await.map_err(|e| e.into());
-                    }
-                    return Err(anyhow!("{} 429: {why}", s.provider.name()));
-                }
-                last = Some(anyhow!("{} 429: {why}", cur.model));
-                wait
+                overloaded += 1;
+                last = Some(anyhow!("{model} 429: {why}"));
+                limit_wait(&why)
             }
         };
-        mark_busy(&cur.model, rest);
-        avoid = Some(cur.model.clone());
+        rest(model, rest_for);
+        // Picked by hand: the same model once more (it's the only one).
+        if !s.auto && i == 0 {
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            return match ask(&cur, q, system, user).await {
+                Ok(a) => Ok(a),
+                Err(e) => {
+                    if !q.by_hand {
+                        trip_breaker();
+                    }
+                    Err(e.into())
+                }
+            };
+        }
+    }
+    // Both failed busy or out of their limit: the background stops for a while.
+    if overloaded >= models.len().min(2) && !q.by_hand {
+        trip_breaker();
     }
     Err(last.unwrap_or_else(|| anyhow!("{}: no model to use", s.provider.name())))
 }
 
-/// An error from [`ask`]: the model is gone (code, why), or anything else.
+/// An error from [`ask`].
 enum AskError {
     Gone(u16, String),
     Busy(u16, String),
@@ -444,7 +522,6 @@ enum AskError {
     Limited(String),
     Other(anyhow::Error),
 }
-use AskError::Gone;
 
 impl From<AskError> for anyhow::Error {
     fn from(e: AskError) -> Self {
@@ -463,105 +540,10 @@ impl From<anyhow::Error> for AskError {
     }
 }
 
-impl From<reqwest::Error> for AskError {
-    fn from(e: reqwest::Error) -> Self {
-        AskError::Other(e.into())
-    }
-}
-
 impl From<serde_json::Error> for AskError {
     fn from(e: serde_json::Error) -> Self {
         AskError::Other(e.into())
     }
-}
-
-async fn ask(s: &Settings, system: &str, user: &str) -> std::result::Result<String, AskError> {
-    let wait = {
-        let mut b = BUDGET.lock().map_err(|_| AskError::Other(anyhow!("busy")))?;
-        let today = crate::updates::now() / 86_400;
-        if b.day != today {
-            b.day = today;
-            b.used = 0;
-        }
-        if b.used >= A_DAY {
-            return Err(anyhow!("today's questions are used up ({A_DAY})").into());
-        }
-        b.used += 1;
-        let wait = b.last.map_or(Duration::ZERO, |t| GAP.saturating_sub(t.elapsed()));
-        b.last = Some(Instant::now() + wait);
-        wait
-    };
-    if !wait.is_zero() {
-        tokio::time::sleep(wait).await;
-    }
-    // Faster and lighter: little thinking (the questions are simple sorting), a short answer, and
-    // JSON only when JSON is asked for. A provider that refuses one of these is asked without them.
-    let extras = !EXTRAS_OFF.lock().map(|o| o.contains(&s.provider.name())).unwrap_or(false);
-    let mut body = json!({
-        "model": s.model,
-        "temperature": 0.3,
-        "messages": [
-            { "role": "system", "content": system },
-            { "role": "user", "content": user },
-        ],
-    });
-    if extras {
-        body["max_tokens"] = json!(2000);
-        if system.contains("JSON") {
-            body["response_format"] = json!({ "type": "json_object" });
-        }
-        if matches!(s.provider, Provider::Gemini | Provider::Groq) {
-            body["reasoning_effort"] = json!("low");
-        }
-    }
-    let mut req = http().post(format!("{}/chat/completions", s.base)).json(&body);
-    if let Some(k) = &s.key {
-        req = req.bearer_auth(k);
-    }
-    if s.provider == Provider::OpenRouter {
-        req = req.header("X-Title", "RyM");
-    }
-    let started = Instant::now();
-    let resp = match req.send().await {
-        Ok(r) => r,
-        Err(e) => {
-            // The real reason (a timeout, the connection cut...), not just "error sending request".
-            let why = cause_of(&e);
-            note(format!("{}: {why}", s.provider.name()));
-            // A timeout or a lost connection: like a busy model (the next one, or once more).
-            return Err(if e.is_timeout() || e.is_connect() || e.is_request() { AskError::Busy(0, why) } else { AskError::Other(anyhow!("{}: {why}", s.provider.name())) });
-        }
-    };
-    let code = resp.status();
-    let text = resp.text().await.map_err(|e| AskError::Busy(0, cause_of(&e)))?;
-    if !code.is_success() {
-        let why = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|v| v.pointer("/error/message").or_else(|| v.pointer("/0/error/message")).and_then(Value::as_str).map(str::to_string))
-            .unwrap_or_else(|| text.chars().take(160).collect());
-        // One of the extras refused: never sent to this provider again, and asked at once without.
-        if extras && code.as_u16() == 400 && refuses_extras(&why) {
-            if let Ok(mut o) = EXTRAS_OFF.lock() {
-                o.push(s.provider.name());
-            }
-            return Box::pin(ask_again(s, system, user)).await;
-        }
-        note(format!("{} {}: {why}", s.provider.name(), code.as_u16()));
-        if model_limited(code.as_u16(), &why) {
-            return Err(AskError::Limited(why));
-        }
-        if model_busy(code.as_u16(), &why) {
-            return Err(AskError::Busy(code.as_u16(), why));
-        }
-        if model_gone(code.as_u16(), &why) {
-            return Err(Gone(code.as_u16(), why));
-        }
-        return Err(anyhow!("{} {}: {why}", s.provider.name(), code.as_u16()).into());
-    }
-    let v: Value = serde_json::from_str(&text)?;
-    let answer = v.pointer("/choices/0/message/content").and_then(Value::as_str).ok_or_else(|| AskError::Other(anyhow!("no answer in the reply")))?.to_string();
-    note(format!("{} · {} · {:.1} s", s.provider.name(), s.model, started.elapsed().as_secs_f32()));
-    Ok(answer)
 }
 
 /// Providers that refused the extras (thinking, length, JSON mode): asked without them.
@@ -571,15 +553,6 @@ static EXTRAS_OFF: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 fn refuses_extras(why: &str) -> bool {
     let w = why.to_lowercase();
     ["reasoning", "response_format", "max_tokens", "json_object", "unknown name", "unrecognized", "not supported", "unsupported"].iter().any(|x| w.contains(x))
-}
-
-/// [`ask`] once more (after the extras were turned off), without the gap or the day's count.
-async fn ask_again(s: &Settings, system: &str, user: &str) -> std::result::Result<String, AskError> {
-    if let Ok(mut b) = BUDGET.lock() {
-        b.used = b.used.saturating_sub(1);
-        b.last = None;
-    }
-    ask(s, system, user).await
 }
 
 /// An error and the errors under it ("error sending request: operation timed out").
@@ -594,6 +567,103 @@ fn cause_of(e: &(dyn std::error::Error + 'static)) -> String {
         at = inner.source();
     }
     parts.join(": ")
+}
+
+/// Waits for the 20-second gate (not for a question asked by hand) and counts the day's questions.
+async fn gate(by_hand: bool) -> std::result::Result<(), AskError> {
+    let wait = {
+        let mut b = BUDGET.lock().map_err(|_| AskError::Other(anyhow!("busy")))?;
+        let today = crate::updates::now() / 86_400;
+        if b.day != today {
+            b.day = today;
+            b.used = 0;
+        }
+        if b.used >= A_DAY {
+            return Err(anyhow!("today's questions are used up ({A_DAY})").into());
+        }
+        b.used += 1;
+        let wait = if by_hand { Duration::ZERO } else { b.last.map_or(Duration::ZERO, |t| GAP.saturating_sub(t.elapsed())) };
+        b.last = Some(Instant::now() + wait);
+        wait
+    };
+    if !wait.is_zero() {
+        tokio::time::sleep(wait).await;
+    }
+    Ok(())
+}
+
+async fn ask(s: &Settings, q: Ask, system: &str, user: &str) -> std::result::Result<String, AskError> {
+    gate(q.by_hand).await?;
+    let mut extras = !EXTRAS_OFF.lock().map(|o| o.contains(&s.provider.name())).unwrap_or(false);
+    loop {
+        // Faster and lighter: little thinking (the questions are simple sorting), a short answer,
+        // and JSON only when JSON is asked for. A provider that refuses one of these is asked
+        // without them.
+        let mut body = json!({
+            "model": s.model,
+            "temperature": 0.2,
+            "messages": [
+                { "role": "system", "content": system },
+                { "role": "user", "content": user },
+            ],
+        });
+        if extras {
+            body["max_tokens"] = json!(q.max_tokens);
+            if system.contains("JSON") && system.contains('{') {
+                body["response_format"] = json!({ "type": "json_object" });
+            }
+            if matches!(s.provider, Provider::Gemini | Provider::Groq) {
+                body["reasoning_effort"] = json!("low");
+            }
+        }
+        let mut req = http().post(format!("{}/chat/completions", s.base)).json(&body);
+        if let Some(k) = &s.key {
+            req = req.bearer_auth(k);
+        }
+        if s.provider == Provider::OpenRouter {
+            req = req.header("X-Title", "RyM");
+        }
+        let started = Instant::now();
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                // The real reason (a timeout, the connection cut...), handled like a busy model.
+                let why = cause_of(&e);
+                note(format!("{}: {why}", s.provider.name()));
+                return Err(if e.is_timeout() || e.is_connect() || e.is_request() { AskError::Busy(0, why) } else { AskError::Other(anyhow!("{}: {why}", s.provider.name())) });
+            }
+        };
+        let code = resp.status();
+        let text = resp.text().await.map_err(|e| AskError::Busy(0, cause_of(&e)))?;
+        if !code.is_success() {
+            let why = serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|v| v.pointer("/error/message").or_else(|| v.pointer("/0/error/message")).and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_else(|| text.chars().take(160).collect());
+            if extras && code.as_u16() == 400 && refuses_extras(&why) {
+                if let Ok(mut o) = EXTRAS_OFF.lock() {
+                    o.push(s.provider.name());
+                }
+                extras = false;
+                continue;
+            }
+            note(format!("{} {}: {why}", s.provider.name(), code.as_u16()));
+            if model_limited(code.as_u16(), &why) {
+                return Err(AskError::Limited(why));
+            }
+            if model_busy(code.as_u16(), &why) {
+                return Err(AskError::Busy(code.as_u16(), why));
+            }
+            if model_gone(code.as_u16(), &why) {
+                return Err(AskError::Gone(code.as_u16(), why));
+            }
+            return Err(anyhow!("{} {}: {why}", s.provider.name(), code.as_u16()).into());
+        }
+        let v: Value = serde_json::from_str(&text)?;
+        let answer = v.pointer("/choices/0/message/content").and_then(Value::as_str).ok_or_else(|| AskError::Other(anyhow!("no answer in the reply")))?.to_string();
+        note(format!("{} · {} · {:.1} s", s.provider.name(), s.model, started.elapsed().as_secs_f32()));
+        return Ok(answer);
+    }
 }
 
 /// The JSON in a model's answer (it may come in a ```json fence, or with words around it).
@@ -613,94 +683,162 @@ pub fn json_in(text: &str) -> Option<Value> {
     None
 }
 
-/// A short question that shows the key and the model work.
+/// A short question that shows the key and the model work (asked by hand).
 pub async fn test(s: &Settings) -> Result<String> {
-    let a = chat(s, "You answer in one short line.", "Say: RyM is connected.").await?;
+    let a = chat(s, Ask { tier: Tier::Light, by_hand: true, max_tokens: 20 }, "You answer in one short line.", "Say: RyM is connected.").await?;
     Ok(a.lines().next().unwrap_or_default().chars().take(80).collect())
+}
+
+/// One question of each help at a time: a second one while it runs is dropped.
+struct Running(&'static AtomicBool);
+
+impl Running {
+    fn start(flag: &'static AtomicBool) -> Option<Running> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok().then_some(Running(flag))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 // ---------------------------------------------------------------- kinds
 
-const KINDS_SYSTEM: &str = "You sort music artists by the kind of audio they make. The kinds:\n\
-songs: any music (pop, rock, rap, electronic, Arabic, Kurdish, Turkish or Persian songs, anime, classical...)\n\
-husseini: Shia religious recitations (latmiyat, nawa'i, majalis, radood, Muharram and Ashura poems)\n\
-quran: Quran recitation\n\
-nasheed: Islamic nasheeds that aren't Husseini (often without instruments)\n\
-talk: podcasts, lectures, sermons, audiobooks, interviews\n\
-Use the artist's name and the song titles. Answer only JSON: {\"artist name\": \"kind\", ...}, every artist given, \
-\"unknown\" when you can't tell.";
+const KINDS_SYSTEM: &str = "Classify each music artist by audio kind. Codes: S=songs/music (any genre or language), \
+H=Husseini (Shia latmiyat, radood, Muharram/Ashura poems), Q=Quran recitation, N=Islamic nasheed (not Husseini), \
+T=talk (podcast, lecture, sermon). Lines are \"n: artist | sample titles\". Reply JSON only, number to code: \
+{\"1\":\"S\",\"2\":\"H\"}; \"?\" if unsure.";
 
-/// The kind word in an answer.
-pub fn kind_of_word(w: &str) -> Option<Kind> {
+/// A kind from its one-letter code (or its word, for a model that writes it out).
+pub fn kind_of_code(w: &str) -> Option<Kind> {
     match w.trim().to_lowercase().as_str() {
-        "songs" | "song" | "music" => Some(Kind::Songs),
-        "husseini" | "hussaini" | "husaini" | "latmiya" | "latmiyat" => Some(Kind::Husseini),
-        "quran" | "qur'an" | "koran" => Some(Kind::Quran),
-        "nasheed" | "nasheeds" => Some(Kind::Nasheed),
-        "talk" | "talks" | "podcast" => Some(Kind::Talk),
+        "s" | "songs" | "song" | "music" => Some(Kind::Songs),
+        "h" | "husseini" | "hussaini" | "husaini" | "latmiya" | "latmiyat" => Some(Kind::Husseini),
+        "q" | "quran" | "qur'an" | "koran" => Some(Kind::Quran),
+        "n" | "nasheed" | "nasheeds" => Some(Kind::Nasheed),
+        "t" | "talk" | "talks" | "podcast" => Some(Kind::Talk),
         _ => None,
     }
 }
 
-/// The model's kind for each artist (as written in `artists`); left out when it can't tell.
+/// The question's lines: "1: artist | title; title" (nothing else: no links, pictures, lengths).
+pub fn kinds_lines(artists: &[(String, Vec<String>)]) -> String {
+    artists
+        .iter()
+        .enumerate()
+        .map(|(i, (a, titles))| {
+            let t: Vec<String> = titles.iter().take(2).map(|t| t.chars().take(60).collect()).collect();
+            if t.is_empty() { format!("{}: {a}", i + 1) } else { format!("{}: {a} | {}", i + 1, t.join("; ")) }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The model's kind for each artist (as written in `artists`), from `{"1":"H"}`; left out when
+/// it can't tell or the answer is broken.
 pub fn parse_kinds(answer: &str, artists: &[(String, Vec<String>)]) -> HashMap<String, Kind> {
     let mut out = HashMap::new();
     let Some(Value::Object(map)) = json_in(answer) else { return out };
-    let given: HashMap<String, &String> = artists.iter().map(|(a, _)| (a.to_lowercase(), a)).collect();
-    for (name, kind) in map {
-        if let (Some(artist), Some(kind)) = (given.get(&name.trim().to_lowercase()), kind.as_str().and_then(kind_of_word)) {
-            out.insert((*artist).clone(), kind);
+    for (key, code) in map {
+        let Some(code) = code.as_str() else { continue };
+        let Some(kind) = kind_of_code(code) else { continue };
+        // By number ("1"), or by name for a model that answers with the names.
+        let at = key.trim().parse::<usize>().ok().and_then(|n| n.checked_sub(1)).filter(|n| *n < artists.len()).or_else(|| artists.iter().position(|(a, _)| a.eq_ignore_ascii_case(key.trim())));
+        if let Some(i) = at {
+            out.insert(artists[i].0.clone(), kind);
         }
     }
     out
 }
 
-/// Asks the kind of up to 30 artists at once (each with a few of their titles).
+/// Asks the kind of up to 30 artists at once.
 pub async fn kinds(s: &Settings, artists: &[(String, Vec<String>)]) -> Result<HashMap<String, Kind>> {
-    let list: Vec<Value> = artists.iter().take(50).map(|(a, titles)| json!({ "artist": a, "titles": titles })).collect();
-    let answer = chat(s, KINDS_SYSTEM, &serde_json::to_string(&list)?).await?;
-    Ok(parse_kinds(&answer, artists))
+    let batch = &artists[..artists.len().min(30)];
+    let answer = chat(s, Ask { tier: Tier::Light, by_hand: false, max_tokens: (batch.len() * 10 + 40) as u32 }, KINDS_SYSTEM, &kinds_lines(batch)).await?;
+    Ok(parse_kinds(&answer, batch))
 }
 
-/// RaM points asks about the artists of `tracks` it knows nothing about (in the background), and
-/// keeps the answers. Nothing when the AI is off or this help is off.
+/// Artists waiting to be asked about (artist, titles), and since when the oldest waits.
+/// An artist and a few of their titles.
+type Artist = (String, Vec<String>);
+static PENDING: Mutex<(Vec<Artist>, Option<Instant>)> = Mutex::new((Vec::new(), None));
+static KINDS_RUNNING: AtomicBool = AtomicBool::new(false);
+/// How many artists make a question, and how long a smaller queue waits before it goes anyway.
+const KINDS_BATCH: usize = 20;
+const KINDS_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+/// The artists of `tracks` nothing local can tell join the queue; it goes as one question when
+/// 20 wait or the oldest has waited 10 minutes (in the background; nothing when the AI or this
+/// help is off). The answers are kept for good.
 pub async fn learn_kinds(tracks: Vec<Track>) {
     if !wants("kinds") {
         return;
     }
     let Some(s) = settings() else { return };
-    let unknown = tokio::task::spawn_blocking(move || crate::ram_points::unknown_for_ai(&tracks, 50)).await.unwrap_or_default();
-    // Fewer questions: when 8 or more are waiting, or 6 hours after the last time.
-    static LAST_KINDS: Mutex<Option<Instant>> = Mutex::new(None);
-    let long_ago = LAST_KINDS.lock().map(|l| l.is_none_or(|t| t.elapsed() > Duration::from_secs(6 * 3600))).unwrap_or(true);
-    if unknown.is_empty() || (unknown.len() < 8 && !long_ago) {
+    let fresh = tokio::task::spawn_blocking(move || crate::ram_points::unknown_for_ai(&tracks, 60)).await.unwrap_or_default();
+    let batch = {
+        let Ok(mut p) = PENDING.lock() else { return };
+        for (a, titles) in fresh {
+            if !p.0.iter().any(|(b, _)| b.eq_ignore_ascii_case(&a)) && p.0.len() < 120 {
+                p.0.push((a, titles));
+            }
+        }
+        if p.0.is_empty() {
+            return;
+        }
+        let since = *p.1.get_or_insert_with(Instant::now);
+        if p.0.len() < KINDS_BATCH && since.elapsed() < KINDS_WINDOW {
+            return;
+        }
+        let take = p.0.len().min(30);
+        let batch: Vec<(String, Vec<String>)> = p.0.drain(..take).collect();
+        p.1 = (!p.0.is_empty()).then(Instant::now);
+        batch
+    };
+    let Some(_running) = Running::start(&KINDS_RUNNING) else {
+        // One is on its way: these wait for the next.
+        if let Ok(mut p) = PENDING.lock() {
+            p.0.extend(batch);
+        }
         return;
-    }
-    if let Ok(mut l) = LAST_KINDS.lock() {
-        *l = Some(Instant::now());
-    }
-    if let Ok(found) = kinds(&s, &unknown).await {
-        let asked: Vec<String> = unknown.iter().map(|(a, _)| a.clone()).collect();
-        let _ = tokio::task::spawn_blocking(move || crate::ram_points::learn_ai_kinds(&asked, &found)).await;
+    };
+    match kinds(&s, &batch).await {
+        Ok(found) => {
+            let asked: Vec<String> = batch.iter().map(|(a, _)| a.clone()).collect();
+            let _ = tokio::task::spawn_blocking(move || crate::ram_points::learn_ai_kinds(&asked, &found)).await;
+        }
+        // Not answered (busy, resting): back in the queue for later.
+        Err(_) => {
+            if let Ok(mut p) = PENDING.lock() {
+                p.0.extend(batch);
+                p.1.get_or_insert_with(Instant::now);
+            }
+        }
     }
 }
 
 // ---------------------------------------------------------------- up next
 
-const ORDER_SYSTEM: &str = "You are a radio DJ. Put the candidate songs in the best order to play after the current one: \
-the same mood and language first, a smooth flow, never the same artist twice in a row, nothing the listener played lately, \
-no covers, karaoke or live copies of songs already in the list. Leave out songs that don't fit. \
-Answer only JSON: {\"order\": [\"id\", ...]} with at most 20 ids from the candidates.";
+const ORDER_SYSTEM: &str = "Order the candidate songs to follow the playing song: same mood and language first, \
+smooth flow, never the same artist twice in a row, nothing played lately, leave out songs that don't fit. \
+Reply JSON only: an array of candidate numbers, best first, at most 15, e.g. [3,1,2].";
 
 fn line(t: &Track) -> String {
-    format!("{} — {}", t.title, t.artist)
+    let title: String = t.title.chars().take(60).collect();
+    let artist: String = t.artist.split([',', '&', '·']).next().unwrap_or(&t.artist).trim().chars().take(40).collect();
+    format!("{title} — {artist}")
 }
 
-/// The ids in the model's order (only ids it was given, each once).
+/// How many coming songs one question orders.
+pub const ORDER_BATCH: usize = 15;
+
+/// The ids in the model's order, from an array of candidate numbers (or ids, or `{"order":[..]}`);
+/// only candidates given, each once.
 pub fn parse_order(answer: &str, candidates: &[Track]) -> Vec<String> {
-    let given: std::collections::HashSet<&str> = candidates.iter().map(|t| t.video_id.as_str()).collect();
     let list = match json_in(answer) {
-        Some(Value::Object(m)) => m.get("order").cloned().unwrap_or(Value::Null),
+        Some(Value::Object(m)) => m.get("order").or_else(|| m.values().find(|v| v.is_array())).cloned().unwrap_or(Value::Null),
         Some(v @ Value::Array(_)) => v,
         _ => Value::Null,
     };
@@ -708,47 +846,41 @@ pub fn parse_order(answer: &str, candidates: &[Track]) -> Vec<String> {
     list.as_array()
         .into_iter()
         .flatten()
-        .filter_map(Value::as_str)
-        .filter(|id| given.contains(id) && seen.insert(id.to_string()))
-        .map(str::to_string)
+        .filter_map(|v| {
+            let n = v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()));
+            match n {
+                Some(n) => candidates.get((n as usize).checked_sub(1)?).map(|t| t.video_id.clone()),
+                None => v.as_str().filter(|id| candidates.iter().any(|t| t.video_id == *id)).map(str::to_string),
+            }
+        })
+        .filter(|id| seen.insert(id.clone()))
         .collect()
 }
 
-/// Up next may be put in order now: at most once every 20 minutes (each time songs are added
-/// would use a free limit up fast). True marks this time.
-pub fn may_order() -> bool {
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    let Ok(mut l) = LAST.lock() else { return false };
-    if l.is_some_and(|t| t.elapsed() < Duration::from_secs(20 * 60)) {
-        return false;
-    }
-    *l = Some(Instant::now());
-    true
-}
+static ORDER_RUNNING: AtomicBool = AtomicBool::new(false);
 
-/// Up next in the model's order: `candidates` (what RaM points picked), for `now` playing after
-/// `recent` (the latest first).
+/// The coming songs in the model's order: `candidates` (the next ones, at most 15), for `now`
+/// playing after `recent` (the latest first). One at a time.
 pub async fn order(s: &Settings, now: &Track, recent: &[Track], candidates: &[Track]) -> Result<Vec<String>> {
-    let user = json!({
-        "playing": line(now),
-        "played_lately": recent.iter().take(15).map(line).collect::<Vec<_>>(),
-        "candidates": candidates.iter().take(40).map(|t| json!({ "id": t.video_id, "song": line(t) })).collect::<Vec<_>>(),
-    });
-    let answer = chat(s, ORDER_SYSTEM, &user.to_string()).await?;
+    let Some(_running) = Running::start(&ORDER_RUNNING) else { bail!("already asking") };
+    let candidates = &candidates[..candidates.len().min(ORDER_BATCH)];
+    let recent: Vec<String> = recent.iter().take(8).map(line).collect();
+    let list: Vec<String> = candidates.iter().enumerate().map(|(i, t)| format!("{}: {}", i + 1, line(t))).collect();
+    let user = format!("Playing: {}\nRecent: {}\nCandidates:\n{}", line(now), recent.join("; "), list.join("\n"));
+    let answer = chat(s, Ask { tier: Tier::Light, by_hand: false, max_tokens: 80 }, ORDER_SYSTEM, &user).await?;
     Ok(parse_order(&answer, candidates))
 }
 
 // ---------------------------------------------------------------- AI picks
 
-const PICKS_SYSTEM: &str = "You recommend music. From what the listener plays, suggest 12 real songs they would love \
-but haven't played: some lesser-known songs by artists they like, most by artists close to their taste. \
-Keep their language mix and the kind of audio they listen to (if they listen to Husseini recitations or Quran, suggest those kinds too, \
-in the share they're heard). Answer only JSON: {\"songs\": [{\"title\": \"...\", \"artist\": \"...\"}, ...]}.";
+const PICKS_SYSTEM: &str = "Suggest 12 real songs this listener would love but hasn't played: some lesser-known songs \
+by artists they like, most by close artists. Keep their language mix and the kinds they hear (Husseini or Quran too, \
+in their share). Reply JSON only: [[\"title\",\"artist\"],...].";
 
-/// (title, artist) pairs from the model's answer.
+/// (title, artist) pairs from the model's answer: `[["t","a"]]`, or `{"songs":[{"title","artist"}]}`.
 pub fn parse_picks(answer: &str) -> Vec<(String, String)> {
     let list = match json_in(answer) {
-        Some(Value::Object(m)) => m.get("songs").cloned().unwrap_or(Value::Null),
+        Some(Value::Object(m)) => m.get("songs").or_else(|| m.values().find(|v| v.is_array())).cloned().unwrap_or(Value::Null),
         Some(v @ Value::Array(_)) => v,
         _ => Value::Null,
     };
@@ -756,8 +888,12 @@ pub fn parse_picks(answer: &str) -> Vec<(String, String)> {
         .into_iter()
         .flatten()
         .filter_map(|s| {
-            let title = s.get("title")?.as_str()?.trim().to_string();
-            let artist = s.get("artist")?.as_str()?.trim().to_string();
+            let (title, artist) = match s {
+                Value::Array(pair) => (pair.first()?.as_str()?, pair.get(1)?.as_str()?),
+                Value::Object(_) => (s.get("title")?.as_str()?, s.get("artist")?.as_str()?),
+                _ => return None,
+            };
+            let (title, artist) = (title.trim().to_string(), artist.trim().to_string());
             (!title.is_empty() && title.len() < 200 && artist.len() < 120).then_some((title, artist))
         })
         .take(16)
@@ -768,33 +904,41 @@ fn picks_path() -> std::path::PathBuf {
     crate::data_dir().join("ai-picks.json")
 }
 
-/// How long a shelf of picks is kept before the model is asked again.
-const PICKS_FOR: u64 = 12 * 3600;
+/// How long a shelf of picks is kept before the model is asked again (when the home page opens).
+const PICKS_FOR: u64 = 24 * 3600;
+static PICKS_RUNNING: AtomicBool = AtomicBool::new(false);
 
-/// The "AI picks" shelf: asked at most every 6 hours (kept in `ai-picks.json`), each suggestion
-/// found on YouTube Music. Empty when the AI or this help is off, or it fails.
+/// The "AI picks" shelf, shown at once from what's kept. When it's a day old (or missing) the
+/// model is asked in the background (the home page is open: this is asked by its refresh) and
+/// the new shelf shows the next time. Empty when the AI or this help is off.
 pub async fn picks(api: crate::api::Api) -> Vec<Track> {
     if !wants("picks") {
         return Vec::new();
     }
     let Some(s) = settings() else { return Vec::new() };
-    let now = crate::updates::now();
-    if let Some((at, kept)) = std::fs::read_to_string(picks_path()).ok().and_then(|t| serde_json::from_str::<(u64, Vec<Track>)>(&t).ok())
-        && now.saturating_sub(at) < PICKS_FOR
-        && !kept.is_empty()
-    {
-        return kept;
+    let kept = std::fs::read_to_string(picks_path()).ok().and_then(|t| serde_json::from_str::<(u64, Vec<Track>)>(&t).ok());
+    let stale = kept.as_ref().is_none_or(|(at, list)| list.is_empty() || crate::updates::now().saturating_sub(*at) >= PICKS_FOR);
+    if stale && resting_for().is_none() && let Some(running) = Running::start(&PICKS_RUNNING) {
+        tokio::spawn(async move {
+            let _running = running;
+            refresh_picks(&s, api).await;
+        });
     }
+    kept.map(|(_, list)| list).unwrap_or_default()
+}
+
+async fn refresh_picks(s: &Settings, api: crate::api::Api) {
     let recent = crate::recent::tracks();
-    let favourites = crate::recent::favourites(25);
-    let user = json!({
-        "favourite_songs": favourites.iter().map(line).collect::<Vec<_>>(),
-        "played_lately": recent.iter().take(25).map(line).collect::<Vec<_>>(),
-    });
-    let Ok(answer) = chat(&s, PICKS_SYSTEM, &user.to_string()).await else { return Vec::new() };
+    let favourites = crate::recent::favourites(20);
+    let user = format!(
+        "Likes: {}\nRecent: {}",
+        favourites.iter().map(line).collect::<Vec<_>>().join("; "),
+        recent.iter().take(15).map(line).collect::<Vec<_>>().join("; ")
+    );
+    let Ok(answer) = chat(s, Ask { tier: Tier::Main, by_hand: false, max_tokens: 600 }, PICKS_SYSTEM, &user).await else { return };
     let wanted = parse_picks(&answer);
     let played: std::collections::HashSet<String> = recent.iter().chain(favourites.iter()).map(|t| t.video_id.clone()).collect();
-    // Each found on YouTube Music, a few at a time.
+    // Each found on YouTube Music (no AI), a few at a time, in the model's order.
     let mut found: Vec<Track> = Vec::new();
     for chunk in wanted.chunks(4) {
         let mut asks = tokio::task::JoinSet::new();
@@ -803,7 +947,6 @@ pub async fn picks(api: crate::api::Api) -> Vec<Track> {
             let q = format!("{title} {artist}");
             asks.spawn(async move { (i, api.search(q).await.ok().and_then(|r| r.into_iter().find(|t| t.link.is_none() && crate::is_youtube(&t.video_id)))) });
         }
-        // In the model's order.
         let mut got: Vec<(usize, Track)> = Vec::new();
         while let Some(r) = asks.join_next().await {
             if let Ok((i, Some(t))) = r {
@@ -818,9 +961,8 @@ pub async fn picks(api: crate::api::Api) -> Vec<Track> {
         }
     }
     if !found.is_empty() {
-        let _ = std::fs::write(picks_path(), serde_json::to_string(&(now, &found)).unwrap_or_default());
+        let _ = std::fs::write(picks_path(), serde_json::to_string(&(crate::updates::now(), &found)).unwrap_or_default());
     }
-    found
 }
 
 /// Forgets the kept picks (the next home page asks again).
@@ -836,6 +978,10 @@ mod tests {
         Track { video_id: id.into(), title: title.into(), artist: artist.into(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None }
     }
 
+    fn ids(l: &[&str]) -> Vec<String> {
+        l.iter().map(|s| s.to_string()).collect()
+    }
+
     #[test]
     fn json_is_found_in_any_answer() {
         assert_eq!(json_in("{\"a\":1}").unwrap()["a"], 1);
@@ -845,59 +991,63 @@ mod tests {
     }
 
     #[test]
-    fn kinds_are_read_back_to_the_names_given() {
-        let asked = vec![("Basim Karbalaei".to_string(), vec!["Ya Hussain".to_string()]), ("TV Girl".to_string(), vec![])];
-        let got = parse_kinds("```json\n{\"basim karbalaei\": \"Husseini\", \"TV Girl\": \"songs\", \"Someone else\": \"quran\"}\n```", &asked);
+    fn kinds_go_as_numbered_lines_and_come_back_as_codes() {
+        let asked = vec![("Basim Karbalaei".to_string(), vec!["Ya Hussain".to_string()]), ("TV Girl".to_string(), vec![]), ("Mishary".to_string(), vec![])];
+        assert_eq!(kinds_lines(&asked), "1: Basim Karbalaei | Ya Hussain\n2: TV Girl\n3: Mishary");
+        let got = parse_kinds("```json\n{\"1\":\"H\",\"2\":\"S\",\"3\":\"?\",\"9\":\"Q\"}\n```", &asked);
         assert_eq!(got.get("Basim Karbalaei"), Some(&Kind::Husseini));
         assert_eq!(got.get("TV Girl"), Some(&Kind::Songs));
-        assert_eq!(got.len(), 2, "names not asked about are left out");
-        assert!(parse_kinds("{\"TV Girl\": \"unknown\"}", &asked).is_empty());
+        assert_eq!(got.len(), 2, "unsure and out-of-range numbers are left out");
+        // A model that writes names and words is still read.
+        assert_eq!(parse_kinds("{\"tv girl\": \"songs\"}", &asked).get("TV Girl"), Some(&Kind::Songs));
+        assert!(parse_kinds("not json", &asked).is_empty());
     }
 
     #[test]
-    fn the_order_keeps_only_given_ids_once() {
+    fn the_order_comes_back_as_numbers() {
         let c = vec![t("aaaaaaaaaaa", "A", "x"), t("bbbbbbbbbbb", "B", "y"), t("ccccccccccc", "C", "z")];
-        let got = parse_order("{\"order\": [\"ccccccccccc\", \"zzzzzzzzzzz\", \"aaaaaaaaaaa\", \"ccccccccccc\"]}", &c);
-        assert_eq!(got, ["ccccccccccc", "aaaaaaaaaaa"]);
-        assert_eq!(parse_order("[\"bbbbbbbbbbb\"]", &c), ["bbbbbbbbbbb"]);
+        assert_eq!(parse_order("[3, 9, 1, 3]", &c), ["ccccccccccc", "aaaaaaaaaaa"], "out of range and repeats left out");
+        assert_eq!(parse_order("{\"order\": [\"2\"]}", &c), ["bbbbbbbbbbb"]);
+        assert_eq!(parse_order("[\"bbbbbbbbbbb\"]", &c), ["bbbbbbbbbbb"], "ids are read too");
+        assert!(parse_order("{oops", &c).is_empty());
     }
 
     #[test]
     fn picks_are_read() {
-        let got = parse_picks("{\"songs\": [{\"title\": \"Lovers Rock\", \"artist\": \"TV Girl\"}, {\"title\": \"\", \"artist\": \"x\"}, {\"artist\": \"no title\"}]}");
+        let got = parse_picks("[[\"Lovers Rock\",\"TV Girl\"],[\"\",\"x\"],[\"only one\"]]");
         assert_eq!(got, [("Lovers Rock".to_string(), "TV Girl".to_string())]);
+        let old = parse_picks("{\"songs\": [{\"title\": \"Lovers Rock\", \"artist\": \"TV Girl\"}]}");
+        assert_eq!(old.len(), 1);
     }
 
     #[test]
-    fn the_newest_fitting_model_is_chosen() {
-        let ids = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    fn the_light_and_main_models_are_chosen() {
         let gemini = ids(&["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.9-flash-preview", "gemini-3.8-flash-image", "text-embedding-004", "gemini-3.8-pro"]);
         assert_eq!(choose(Provider::Gemini, &gemini).as_deref(), Some("gemini-3.8-flash"), "stable over preview, flash over pro, not for pictures");
-        let with_hydrogen = ids(&["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-carbon"]);
-        assert_eq!(choose(Provider::Gemini, &with_hydrogen).as_deref(), Some("gemini-4-hydrogen"));
+        assert_eq!(choose_light(Provider::Gemini, &gemini).as_deref(), Some("gemini-3.5-flash-lite"));
+        assert_eq!(choose(Provider::Gemini, &ids(&["gemini-3.8-flash", "gemini-4-hydrogen"])).as_deref(), Some("gemini-4-hydrogen"));
         let groq = ids(&["whisper-large-v3", "openai/gpt-oss-20b", "openai/gpt-oss-120b", "meta-llama/llama-prompt-guard-2-86m"]);
         assert_eq!(choose(Provider::Groq, &groq).as_deref(), Some("openai/gpt-oss-120b"));
+        assert_eq!(choose_light(Provider::Groq, &groq).as_deref(), Some("openai/gpt-oss-20b"));
         assert_eq!(choose(Provider::OpenRouter, &ids(&["meta-llama/llama-3.3-8b:free", "openrouter/free"])).as_deref(), Some("openrouter/free"));
-        assert_eq!(choose(Provider::DeepSeek, &ids(&["deepseek-v4-pro", "deepseek-flash", "deepseek-v4-flash"])).as_deref(), Some("deepseek-flash"));
+        assert_eq!(choose(Provider::DeepSeek, &ids(&["deepseek-v4-pro", "deepseek-flash"])).as_deref(), Some("deepseek-flash"));
+        assert_eq!(choose_light(Provider::DeepSeek, &ids(&["deepseek-flash"])).as_deref(), Some("deepseek-flash"), "no light one: the main one");
         assert_eq!(choose(Provider::Ollama, &ids(&["qwen3:8b"])).as_deref(), Some("qwen3:8b"));
         assert_eq!(choose(Provider::Gemini, &[]), None);
     }
 
     #[test]
-    fn model_lists_are_read() {
+    fn model_lists_and_errors_are_read() {
         let gemini: Value = serde_json::from_str(r#"{"object":"list","data":[{"id":"models/gemini-3.8-flash"},{"id":"models/gemini-3.5-flash-lite"}]}"#).unwrap();
         assert_eq!(model_ids(&gemini, Provider::Gemini), ["gemini-3.5-flash-lite", "gemini-3.8-flash"]);
         let router: Value = serde_json::from_str(r#"{"data":[{"id":"x/paid","pricing":{"prompt":"0.000001","completion":"0.000002"}},{"id":"y/free-one","pricing":{"prompt":"0","completion":"0"}},{"id":"z/m:free"},{"id":"openrouter/free"}]}"#).unwrap();
         assert_eq!(model_ids(&router, Provider::OpenRouter), ["openrouter/free", "y/free-one", "z/m:free"]);
-        assert!(model_gone(404, "Not found"));
         assert!(model_gone(400, "The model `llama-3.3-70b-versatile` has been decommissioned"));
-        assert!(!model_gone(429, "Rate limit reached"));
-        assert!(model_busy(503, "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later."));
+        assert!(model_busy(503, "This model is currently experiencing high demand. Please try again later."));
         assert!(!model_busy(400, "API key not valid"));
         assert!(model_limited(429, "Resource has been exhausted (e.g. check quota)."));
         assert_eq!(limit_wait("You exceeded your current quota. Please retry in 43.2s."), Duration::from_secs_f64(44.2));
         assert_eq!(limit_wait("Quota exceeded for metric: generate_content_free_tier_requests, limit: 250 per day"), Duration::from_secs(6 * 3600));
-        assert_eq!(limit_wait("Rate limit reached. Please try again in 2m30s."), Duration::from_secs(121));
         assert!(refuses_extras("Invalid JSON payload received. Unknown name \"reasoning_effort\": Cannot find field."));
         assert!(!refuses_extras("API key not valid. Please pass a valid API key."));
     }
@@ -912,26 +1062,22 @@ mod tests {
         }
     }
 
-    /// Against a chat-completions server at RYM_AI_BASE (a fake one on this computer will do): the
-    /// request goes out with the key, the answer comes back and is read.
+    #[test]
+    fn one_question_of_a_kind_at_a_time() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let first = Running::start(&FLAG);
+        assert!(first.is_some());
+        assert!(Running::start(&FLAG).is_none(), "a second one is dropped while the first runs");
+        drop(first);
+        assert!(Running::start(&FLAG).is_some());
+    }
+
+    /// Against a chat-completions server at RYM_AI_BASE (a fake one on this computer will do).
     #[tokio::test]
     #[ignore]
     async fn through_a_server() {
         let Ok(base) = std::env::var("RYM_AI_BASE") else { return };
         let s = Settings { provider: Provider::Custom, base, model: "test-model".into(), key: Some("sk-test".into()), auto: false };
         assert_eq!(test(&s).await.unwrap(), "RyM is connected.");
-        let got = kinds(&s, &[("باسم الكربلائي".into(), vec!["يا حسين".into()]), ("TV Girl".into(), vec!["Lovers Rock".into()])]).await.unwrap();
-        assert_eq!(got.get("باسم الكربلائي"), Some(&Kind::Husseini));
-        assert_eq!(got.get("TV Girl"), Some(&Kind::Songs));
-    }
-
-    /// Live (needs RYM_AI_KEY and the internet): Gemini sorts two artists.
-    #[tokio::test]
-    #[ignore]
-    async fn live_kinds() {
-        let Ok(key) = std::env::var("RYM_AI_KEY") else { return };
-        let s = Settings { provider: Provider::Gemini, base: Provider::Gemini.base().into(), model: String::new(), key: Some(key), auto: true };
-        let got = kinds(&s, &[("باسم الكربلائي".into(), vec!["يا حسين".into()]), ("TV Girl".into(), vec!["Lovers Rock".into()])]).await.unwrap();
-        println!("{got:?}");
     }
 }

@@ -319,6 +319,10 @@ struct State {
     ai_text: String,
     /// The provider's models (read the first time the list is stepped through).
     ai_models: Vec<String>,
+    /// RyM AI: Up next wants putting in order (asked once the song has played 25 seconds), and
+    /// the songs it already ordered (not asked again until few of them are left).
+    ai_order_due: bool,
+    ai_ordered: HashSet<String>,
     update_text: String,
     /// The plugin store's list once loaded.
     store: Vec<rymplayer::plugins::Plugin>,
@@ -729,6 +733,8 @@ fn build(ui: &AppWindow, config: Config) -> Shared {
         bgutil_text: String::new(),
         ai_text: String::new(),
         ai_models: Vec::new(),
+        ai_order_due: false,
+        ai_ordered: HashSet::new(),
         update_text: String::new(),
     }));
     if let Some(saved) = session {
@@ -3953,27 +3959,42 @@ where
     }
 }
 
-/// RyM AI: the songs just added to Up next, put in the order that fits what's playing (when the
-/// AI and this help are on); the answer comes back as [`Ev::AiOrder`].
-fn ask_ai_order(st: &Shared, added: &[Track]) {
-    if added.len() < 3 || !rymplayer::ai::wants("up-next") {
-        return;
+/// RyM AI: Up next got songs; it's put in order once the playing song has played 25 seconds
+/// (not while skipping through), unless enough of the coming songs were ordered already.
+fn want_ai_order(st: &Shared) {
+    if rymplayer::ai::wants("up-next") && rymplayer::ai::settings().is_some() {
+        st.borrow_mut().ai_order_due = true;
     }
-    let Some(settings) = rymplayer::ai::settings() else { return };
-    if !rymplayer::ai::may_order() {
-        return;
-    }
-    let (now, recent) = {
-        let s = st.borrow();
+}
+
+/// How long the playing song plays before Up next is put in order.
+const AI_ORDER_AFTER: f32 = 25.0;
+
+/// The next 10 to 15 coming songs in the AI's order, in one question (from the tick, when the
+/// song has played 25 seconds). Not asked while 3 or more of the coming songs were ordered before.
+fn ask_ai_order(st: &Shared) {
+    let (settings, now, recent, coming) = {
+        let mut s = st.borrow_mut();
+        s.ai_order_due = false;
+        let Some(settings) = rymplayer::ai::settings() else { return };
+        let Some(current) = s.q.current else { return };
         let Some(now) = s.q.now().cloned() else { return };
-        let upto = s.q.current.unwrap_or(0);
-        let recent: Vec<Track> = s.q.songs[..upto.min(s.q.songs.len())].iter().rev().take(15).cloned().collect();
-        (now, recent)
+        // After the next song (it may be loading already): that's what can be moved.
+        let start = (current + 2).min(s.q.songs.len());
+        let ordered_left = s.q.songs[start..].iter().filter(|t| s.ai_ordered.contains(&t.video_id)).count();
+        if ordered_left >= 3 {
+            return;
+        }
+        let coming: Vec<Track> = s.q.songs[start..].iter().take(rymplayer::ai::ORDER_BATCH).cloned().collect();
+        if coming.len() < 3 {
+            return;
+        }
+        let recent: Vec<Track> = s.q.songs[..current.min(s.q.songs.len())].iter().rev().take(8).cloned().collect();
+        (settings, now, recent, coming)
     };
-    let added = added.to_vec();
     post(async move {
         let seed = now.video_id.clone();
-        Ev::AiOrder(seed, rymplayer::ai::order(&settings, &now, &recent, &added).await)
+        Ev::AiOrder(seed, rymplayer::ai::order(&settings, &now, &recent, &coming).await)
     });
 }
 
@@ -4107,6 +4128,11 @@ fn tick(st: &Shared) {
     }
     if s.loading {
         return;
+    }
+    if s.ai_order_due && playing && pos >= AI_ORDER_AFTER {
+        drop(s);
+        ask_ai_order(st);
+        s = st.borrow_mut();
     }
     // Discord: told when the song, play/pause or the position (a seek) changes.
     if s.config.discord && !s.config.discord_app_id.is_empty() && let Some(t) = s.q.now().cloned() {
@@ -6340,8 +6366,8 @@ fn handle(st: &Shared, ev: Ev) {
                 (fresh, at_end)
             };
             let next = st.borrow().q.songs.len();
-            ask_ai_order(st, &fresh);
             st.borrow_mut().q.songs.extend(fresh);
+            want_ai_order(st);
             let grew = next < st.borrow().q.songs.len();
             if at_end && grew {
                 play_at(st, next);
@@ -6672,6 +6698,10 @@ fn handle(st: &Shared, ev: Ev) {
                 let mut s = st.borrow_mut();
                 let still = s.q.now().is_some_and(|t| t.video_id == seed);
                 let current = s.q.current;
+                s.ai_ordered.extend(order.iter().cloned());
+                if s.ai_ordered.len() > 500 {
+                    s.ai_ordered.clear();
+                }
                 still && rymplayer::queue::reorder_coming(&mut s.q.songs, current, &order)
             };
             if moved {

@@ -580,33 +580,58 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
             runCatching { com.rymplayer.data.Radio.forTrack(api, t) }.getOrNull()?.let { radio ->
                 val fresh = tidy(radio, t)
                 append(fresh)
-                askAiOrder(fresh)
+                wantAiOrder()
                 // RyM AI: the radio's artists RaM points doesn't know get their kind (in the background).
                 scope.launch { runCatching { com.rymplayer.data.Ai.learnKinds(context, radio) } }
             }
         }
     }
 
+    /** RyM AI: the songs it already ordered (not asked again until few of them are left), and
+     *  the wait for the playing song to play 25 seconds in a row. */
+    private val aiOrdered = HashSet<String>()
+    private var aiOrderWait: Job? = null
+
     /**
-     * RyM AI: the songs just added to Up next put in the order that fits what's playing (when the
-     * AI and this help are on). The next song stays where it is (it may be loading already).
+     * RyM AI: Up next got songs; it's put in order once a song has played 25 seconds in a row (not
+     * while skipping through), in one question for the next 15.
      */
-    private fun askAiOrder(added: List<Track>) {
-        if (added.size < 3 || !com.rymplayer.data.Ai.wants(context, "up_next")) return
-        val s = com.rymplayer.data.Ai.settings(context) ?: return
-        if (!com.rymplayer.data.Ai.mayOrder()) return
-        val now = current ?: return
-        val recent = queue.take(index.coerceAtLeast(0)).asReversed().take(15)
-        scope.launch {
-            val order = runCatching { com.rymplayer.data.Ai.order(s, now, recent, added) }.getOrNull() ?: return@launch
-            if (current?.videoId != now.videoId) return@launch
-            val start = index + 2
-            if (start >= queue.size) return@launch
-            val tail = queue.subList(start, queue.size).toMutableList()
-            val moved = order.mapNotNull { id -> tail.indexOfFirst { it.videoId == id }.takeIf { it >= 0 }?.let { tail.removeAt(it) } }
-            if (moved.isEmpty()) return@launch
-            (moved + tail).forEachIndexed { i, t -> queue[start + i] = t }
+    private fun wantAiOrder() {
+        if (!com.rymplayer.data.Ai.wants(context, "up_next") || com.rymplayer.data.Ai.settings(context) == null) return
+        if (aiOrderWait?.isActive == true) return
+        aiOrderWait = scope.launch {
+            var forId: String? = null
+            var playedFor = 0
+            while (playedFor < 25) {
+                delay(1000)
+                val id = current?.videoId ?: return@launch
+                if (id != forId) { forId = id; playedFor = 0 }
+                if (playing) playedFor++
+            }
+            askAiOrder()
         }
+    }
+
+    /** The next 10 to 15 songs (after the next one, which may be loading) in the AI's order. Not
+     *  asked while 3 or more of them were ordered before. */
+    private suspend fun askAiOrder() {
+        val s = com.rymplayer.data.Ai.settings(context) ?: return
+        val now = current ?: return
+        val start = index + 2
+        if (start >= queue.size) return
+        val coming = queue.drop(start)
+        if (coming.count { it.videoId in aiOrdered } >= 3) return
+        val batch = coming.take(com.rymplayer.data.Ai.ORDER_BATCH)
+        if (batch.size < 3) return
+        val recent = queue.take(index.coerceAtLeast(0)).asReversed().take(8)
+        val order = runCatching { com.rymplayer.data.Ai.order(s, now, recent, batch) }.getOrNull() ?: return
+        if (aiOrdered.size > 500) aiOrdered.clear()
+        aiOrdered += order
+        if (current?.videoId != now.videoId || index + 2 != start || start >= queue.size) return
+        val tail = queue.subList(start, queue.size).toMutableList()
+        val moved = order.mapNotNull { id -> tail.indexOfFirst { it.videoId == id }.takeIf { it >= 0 }?.let { tail.removeAt(it) } }
+        if (moved.isEmpty()) return
+        (moved + tail).forEachIndexed { i, t -> queue[start + i] = t }
     }
 
     /**

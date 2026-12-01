@@ -29,11 +29,14 @@ object RamPoints {
         "ابا الفضل", "ابو الفضل", "يا عباس", "العباس", "السجاد", "علي الاكبر", "الامام", "الائمة", "اهل البيت", "يا مهدي",
         "صاحب الزمان", "الاربعين", "مشاية", "موكب", "مواكب", "مواليد", "الكربلائي", "latmiya", "latmiyat", "latmya", "latmia",
         "nauha", "nohay", "nohe", "majlis", "muharram", "ashura", "karbala", "karbalaei", "karbalai", "matam", "radood",
-        "ya hussain", "ya hussein", "ya husayn", "imam hussain", "imam hussein", "ya abbas", "ya zahra",
+        "ya hussain", "ya hussein", "ya husayn", "imam hussain", "imam hussein", "ya abbas", "ya zahra", "مقتل", "قصيدة حسينية", "قصائد حسينية",
     )
-    private val QURAN = listOf("قرآن", "القرآن", "سورة", "تلاوة", "ترتيل", "مرتل", "مجود", "quran", "surah", "surat", "tilawat", "tilawah")
-    private val NASHEED = listOf("نشيد", "اناشيد", "انشودة", "nasheed", "nasheeds", "anasheed")
-    private val TALK = listOf("بودكاست", "محاضرة", "خطبة", "podcast", "lecture", "sermon", "khutbah")
+    private val QURAN = listOf("قرآن", "القرآن", "سورة", "تلاوة", "ترتيل", "مرتل", "مجود", "quran", "surah", "surat", "tilawat", "tilawah", "recitation")
+    private val NASHEED = listOf("نشيد", "اناشيد", "انشودة", "منشد", "المنشد", "nasheed", "nasheeds", "anasheed", "munshid")
+    private val TALK = listOf("بودكاست", "محاضرة", "خطبة", "podcast", "lecture", "sermon", "khutbah", "episode", "ted talk", "talk show")
+    /** Words that lean to Quran ("the sheikh", "the reciter") but also come with lectures and
+     *  nasheeds: they count only when no other word tells (the same as the PC's). */
+    private val QURAN_WEAK = listOf("الشيخ", "القارئ", "قارئ", "sheikh", "shaykh", "qari")
     /** Arabic word beginnings ("and", "the", "with the"...) a word may carry. */
     private val PREFIXES = listOf("وال", "بال", "فال", "لل", "ال", "و", "ب", "ف")
 
@@ -75,8 +78,10 @@ object RamPoints {
         return telling.firstOrNull { w ->
             words.any { word -> word in w.single || PREFIXES.any { p -> word.startsWith(p) && word.removePrefix(p) in w.single } } ||
                 w.phrases.any { it in spaced }
-        }?.kind
+        }?.kind ?: Kind.Quran.takeIf { words.any { word -> weakQuran.contains(word) } }
     }
+
+    private val weakQuran by lazy { QURAN_WEAK.map { normalize(it).trim() }.toSet() }
 
     enum class Script { Arabic, Latin, Japanese, Korean, Chinese, Cyrillic, Other }
 
@@ -691,7 +696,8 @@ object RamPoints {
         val out = LinkedHashMap<String, Pair<String, MutableList<String>>>()
         for (t in tracks) {
             val key = firstArtist(t.artist)
-            if (key.isEmpty() || key in notes.fixed || key in notes.ai || key in notes.aiAsked || wordKind(t) != null) continue
+            // Only the genuinely unclear: a clear kind learned from radios counts too.
+            if (key.isEmpty() || key in notes.fixed || key in notes.ai || key in notes.aiAsked || wordKind(t) != null || notes.artistKind(key) != null) continue
             val entry = out[key]
             if (entry != null) {
                 if (entry.second.size < 3 && t.title !in entry.second) entry.second += t.title
