@@ -1069,6 +1069,19 @@ fn wire(ui: &AppWindow, st: &Shared) {
         app.on_set_toggle(move |id, on| set_toggle(&st, &id, on));
     }
     {
+        // The Translation button over the lyrics: the same switch as in Settings.
+        let st = st.clone();
+        app.on_toggle_translate(move || {
+            let l = {
+                let mut s = st.borrow_mut();
+                s.config.lyrics_translation = !s.config.lyrics_translation;
+                s.config.save();
+                s.lyrics.clone()
+            };
+            show_lyrics(&st, l);
+        });
+    }
+    {
         let st = st.clone();
         app.on_pick_source(move |i| {
             let picked = {
@@ -1851,7 +1864,13 @@ fn fill_settings(st: &Shared) {
         button("local-add", "Add a folder", t("Pick a folder with songs; it joins the list above"), "Add"),
         head("Lyrics"),
         choice("lyrics-size", "Lyrics size", format!("{} px", c.lyrics_font)),
-        switch("translate", "Translate Japanese lyrics", "English under each Japanese line", c.lyrics_translation),
+        // In Arabic every song not in Arabic gets Arabic under its lines; in English, Japanese songs get English.
+        switch(
+            "translate",
+            "Translate lyrics",
+            if c.arabic { "Arabic in small letters under each line of songs in other languages (also the Translation button above the lyrics)" } else { "English under each Japanese line" },
+            c.lyrics_translation,
+        ),
         switch("romaji", "Romaji", "Japanese lines in Latin letters under them", c.romaji),
         switch("float", "Floating lyrics", "The sung line in a small window above the others", c.lyrics_overlay),
         choice("app-icon", "App icon", match icon_slot(c.gui_icon.as_deref()) {
@@ -5458,6 +5477,12 @@ fn show_sources(st: &Shared, shown: &Lyrics, vid: &str) {
 
 fn show_lyrics(st: &Shared, lyrics: Option<Lyrics>) {
     let translate = st.borrow().config.lyrics_translation;
+    // The Translation button shows when these lyrics have a translation or would get one.
+    let translatable = lyrics.as_ref().is_some_and(|l| !l.translation.is_empty() || rymplayer::lyrics::wants_translation(l));
+    with_app(st, |a| {
+        a.set_lyrics_translatable(translatable);
+        a.set_translate_on(translate);
+    });
     let lyrics = lyrics.map(|mut l| {
         if !translate {
             l.translation.clear();
@@ -7071,6 +7096,9 @@ fn render_sample(out: &str, page: i32, theme_index: i32) {
     app.set_line_progress(0.5);
     app.set_sources(ModelRc::from(Rc::new(VecModel::from(vec![SharedString::from("LRCLIB"), SharedString::from("NetEase"), SharedString::from("YouTube Music")]))));
     app.set_source_at(1);
+    // The Translation button, on (the sample lines have their translation).
+    app.set_lyrics_translatable(true);
+    app.set_translate_on(true);
     app.set_lyrics(ModelRc::from(Rc::new(VecModel::from(vec![
         LyricLine { rtl: false, text: "夜に駆ける".into(), tr: "Racing into the night".into(), ro: "Yoru ni kakeru".into(), state: 2, ..Default::default() },
         LyricLine { rtl: false, text: "沈むように溶けてゆくように".into(), tr: "As if sinking, as if melting".into(), ro: "Shizumu yō ni tokete yuku yō ni".into(), state: 1, sung: "沈むように".into(), left: "溶けてゆくように".into(), picked: true },

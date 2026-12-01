@@ -299,7 +299,13 @@ fun SettingsPage(vm: AppViewModel) {
                 }
             }
             Section(tr("Lyrics")) {
-                SwitchRow(Icons.Default.Translate, tr("Translate Japanese lyrics"), tr("English in small letters under each line: the lyrics site's own translation, else a machine translation"), vm.translateLyrics) { vm.toggleTranslateLyrics() }
+                // In Arabic every song not in Arabic gets Arabic under its lines; in English, Japanese songs get English.
+                SwitchRow(
+                    Icons.Default.Translate, tr("Translate lyrics"),
+                    if (com.rymplayer.I18n.arabic) tr("Arabic in small letters under each line of songs in other languages (also the Translation button above the lyrics)")
+                    else tr("English in small letters under each line: the lyrics site's own translation, else a machine translation"),
+                    vm.translateLyrics,
+                ) { vm.toggleTranslateLyrics() }
                 SwitchRow(Icons.Default.Translate, tr("Romaji"), tr("Japanese lines in Latin letters under them"), vm.romajiLyrics) { vm.toggleRomajiLyrics() }
             }
             Section(tr("Devices")) {

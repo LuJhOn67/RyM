@@ -89,6 +89,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material3.CircularProgressIndicator
@@ -767,6 +768,22 @@ private fun LyricsPills(vm: AppViewModel, sung: Color) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // The translation under each line (Arabic for songs in other languages when the app is in
+        // Arabic, English for Japanese songs otherwise): on and off right here.
+        if (shown != null && (shown.translation.isNotEmpty() || com.rymplayer.data.Translate.wantsTranslation(shown))) {
+            val on = vm.translateLyrics
+            Row(
+                Modifier.clip(RoundedCornerShape(14.dp))
+                    .background(if (on) Color.White else Color.Black.copy(alpha = 0.25f))
+                    .clickable { vm.toggleTranslateLyrics() }
+                    .padding(start = 8.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Translate, null, tint = if (on) Color.Black else Color.White.copy(alpha = 0.9f), modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(tr("Translation"), color = if (on) Color.Black else Color.White.copy(alpha = 0.9f), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
         for (p in com.rymplayer.data.LyricSources.PROVIDERS) {
             val versions = vm.lyricsSources.filter { com.rymplayer.data.LyricSources.provider(it) == p }
             val at = versions.indexOfFirst { it == shown }

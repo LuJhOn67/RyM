@@ -597,6 +597,9 @@ object I18n {
         "min" to "د",
         "Jump back in" to "تابع الاستماع",
         "Song menu" to "قائمة الأغنية",
+        "Translation" to "الترجمة",
+        "Translate lyrics" to "ترجمة الكلمات",
+        "Arabic in small letters under each line of songs in other languages (also the Translation button above the lyrics)" to "ترجمة عربية صغيرة تحت كل سطر للأغاني بلغات أخرى (وزر «الترجمة» فوق الكلمات)",
     )
 }
 

@@ -353,6 +353,10 @@ export global App {
     callback play-all();
     callback lyric-clicked(int);
     callback pick-source(int);
+    // The lyrics have a translation under their lines (or would get one), and whether it shows.
+    in-out property <bool> lyrics-translatable;
+    in-out property <bool> translate-on;
+    callback toggle-translate();
     callback set-toggle(string, bool);
     callback choose(string, int);
     callback set-text(string, string);
@@ -1223,12 +1227,12 @@ component Lyrics inherits Rectangle {
     border-radius: (6px * Ui.k) * Theme.round;
     background: bare ? transparent : (Theme.dark ? #00000040 : #ffffff80);
     clip: true;
-    property <length> pills-h: App.sources.length > 1 && !bare ? 44px * Ui.k : 0;
+    property <length> pills-h: (App.sources.length > 1 || App.lyrics-translatable) && !bare ? 44px * Ui.k : 0;
     property <length> glide-to;
     animate glide-to { duration: 520ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     changed glide-to => { flick.content-y = self.glide-to; }
     // The sources: one pill each, the shown one in the accent color.
-    if App.sources.length > 1 && !root.bare: Flickable {
+    if (App.sources.length > 1 || App.lyrics-translatable) && !root.bare: Flickable {
         y: 8px * Ui.k;
         height: 30px * Ui.k;
         content-width: pills.preferred-width;
@@ -1236,6 +1240,22 @@ component Lyrics inherits Rectangle {
             padding-left: 14px * Ui.k;
             padding-right: 14px * Ui.k;
             spacing: 8px * Ui.k;
+            // The translation under each line (Arabic for songs in other languages when the app is
+            // in Arabic, English for Japanese ones): on and off right here.
+            if App.lyrics-translatable: Rectangle {
+                width: tl.preferred-width + 22px * Ui.k;
+                border-radius: (self.height / 2) * Theme.round;
+                background: App.translate-on ? Theme.accent : (ta.has-hover ? Theme.hover : Theme.raised.with-alpha(0.7));
+                tl := Text {
+                    text: App.tr("Translation");
+                    font-size: 14px * Ui.t;
+                    color: App.translate-on ? #ffffff : Theme.text;
+                }
+                ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { App.toggle-translate(); }
+                }
+            }
             for name[i] in App.sources: Rectangle {
                 width: label.preferred-width + 22px * Ui.k;
                 border-radius: (self.height / 2) * Theme.round;
