@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{Align, Application, ApplicationWindow, Button, CssProvider, HeaderBar, Label, Orientation, Scale, gdk, glib};
-use rymplayer::i18n::tr;
+use rymplayer::i18n::{count, iso, tr};
 use rymplayer::api::{self, Api, LIKED_ID, Link, Playlist, Track};
 use rymplayer::audio::Audio;
 use rymplayer::player_core as core;
@@ -501,6 +501,11 @@ fn apply_theme(provider: &CssProvider, theme: usize, colors: Option<&rymplayer::
     // background stays under the glass.
     let c = rymplayer::config::Config::load();
     css.push_str(&liquid_css(c.liquid_glass.min(2), c.glass_strength.clamp(0.3, 1.0)));
+    // Arabic: fonts made for it first, so its letters join cleanly (Pango takes each letter from
+    // the first of these the computer has).
+    if c.arabic {
+        css.push_str(&format!(" window, popover {{ font-family: {}; }}", rymplayer::i18n::ARABIC_FONTS.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(", ") + ", sans-serif"));
+    }
     provider.load_from_string(&css);
 }
 
@@ -1437,6 +1442,8 @@ fn build(app: &Application) {
         time.append(&label(" / ", &["dim", "small"]));
         time.append(&len);
         controls.append(&time);
+        // Previous, play, next and the time read left to right in Arabic too.
+        controls.set_direction(gtk::TextDirection::Ltr);
         let song = gtk::Box::new(Orientation::Horizontal, 12);
         song.set_hexpand(true);
         song.set_halign(Align::Center);
@@ -1476,6 +1483,9 @@ fn build(app: &Application) {
         line.append(&pos);
         line.append(&progress);
         line.append(&len);
+        // Previous, play, next and the time run left to right in Arabic too.
+        controls.set_direction(gtk::TextDirection::Ltr);
+        line.set_direction(gtk::TextDirection::Ltr);
         let center = gtk::Box::new(Orientation::Vertical, 2);
         center.set_hexpand(true);
         center.append(&controls);
@@ -1494,6 +1504,8 @@ fn build(app: &Application) {
         bottom = bar;
     }
 
+    progress.set_direction(gtk::TextDirection::Ltr);
+    volume.set_direction(gtk::TextDirection::Ltr);
     let root = gtk::Box::new(Orientation::Vertical, 0);
     root.append(&middle);
     root.append(&bottom);
@@ -2295,6 +2307,7 @@ fn switch(on: bool, ui: &Shared, set: impl Fn(&mut Config, bool) + 'static) -> g
 fn sound_settings(ui: &Shared, page: &gtk::Box, config: &Config) {
     page.append(&label(tr("Sound"), &["shelf"]));
     let fade = Scale::with_range(Orientation::Horizontal, 0.0, 10.0, 1.0);
+    fade.set_direction(gtk::TextDirection::Ltr);
     fade.set_value(config.crossfade as f64);
     fade.set_digits(0);
     fade.set_draw_value(true);
@@ -2377,6 +2390,7 @@ fn sound_settings(ui: &Shared, page: &gtk::Box, config: &Config) {
             }
         });
         let size = Scale::with_range(Orientation::Horizontal, 14.0, 48.0, 1.0);
+        size.set_direction(gtk::TextDirection::Ltr);
         size.set_value(config.lyrics_font as f64);
         size.set_digits(0);
         size.set_draw_value(true);
@@ -2411,6 +2425,8 @@ fn sound_settings(ui: &Shared, page: &gtk::Box, config: &Config) {
     let preset = gtk::DropDown::from_strings(&names);
     preset.set_selected(config.eq_preset as u32);
     let bands = gtk::Box::new(Orientation::Horizontal, 14);
+    // Low to high, left to right, in Arabic too.
+    bands.set_direction(gtk::TextDirection::Ltr);
     let mut sliders = Vec::new();
     for (i, hz) in rymplayer::fx::BANDS.iter().enumerate() {
         let col = gtk::Box::new(Orientation::Vertical, 4);
@@ -2666,6 +2682,7 @@ fn speed_popover(ui: &Shared) -> gtk::Popover {
     let slider = |name: &str, v: f32| {
         col.append(&label(name, &["dim", "small"]));
         let sl = Scale::with_range(Orientation::Horizontal, 0.5, 2.0, 0.05);
+        sl.set_direction(gtk::TextDirection::Ltr);
         sl.set_value(v as f64);
         sl.set_digits(2);
         sl.set_draw_value(true);
@@ -2741,7 +2758,7 @@ fn sleep_popover(ui: &Shared) -> gtk::Popover {
     let col = gtk::Box::new(Orientation::Vertical, 2);
     col.set_margin_top(8);
     col.set_margin_bottom(8);
-    let mut choices: Vec<String> = [15, 30, 45, 60].iter().map(|m| format!("{m} {}", tr("minutes"))).collect();
+    let mut choices: Vec<String> = [15, 30, 45, 60].iter().map(|m| count(*m, "minutes")).collect();
     choices.push(tr("End of this song").to_string());
     choices.push(tr("Off").to_string());
     for (i, text) in choices.iter().enumerate() {
@@ -2800,7 +2817,7 @@ fn recap_page(ui: &Shared, wants: &mut Wants) -> gtk::Widget {
         names.append(&label(&t.title, &["title"]));
         names.append(&label(&t.artist, &["dim", "small"]));
         row.append(&names);
-        row.append(&label(&format!("{plays} {}", tr("plays")), &["dim", "small"]));
+        row.append(&label(&count(*plays as usize, "plays"), &["dim", "small"]));
         let b = Button::new();
         b.add_css_class("flat-row");
         b.set_child(Some(&row));
@@ -2814,7 +2831,7 @@ fn recap_page(ui: &Shared, wants: &mut Wants) -> gtk::Widget {
         let name = label(artist, &["title"]);
         name.set_hexpand(true);
         row.append(&name);
-        row.append(&label(&format!("{:.0} {}", hours * 60.0, tr("minutes")), &["dim", "small"]));
+        row.append(&label(&count((hours * 60.0).round() as usize, "minutes"), &["dim", "small"]));
         page.append(&row);
     }
     page.upcast()
@@ -3432,7 +3449,7 @@ fn list_page(ui: &Shared, title: &str, liked_page: bool, wants: &mut Wants) -> g
     let info = gtk::Box::new(Orientation::Vertical, 8);
     info.set_valign(Align::End);
     info.append(&label(title, &["heading"]));
-    let count = if loading && tracks.is_empty() { tr("Loading…").to_string() } else { format!("{} {}", tracks.len(), tr("songs")) };
+    let count = if loading && tracks.is_empty() { tr("Loading…").to_string() } else { count(tracks.len(), "songs") };
     info.append(&label(&count, &["dim"]));
     let play_all = Button::with_label(tr("Play all"));
     play_all.add_css_class("pill");
@@ -3629,7 +3646,7 @@ fn library_page(ui: &Shared, wants: &mut Wants) -> gtk::Widget {
     let img = heart_glyph(52);
     img.set_vexpand(true);
     tile.append(&img);
-    let liked = card(tile.upcast(), tr("Liked Music"), &format!("{liked_count} {}", tr("songs")));
+    let liked = card(tile.upcast(), tr("Liked Music"), &count(liked_count, "songs"));
     {
         let ui = ui.clone();
         liked.connect_clicked(move |_| go(&ui, Page::Liked));
@@ -3690,7 +3707,7 @@ fn ram_summary() -> String {
     if sum.tracked == 0 {
         return tr("Nothing learned yet").into();
     }
-    let mut text = format!("{} {}", sum.tracked, tr("songs with points"));
+    let mut text = format!("{} {}", count(sum.tracked, "songs"), tr("with points"));
     if !sum.top_artists.is_empty() {
         text += &format!(" · {}: {}", tr("Top artists"), sum.top_artists.join(", "));
     }
@@ -4607,7 +4624,7 @@ fn render_queue(ui: &Shared) {
             continue;
         }
         if i > last {
-            qb.append(&note(&format!("+{} {}", songs.len() - i, tr("more songs"))));
+            qb.append(&note(&format!("+{}", count(songs.len() - i, "more songs"))));
             break;
         }
         let row = gtk::Box::new(Orientation::Horizontal, 10);
@@ -4841,7 +4858,7 @@ fn pick_source(ui: &Shared, p: &'static str) {
 
 fn download(ui: &Shared, t: Track) {
     rymplayer::ram_points::loved(t.clone(), rymplayer::ram_points::Love::Download);
-    toast(ui, &format!("Downloading \"{}\"…", t.title));
+    toast(ui, &format!("{} \"{}\"…", tr("Downloading"), iso(&t.title)));
     post(ui, async move { Ev::Downloaded(stream::save_to_music(&t.video_id, &t.artist, &t.title).await) });
 }
 
@@ -5647,7 +5664,7 @@ fn save_queue_dialog(ui: &Shared) {
     col.set_margin_bottom(18);
     col.set_margin_start(20);
     col.set_margin_end(20);
-    col.append(&label(&format!("{} {}", songs.len(), tr("songs")), &["dim"]));
+    col.append(&label(&count(songs.len(), "songs"), &["dim"]));
     let name = gtk::Entry::new();
     name.add_css_class("search");
     name.set_text(&format!("RyM · {}", songs[0].title));
@@ -5683,7 +5700,7 @@ fn save_queue_dialog(ui: &Shared) {
                                 added += 1;
                             }
                         }
-                        format!("{} \"{title}\" ({added} {})", tr("Saved"), tr("songs"))
+                        format!("{} \"{}\" ({})", tr("Saved"), iso(&title), count(added, "songs"))
                     }
                     Err(e) => format!("{}: {e}", tr("Couldn't save the playlist")),
                 };
@@ -6118,7 +6135,7 @@ fn poll_events(ui: &Shared) {
                 AuthMode::NewLogin => toast(ui, &format!("{}: {e}", tr("Sign-in failed"))),
                 AuthMode::Guest => {
                     ui.borrow_mut().home_loading = false;
-                    toast(ui, &format!("Can't reach YouTube Music: {e}"));
+                    toast(ui, &format!("{}: {e}", tr("Can't reach YouTube Music")));
                     render(ui);
                 }
             },
@@ -6224,7 +6241,7 @@ fn poll_events(ui: &Shared) {
                     render(ui);
                 }
             }
-            Ev::Playlists(Err(e)) => toast(ui, &format!("Playlists: {e}")),
+            Ev::Playlists(Err(e)) => toast(ui, &format!("{}: {e}", tr("Playlists"))),
             Ev::Liked(Ok(t)) => sync_liked(ui, t),
             Ev::Liked(Err(_)) => ui.borrow_mut().likes_reading.again(),
             Ev::Cover(url, pixels) => {
@@ -6306,7 +6323,7 @@ fn poll_events(ui: &Shared) {
                     }
                     Err(e) => {
                         ui.borrow().w.play.set_icon_name("media-playback-start-symbolic");
-                        toast(ui, &format!("Can't play \"{}\": {e}", t.title));
+                        toast(ui, &format!("{} \"{}\": {e}", tr("Can't play"), iso(&t.title)));
                     }
                 }
             }

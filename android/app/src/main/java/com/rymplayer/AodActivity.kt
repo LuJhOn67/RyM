@@ -172,8 +172,8 @@ private fun AodScreen(onClose: () -> Unit) {
             Modifier.fillMaxSize().offset(shift.first, shift.second).padding(horizontal = 28.dp, vertical = 72.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(SimpleDateFormat(clock, Locale.getDefault()).format(Date(now)), fontSize = 64.sp, fontWeight = FontWeight.Light, color = Color.White.copy(alpha = 0.85f))
-            Text(SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Date(now)) + (battery?.let { "  ·  $it%" } ?: ""), fontSize = 15.sp, color = Color.White.copy(alpha = 0.5f))
+            Text(SimpleDateFormat(clock, I18n.dateLocale()).format(Date(now)), fontSize = 64.sp, fontWeight = FontWeight.Light, color = Color.White.copy(alpha = 0.85f))
+            Text(SimpleDateFormat("EEE d MMM", I18n.dateLocale()).format(Date(now)) + (battery?.let { "  ·  $it%" } ?: ""), fontSize = 15.sp, color = Color.White.copy(alpha = 0.5f))
             Spacer(Modifier.weight(1f))
             AnimatedContent(Aod.line, transitionSpec = { fadeIn(tween(400)) togetherWith fadeOut(tween(250)) }, label = "line") { line ->
                 Text(
@@ -193,16 +193,18 @@ private fun AodScreen(onClose: () -> Unit) {
             Spacer(Modifier.weight(1f))
             // Previous, play / pause, next: shown by a tap, dim.
             androidx.compose.animation.AnimatedVisibility(controls) {
-                Row(Modifier.padding(bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val dim = Color.White.copy(alpha = 0.55f)
-                    androidx.compose.material3.IconButton({ key(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS); controls = true }) {
-                        androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.SkipPrevious, tr("Previous"), tint = dim)
-                    }
-                    androidx.compose.material3.IconButton({ key(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); controls = true }, Modifier.padding(horizontal = 18.dp)) {
-                        androidx.compose.material3.Icon(if (Aod.playing) androidx.compose.material.icons.Icons.Default.Pause else androidx.compose.material.icons.Icons.Default.PlayArrow, tr("Play"), tint = dim, modifier = Modifier.padding(2.dp))
-                    }
-                    androidx.compose.material3.IconButton({ key(android.view.KeyEvent.KEYCODE_MEDIA_NEXT); controls = true }) {
-                        androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.SkipNext, tr("Next"), tint = dim)
+                Ltr {
+                    Row(Modifier.padding(bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val dim = Color.White.copy(alpha = 0.55f)
+                        androidx.compose.material3.IconButton({ key(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS); controls = true }) {
+                            androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.SkipPrevious, tr("Previous"), tint = dim)
+                        }
+                        androidx.compose.material3.IconButton({ key(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); controls = true }, Modifier.padding(horizontal = 18.dp)) {
+                            androidx.compose.material3.Icon(if (Aod.playing) androidx.compose.material.icons.Icons.Default.Pause else androidx.compose.material.icons.Icons.Default.PlayArrow, tr("Play"), tint = dim, modifier = Modifier.padding(2.dp))
+                        }
+                        androidx.compose.material3.IconButton({ key(android.view.KeyEvent.KEYCODE_MEDIA_NEXT); controls = true }) {
+                            androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.SkipNext, tr("Next"), tint = dim)
+                        }
                     }
                 }
             }

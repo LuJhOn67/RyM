@@ -23,6 +23,112 @@ pub fn tr_any(en: &str) -> String {
     if is_arabic() { arabic(en).unwrap_or(en).to_string() } else { en.to_string() }
 }
 
+/// A number with its noun, in the app's language. `noun` is the English plural ("songs",
+/// "hours"...). English: "1 song", "5 songs". Arabic by the last two digits: 1 «أغنية»,
+/// 2 «أغنيتان», 3-10 «5 أغانٍ», 11-99 «15 أغنية», and «100 أغنية». Digits stay Western.
+pub fn count(n: usize, noun: &str) -> String {
+    match (is_arabic(), ar_forms(noun)) {
+        (true, Some(f)) => ar_count(n, f),
+        _ if n == 1 => format!("1 {}", en_one(noun)),
+        _ => format!("{n} {}", tr_any(noun)),
+    }
+}
+
+/// [`count`] in Arabic, whatever the language setting is.
+fn ar_count(n: usize, (one, two, few, many): (&str, &str, &str, &str)) -> String {
+    match (n, n % 100) {
+        (1, _) => one.to_string(),
+        (2, _) => two.to_string(),
+        (_, 3..=10) => format!("{n} {few}"),
+        (_, 11..=99) => format!("{n} {many}"),
+        // 0, 100, 101, 102, 200...: the plain singular.
+        _ => format!("{n} {one}"),
+    }
+}
+
+/// The English singular of a noun [`count`] knows.
+fn en_one(noun: &str) -> &str {
+    match noun {
+        "more songs" => "more song",
+        _ => noun.strip_suffix('s').unwrap_or(noun),
+    }
+}
+
+/// An Arabic noun's forms for [`count`]: one (also the 0 and 100+ form), two, 3-10, 11-99.
+fn ar_forms(noun: &str) -> Option<(&'static str, &'static str, &'static str, &'static str)> {
+    Some(match noun {
+        "songs" => ("أغنية", "أغنيتان", "أغانٍ", "أغنية"),
+        "more songs" => ("أغنية أخرى", "أغنيتان أخريان", "أغانٍ أخرى", "أغنية أخرى"),
+        "artists" => ("فنان", "فنانان", "فنانين", "فناناً"),
+        "minutes" => ("دقيقة", "دقيقتان", "دقائق", "دقيقة"),
+        "hours" => ("ساعة", "ساعتان", "ساعات", "ساعة"),
+        "seconds" => ("ثانية", "ثانيتان", "ثوانٍ", "ثانية"),
+        "days" => ("يوم", "يومان", "أيام", "يوماً"),
+        "plays" => ("مرة", "مرتان", "مرات", "مرة"),
+        "points" => ("نقطة", "نقطتان", "نقاط", "نقطة"),
+        "views" => ("مشاهدة", "مشاهدتان", "مشاهدات", "مشاهدة"),
+        "playlists" => ("قائمة", "قائمتان", "قوائم", "قائمة"),
+        "downloads" => ("تنزيل", "تنزيلان", "تنزيلات", "تنزيلاً"),
+        _ => return None,
+    })
+}
+
+/// Text that came from outside (a title, an artist, a model's name) set apart with Unicode
+/// isolates, so inside an Arabic sentence its own direction can't flip the punctuation around it.
+/// English text is left as it is.
+pub fn iso(s: &str) -> String {
+    if is_arabic() { format!("\u{2068}{s}\u{2069}") } else { s.to_string() }
+}
+
+/// Fonts made for Arabic on screens, best first (Segoe UI comes with Windows).
+pub const ARABIC_FONTS: [&str; 4] = ["IBM Plex Sans Arabic", "Cairo", "Noto Sans Arabic", "Segoe UI"];
+
+/// The first of [`ARABIC_FONTS`] this computer has, looked for once in its font folders.
+pub fn arabic_font() -> Option<&'static str> {
+    static FOUND: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+        if cfg!(windows) {
+            dirs.push(std::path::Path::new(&std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into())).join("Fonts"));
+            if let Ok(local) = std::env::var("LOCALAPPDATA") {
+                dirs.push(std::path::Path::new(&local).join(r"Microsoft\Windows\Fonts"));
+            }
+        } else {
+            dirs.extend(["/usr/share/fonts", "/usr/local/share/fonts"].map(std::path::PathBuf::from));
+            if let Ok(home) = std::env::var("HOME") {
+                dirs.push(std::path::Path::new(&home).join(".local/share/fonts"));
+                dirs.push(std::path::Path::new(&home).join(".fonts"));
+            }
+        }
+        let mut files = Vec::new();
+        for d in &dirs {
+            font_files(d, 4, &mut files);
+        }
+        ARABIC_FONTS.into_iter().find(|f| {
+            let want: String = f.to_lowercase().split(' ').collect();
+            files.iter().any(|n| n.starts_with(&want))
+        })
+    })
+}
+
+/// Font file names under `dir` (lowercase, without spaces, dashes or underscores).
+fn font_files(dir: &std::path::Path, depth: u8, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        if path.is_dir() {
+            if depth > 0 {
+                font_files(&path, depth - 1, out);
+            }
+        } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            let lower = name.to_lowercase();
+            if lower.ends_with(".ttf") || lower.ends_with(".otf") || lower.ends_with(".ttc") {
+                out.push(lower.chars().filter(|c| !matches!(c, ' ' | '-' | '_')).collect());
+            }
+        }
+    }
+}
+
 /// Every Arabic text, by its English.
 fn arabic(en: &str) -> Option<&'static str> {
     Some(match en {
@@ -207,15 +313,15 @@ fn arabic(en: &str) -> Option<&'static str> {
         "OK opens a GitHub issue with this report filled in, and you send it yourself. Nothing is sent otherwise." => "«موافق» يفتح Issue على GitHub فيه هذا التقرير، وترسله بنفسك. لا يُرسل شيء غير ذلك.",
         "OK opens a GitHub issue with this report filled in, and you send it yourself. It's also copied: no GitHub account? Paste it to us anywhere. Nothing is sent otherwise." => "«موافق» يفتح Issue على GitHub فيه هذا التقرير، وترسله بنفسك. ويُنسخ أيضاً: لا تملك حساب GitHub؟ الصقه لنا في أي مكان. لا يُرسل شيء غير ذلك.",
         "Open report" => "فتح التقرير",
-        "Network & Parsers" => "الشبكة والمحلّلات",
+        "Network & Parsers" => "الشبكة والمحرك",
         "Song finder" => "باحث الأغاني",
         "Auto (ytmusicapi, built-in when it fails)" => "تلقائي (ytmusicapi، والمدمج عند الفشل)",
         "ytmusicapi only (new)" => "ytmusicapi فقط (الجديد)",
-        "Built-in InnerTube only (rollback)" => "InnerTube المدمج فقط (رجوع)",
+        "Built-in InnerTube only (rollback)" => "InnerTube المدمج فقط (البديل)",
         "Update parsers" => "تحديث المحرك",
         "yt-dlp and ytmusicapi to their newest, saved answers cleared" => "تحديث yt-dlp وytmusicapi لأحدث إصدار ومسح الإجابات المحفوظة",
         "Last fallback" => "البديل الأخير",
-        "Parsers" => "المحلّلات",
+        "Parsers" => "المحرك",
         "Up to date" => "محدّث",
         "Search, radio and mixes; the built-in one is the rollback if a YouTube change breaks ytmusicapi" => "البحث والراديو والمزيجات، والمدمج هو البديل إذا عطّل تغيير في YouTube مكتبة ytmusicapi",
         "Mini player" => "المشغّل المصغّر",
@@ -428,7 +534,7 @@ fn arabic(en: &str) -> Option<&'static str> {
         "Pick a music folder" => "اختيار مجلد موسيقى",
         "Folder added" => "أُضيف المجلد",
         "Add" => "إضافة",
-        "Animation frame rate" => "معدل الإطارات للحركة",
+        "Animation frame rate" => "حد الفريمات (FPS)",
         "As fast as the screen" => "بسرعة الشاشة",
         "Performance monitor" => "مراقب الأداء",
         "Frames a second, frame time and memory in a corner" => "الإطارات بالثانية وزمن الإطار والذاكرة في الزاوية",
@@ -803,7 +909,7 @@ fn arabic(en: &str) -> Option<&'static str> {
         "Open RyM on your phone and it takes the music from here" => "افتح RyM على هاتفك ليأخذ الموسيقى من هنا",
         "Play songs in VLC" => "تشغيل الأغاني في VLC",
         "Pre-releases too" => "الإصدارات التجريبية أيضاً",
-        "Queue" => "قائمة الانتظار",
+        "Queue" => "قائمة التشغيل",
         "Quiet starts and ends are skipped" => "يُتخطّى الصمت في البداية والنهاية",
         "Remove" => "إزالة",
         "Saved:" => "حُفظ:",
@@ -821,6 +927,9 @@ fn arabic(en: &str) -> Option<&'static str> {
         "Updated: RyM opens again" => "تم التحديث: يُعاد فتح RyM",
         "Video or sound from YouTube or any site" => "فيديو أو صوت من YouTube أو أي موقع",
         "العربية" => "العربية",
+        "with points" => "لها نقاط",
+        "Can't reach YouTube Music" => "تعذّر الوصول إلى YouTube Music",
+        "Playlists" => "القوائم",
         _ => return None,
     })
 }
@@ -858,6 +967,24 @@ mod tests {
         assert_eq!(tr("Home"), "الرئيسية");
         assert_eq!(tr("Something new"), "Something new");
         set_arabic(false);
+    }
+
+    #[test]
+    fn arabic_counts_take_the_right_form() {
+        let f = ar_forms("songs").unwrap();
+        assert_eq!(ar_count(1, f), "أغنية");
+        assert_eq!(ar_count(2, f), "أغنيتان");
+        assert_eq!(ar_count(3, f), "3 أغانٍ");
+        assert_eq!(ar_count(10, f), "10 أغانٍ");
+        assert_eq!(ar_count(15, f), "15 أغنية");
+        assert_eq!(ar_count(103, f), "103 أغانٍ");
+        assert_eq!(ar_count(100, f), "100 أغنية");
+        assert_eq!(ar_count(0, f), "0 أغنية");
+        let a = ar_forms("artists").unwrap();
+        assert_eq!(ar_count(12, a), "12 فناناً");
+        assert_eq!(ar_count(200, a), "200 فنان");
+        assert_eq!(en_one("songs"), "song");
+        assert_eq!(en_one("more songs"), "more song");
     }
 
     #[test]

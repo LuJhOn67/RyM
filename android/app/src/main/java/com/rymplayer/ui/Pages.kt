@@ -2,6 +2,9 @@ package com.rymplayer.ui
 
 import com.rymplayer.I18n
 import com.rymplayer.tr
+import com.rymplayer.countOf
+import com.rymplayer.iso
+import com.rymplayer.fmt
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -402,8 +405,8 @@ fun LibraryPage(vm: AppViewModel) {
             val left = ((vm.focusEnds - minute) / 60_000).coerceAtLeast(0) + 1
             val focusText = when (vm.focus) {
                 com.rymplayer.AppViewModel.Focus.Off -> tr("25 minutes of calm Lo-Fi, then a 5-minute break with the music softer")
-                com.rymplayer.AppViewModel.Focus.Work -> "${tr("Focus")} · $left ${tr("min left")} · ${tr("tap to stop")}"
-                com.rymplayer.AppViewModel.Focus.Break -> "${tr("Break")} · $left ${tr("min left")} · ${tr("tap to stop")}"
+                com.rymplayer.AppViewModel.Focus.Work -> "${tr("Focus")} · ${com.rymplayer.I18n.minutesLeft(left)} · ${tr("tap to stop")}"
+                com.rymplayer.AppViewModel.Focus.Break -> "${tr("Break")} · ${com.rymplayer.I18n.minutesLeft(left)} · ${tr("tap to stop")}"
             }
             LibraryRow(tr("Focus timer"), focusText, Brush.linearGradient(listOf(Color(0xFF3A2F63), Color(0xFFFFB347))), Icons.Default.Timer) { vm.toggleFocus() }
         }
@@ -588,7 +591,7 @@ private fun RewindCard(vm: AppViewModel) {
             .padding(20.dp),
     ) {
         Text("RyM Rewind", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.7f))
-        Text(java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.getDefault()).format(java.util.Date()), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Text(java.text.SimpleDateFormat("MMMM yyyy", com.rymplayer.I18n.dateLocale()).format(java.util.Date()), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
         Spacer(Modifier.height(14.dp))
         @Composable
         fun fact(label: String, value: String) {
@@ -598,7 +601,7 @@ private fun RewindCard(vm: AppViewModel) {
         }
         fact(tr("Top artist"), r.topArtist ?: "—")
         fact(tr("Late-night song"), r.lateNight?.let { "${it.title} · ${it.artist}" } ?: "—")
-        fact(tr("Listening time"), "%.1f %s".format(r.hours, tr("hours")))
+        fact(tr("Listening time"), fmt("%.1f %s", r.hours, tr("hours")))
         fact(tr("Your mood"), r.mood?.let { tr(com.rymplayer.data.RamPoints.BUCKETS[it]) } ?: "—")
     }
 }
@@ -612,9 +615,9 @@ private fun WrappedCard(vm: AppViewModel, recap: com.rymplayer.data.Recent.Recap
     val accent = MaterialTheme.colorScheme.primary
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val lines = buildList {
-        y.topArtists.firstOrNull()?.let { (a, h) -> add("${tr("Top artist of the year")}: $a (%.1f h)".format(h)) }
+        y.topArtists.firstOrNull()?.let { (a, h) -> add("${tr("Top artist of the year")}: ${iso(a)} (${fmt("%.1f", h)} h)") }
         recap.topSongs.firstOrNull()?.let { (t, n) -> add("${tr("Most played song")}: ${t.title} · ${t.artist} (${n}×)") }
-        y.busiestMonth?.let { (m, h) -> add("${tr("Busiest month")}: $m (%.1f h)".format(h)) }
+        y.busiestMonth?.let { (m, h) -> add("${tr("Busiest month")}: $m (${fmt("%.1f", h)} h)") }
     }
     val title = "RyM Wrapped ${y.year}"
     Column(
@@ -625,12 +628,12 @@ private fun WrappedCard(vm: AppViewModel, recap: com.rymplayer.data.Recent.Recap
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Text("%.0f %s".format(y.hours, tr("hours this year")), fontSize = 14.sp, color = Color.White.copy(alpha = 0.7f))
+                Text("${countOf(Math.round(y.hours), "hours")} ${tr("this year")}", fontSize = 14.sp, color = Color.White.copy(alpha = 0.7f))
             }
             androidx.compose.material3.FilledTonalButton({
                 // The year as a card picture (the most played song's cover), shared.
                 val cover = recap.topSongs.firstOrNull()?.first
-                val card = (cover ?: Track("", title, "")).copy(title = title, artist = "%.0f %s".format(y.hours, tr("hours this year")))
+                val card = (cover ?: Track("", title, "")).copy(title = title, artist = "${countOf(Math.round(y.hours), "hours")} ${tr("this year")}")
                 scope.launch { com.rymplayer.ui.LyricCard.share(ctx, card, lines, accent.toArgb()) }
             }) { Text(tr("Share")) }
         }
@@ -656,7 +659,7 @@ private fun RecapPageBody(vm: AppViewModel) {
             Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
                 for ((n, what) in listOf(r.hoursMonth to tr("hours this month"), r.hoursTotal to tr("hours in all"))) {
                     Column {
-                        Text("%.1f".format(n), fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                        Text(fmt("%.1f", n), fontSize = 30.sp, fontWeight = FontWeight.Bold)
                         Text(what, color = Dim)
                     }
                 }
@@ -664,12 +667,12 @@ private fun RecapPageBody(vm: AppViewModel) {
         }
         item { Text(tr("Top songs"), fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 6.dp)) }
         if (r.topSongs.isEmpty()) item { Text(tr("Play some songs and they'll show here"), color = Dim, modifier = Modifier.padding(16.dp)) }
-        items(r.topSongs) { (t, plays) -> SongRow(vm, t.copy(album = "$plays ${tr("plays")}"), false, { vm.playRadio(t) }) }
+        items(r.topSongs) { (t, plays) -> SongRow(vm, t.copy(album = countOf(plays, "plays")), false, { vm.playRadio(t) }) }
         item { Text(tr("Top artists this month"), fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 6.dp)) }
         items(r.topArtists) { (artist, hours) ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
                 Text(artist, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text("${(hours * 60).toInt()} ${tr("minutes")}", color = Dim)
+                Text(countOf((hours * 60).toInt(), "minutes"), color = Dim)
             }
         }
         // RaM points' own favorites (songs and artists by points).
@@ -684,14 +687,14 @@ private fun RecapPageBody(vm: AppViewModel) {
                 Column {
                     if (songs.isNotEmpty()) {
                         Text(tr("Your favorite songs (RaM points)"), fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 6.dp))
-                        songs.forEach { (t, p) -> SongRow(vm, t.copy(album = "${p.toInt()} ${tr("points")}"), false, { vm.playRadio(t) }) }
+                        songs.forEach { (t, p) -> SongRow(vm, t.copy(album = countOf(p.toInt(), "points")), false, { vm.playRadio(t) }) }
                     }
                     if (artists.isNotEmpty()) {
                         Text(tr("Your favorite artists (RaM points)"), fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 6.dp))
                         artists.forEach { (a, p) ->
                             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
                                 Text(a, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                Text("${p.toInt()} ${tr("points")}", color = Dim)
+                                Text(countOf(p.toInt(), "points"), color = Dim)
                             }
                         }
                     }

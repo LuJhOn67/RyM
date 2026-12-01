@@ -999,14 +999,28 @@ component Switch inherits Rectangle {
 component Button inherits Rectangle {
     in property <string> text;
     in property <bool> strong;
+    // An icon before the words (on their right in Arabic); a symbol typed into the text would be
+    // measured short inside Arabic words and cut the last letter.
+    in property <image> icon;
     callback clicked();
+    property <length> ic: root.icon.width > 0 ? 20px * Ui.k : 0;
+    property <length> gap: root.ic > 0 ? 8px * Ui.k : 0;
     height: 44px * Ui.k;
-    width: label.preferred-width + 36px * Ui.k;
+    width: label.preferred-width + root.ic + root.gap + 36px * Ui.k;
     border-radius: (self.height / 2) * Theme.round;
     background: strong ? (area.has-hover ? Theme.accent.darker(0.1) : Theme.accent) : (area.has-hover ? Theme.hover : transparent);
     border-width: strong ? 0 : 1px;
     border-color: Theme.border;
+    if root.ic > 0: Image {
+        x: Ui.rtl ? parent.width - 18px * Ui.k - self.width : 18px * Ui.k;
+        width: root.ic;
+        height: root.ic;
+        source: root.icon;
+        colorize: label.color;
+    }
     label := Text {
+        x: Ui.rtl ? 18px * Ui.k : 18px * Ui.k + root.ic + root.gap;
+        width: self.preferred-width;
         text: root.text;
         font-size: 18px * Ui.t;
         color: root.strong ? #ffffff : Theme.text;
@@ -1585,177 +1599,184 @@ component NowPlaying inherits Rectangle {
             Dot { text: "+"; tip: App.tr("Bigger"); clicked => { App.zoom(Ui.zoom + 0.05); } }
             Dot { has-icon: true; icon: @image-url("icons/pallete-2-bold.svg"); tip: App.tr("Theme"); clicked => { App.next-theme(); } }
         }
-        if Theme.vu: HorizontalLayout {
-            x: 278px * Ui.k;
-            y: 8px * Ui.k;
-            width: 506px * Ui.k;
-            height: 66px * Ui.k;
-            spacing: 14px * Ui.k;
-            VuMeter { level: Theme.vu-l; label: "L"; }
-            VuMeter { level: Theme.vu-r; label: "R"; }
-        }
-        if !Theme.vu: Text {
-            x: 278px * Ui.k;
-            y: 29px * Ui.k;
-            width: 506px * Ui.k;
-            height: 51px * Ui.k;
-            text: App.tr("NOW PLAYING");
-            font-family: "Chathura";
-            // Spaced out to the cover's width: it goes with the cover's size, not the text's.
-            font-size: 40px * Ui.k;
-            letter-spacing: self.text == "NOW PLAYING" ? 37.6px * Ui.k : 0;
-            horizontal-alignment: center;
-            color: Theme.text;
-        }
-        Volume {
-            x: 207px * Ui.k;
-            y: 81px * Ui.k;
-            width: 40px * Ui.k;
-            height: 505px * Ui.k;
-        }
-        // The cover, or the lyrics in its place.
-        if !App.show-lyrics && Theme.vinyl: Vinyl {
-            x: 278px * Ui.k;
-            y: 80px * Ui.k;
-            width: 506px * Ui.k;
-            height: 506px * Ui.k;
-            source: App.cover;
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => { App.show-lyrics = true; }
+        // The song, its cover, time and controls. Arabic puts the rail on the right: they move
+        // left by the rail's room, so the rail covers nothing (they keep their own order).
+        Rectangle {
+            x: Ui.rtl ? -169px * Ui.k : 0;
+            width: parent.width;
+            height: parent.height;
+            if Theme.vu: HorizontalLayout {
+                x: 278px * Ui.k;
+                y: 8px * Ui.k;
+                width: 506px * Ui.k;
+                height: 66px * Ui.k;
+                spacing: 14px * Ui.k;
+                VuMeter { level: Theme.vu-l; label: "L"; }
+                VuMeter { level: Theme.vu-r; label: "R"; }
             }
-            NowMenu { }
-        }
-        if !App.show-lyrics && !Theme.vinyl: Cover {
-            x: 278px * Ui.k;
-            y: 80px * Ui.k;
-            width: 506px * Ui.k;
-            height: 506px * Ui.k;
-            radius: 2px * Ui.k;
-            source: App.cover;
-            border-width: Theme.cover-border ? 2px * Ui.k : 0;
-            border-color: Theme.cover-color;
-            drop-shadow-blur: Theme.glow ? 34px * Ui.k : 0;
-            drop-shadow-color: Theme.accent.with-alpha(0.55);
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => { App.show-lyrics = true; }
-            }
-            NowMenu { }
-        }
-        if App.show-lyrics: Lyrics {
-            x: 278px * Ui.k;
-            y: 80px * Ui.k;
-            width: 506px * Ui.k;
-            height: 506px * Ui.k;
-        }
-        SideButtons {
-            x: 790px * Ui.k;
-            y: 80px * Ui.k;
-        }
-        VerticalLayout {
-            x: 278px * Ui.k;
-            y: 610px * Ui.k;
-            width: 506px * Ui.k;
-            height: 120px * Ui.k;
-            alignment: start;
-            spacing: 14px * Ui.k;
-            Text {
-                text: App.has-song ? App.title : App.tr("Nothing playing");
-                font-size: 48px * Ui.t;
-                font-weight: 700;
+            if !Theme.vu: Text {
+                x: 278px * Ui.k;
+                y: 29px * Ui.k;
+                width: 506px * Ui.k;
+                height: 51px * Ui.k;
+                text: App.tr("NOW PLAYING");
+                font-family: "Chathura";
+                // Spaced out to the cover's width: it goes with the cover's size, not the text's.
+                font-size: 40px * Ui.k;
+                letter-spacing: self.text == "NOW PLAYING" ? 37.6px * Ui.k : 0;
+                horizontal-alignment: center;
                 color: Theme.text;
-                overflow: elide;
-                horizontal-alignment: Ui.start;
             }
-            // The artist, with room on its right for the speed and the heart.
-            HorizontalLayout {
+            Volume {
+                x: 207px * Ui.k;
+                y: 81px * Ui.k;
+                width: 40px * Ui.k;
+                height: 505px * Ui.k;
+            }
+            // The cover, or the lyrics in its place.
+            if !App.show-lyrics && Theme.vinyl: Vinyl {
+                x: 278px * Ui.k;
+                y: 80px * Ui.k;
+                width: 506px * Ui.k;
+                height: 506px * Ui.k;
+                source: App.cover;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { App.show-lyrics = true; }
+                }
+                NowMenu { }
+            }
+            if !App.show-lyrics && !Theme.vinyl: Cover {
+                x: 278px * Ui.k;
+                y: 80px * Ui.k;
+                width: 506px * Ui.k;
+                height: 506px * Ui.k;
+                radius: 2px * Ui.k;
+                source: App.cover;
+                border-width: Theme.cover-border ? 2px * Ui.k : 0;
+                border-color: Theme.cover-color;
+                drop-shadow-blur: Theme.glow ? 34px * Ui.k : 0;
+                drop-shadow-color: Theme.accent.with-alpha(0.55);
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { App.show-lyrics = true; }
+                }
+                NowMenu { }
+            }
+            if App.show-lyrics: Lyrics {
+                x: 278px * Ui.k;
+                y: 80px * Ui.k;
+                width: 506px * Ui.k;
+                height: 506px * Ui.k;
+            }
+            SideButtons {
+                x: 790px * Ui.k;
+                y: 80px * Ui.k;
+            }
+            VerticalLayout {
+                x: 278px * Ui.k;
+                y: 610px * Ui.k;
+                width: 506px * Ui.k;
+                height: 120px * Ui.k;
+                alignment: start;
+                spacing: 14px * Ui.k;
                 Text {
-                    horizontal-stretch: 1;
-                    text: App.loading ? App.tr("Loading…") : App.artist;
-                    font-size: 24px * Ui.t;
-                    color: artist-area.has-hover ? Theme.accent : Theme.dim;
+                    text: App.has-song ? App.title : App.tr("Nothing playing");
+                    font-size: 48px * Ui.t;
+                    font-weight: 700;
+                    color: Theme.text;
                     overflow: elide;
                     horizontal-alignment: Ui.start;
-                    vertical-alignment: center;
-                    artist-area := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { App.open-artist(); }
-                    }
                 }
-                Rectangle { width: 124px * Ui.k; }
+                // The artist, with room on its right for the speed and the heart.
+                HorizontalLayout {
+                    Text {
+                        horizontal-stretch: 1;
+                        text: App.loading ? App.tr("Loading…") : App.artist;
+                        font-size: 24px * Ui.t;
+                        color: artist-area.has-hover ? Theme.accent : Theme.dim;
+                        overflow: elide;
+                        horizontal-alignment: Ui.start;
+                        vertical-alignment: center;
+                        artist-area := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { App.open-artist(); }
+                        }
+                    }
+                    Rectangle { width: 124px * Ui.k; }
+                }
             }
-        }
-        // On the artist's line, at its right end: the FLAC badge, the speed, then the heart.
-        if App.lossless: FlacBadge {
-            x: speed.x - self.width - 8px * Ui.k;
-            y: 681px * Ui.k;
-        }
-        speed := SpeedButton {
-            x: heart.x - self.width - 10px * Ui.k;
-            y: 672px * Ui.k;
-        }
-        heart := Icon {
-            x: 784px * Ui.k - self.width;
-            y: 671px * Ui.k;
-            size: 46px * Ui.k;
-            source: App.liked ? @image-url("icons/heart-bold.svg") : @image-url("icons/heart-linear.svg");
-            tint: Theme.accent;
-            tip: App.tr("Like");
-            clicked => { App.like-now(); }
-        }
-        if App.sleep-text != "": Text {
-            x: 278px * Ui.k;
-            y: 740px * Ui.k;
-            text: "☾ " + App.sleep-text;
-            font-size: 16px * Ui.t;
-            color: Theme.accent;
-        }
-        Text {
-            x: 210px * Ui.k;
-            y: 784px * Ui.k;
-            width: 64px * Ui.k;
-            text: App.pos-text;
-            font-family: Theme.clock-font;
-            font-size: 24px * Ui.t;
-            color: Theme.dim;
-            horizontal-alignment: right;
-        }
-        Wave {
-            x: 285px * Ui.k;
-            y: 776px * Ui.k;
-            width: 495px * Ui.k;
-            height: 43px * Ui.k;
-        }
-        Text {
-            x: 794px * Ui.k;
-            y: 784px * Ui.k;
-            text: App.len-text;
-            font-family: Theme.clock-font;
-            font-size: 24px * Ui.t;
-            color: Theme.dim;
-        }
-        Icon {
-            x: 234px * Ui.k;
-            y: 880px * Ui.k;
-            source: @image-url("icons/playlist.svg");
-            tint: App.queue-open && App.page == 0 ? Theme.accent : Theme.icon;
-            tip: App.tr("Up next");
-            clicked => {
-                App.go(0);
-                App.queue-open = !App.queue-open;
+            // On the artist's line, at its right end: the FLAC badge, the speed, then the heart.
+            if App.lossless: FlacBadge {
+                x: speed.x - self.width - 8px * Ui.k;
+                y: 681px * Ui.k;
             }
-        }
-        Icon { x: 352px * Ui.k; y: 883px * Ui.k; size: 56px * Ui.k; source: @image-url("icons/previous.svg"); tip: App.tr("Previous"); clicked => { App.previous(); } }
-        Icon { x: 478px * Ui.k; y: 864px * Ui.k; size: 94px * Ui.k; source: App.playing ? @image-url("icons/pause.svg") : @image-url("icons/play-bold-duotone.svg"); tip: App.tr("Play / pause"); clicked => { App.toggle-play(); } }
-        Icon { x: 642px * Ui.k; y: 883px * Ui.k; size: 56px * Ui.k; source: @image-url("icons/next.svg"); tip: App.tr("Next"); clicked => { App.next(); } }
-        Icon {
-            x: 767px * Ui.k;
-            y: 882px * Ui.k;
-            source: App.repeat-one ? @image-url("icons/repeat-one-linear.svg") : @image-url("icons/repeat.svg");
-            tint: App.repeat-one || App.repeat-all ? Theme.accent : Theme.icon;
-            tip: App.repeat-one ? App.tr("Repeat this song") : (App.repeat-all ? App.tr("Repeat all") : App.tr("Repeat"));
-            clicked => { App.repeat(); }
+            speed := SpeedButton {
+                x: heart.x - self.width - 10px * Ui.k;
+                y: 672px * Ui.k;
+            }
+            heart := Icon {
+                x: 784px * Ui.k - self.width;
+                y: 671px * Ui.k;
+                size: 46px * Ui.k;
+                source: App.liked ? @image-url("icons/heart-bold.svg") : @image-url("icons/heart-linear.svg");
+                tint: Theme.accent;
+                tip: App.tr("Like");
+                clicked => { App.like-now(); }
+            }
+            if App.sleep-text != "": Text {
+                x: 278px * Ui.k;
+                y: 740px * Ui.k;
+                text: "☾ " + App.sleep-text;
+                font-size: 16px * Ui.t;
+                color: Theme.accent;
+            }
+            Text {
+                x: 210px * Ui.k;
+                y: 784px * Ui.k;
+                width: 64px * Ui.k;
+                text: App.pos-text;
+                font-family: Theme.clock-font;
+                font-size: 24px * Ui.t;
+                color: Theme.dim;
+                horizontal-alignment: right;
+            }
+            Wave {
+                x: 285px * Ui.k;
+                y: 776px * Ui.k;
+                width: 495px * Ui.k;
+                height: 43px * Ui.k;
+            }
+            Text {
+                x: 794px * Ui.k;
+                y: 784px * Ui.k;
+                text: App.len-text;
+                font-family: Theme.clock-font;
+                font-size: 24px * Ui.t;
+                color: Theme.dim;
+            }
+            Icon {
+                x: 234px * Ui.k;
+                y: 880px * Ui.k;
+                source: @image-url("icons/playlist.svg");
+                tint: App.queue-open && App.page == 0 ? Theme.accent : Theme.icon;
+                tip: App.tr("Up next");
+                clicked => {
+                    App.go(0);
+                    App.queue-open = !App.queue-open;
+                }
+            }
+            Icon { x: 352px * Ui.k; y: 883px * Ui.k; size: 56px * Ui.k; source: @image-url("icons/previous.svg"); tip: App.tr("Previous"); clicked => { App.previous(); } }
+            Icon { x: 478px * Ui.k; y: 864px * Ui.k; size: 94px * Ui.k; source: App.playing ? @image-url("icons/pause.svg") : @image-url("icons/play-bold-duotone.svg"); tip: App.tr("Play / pause"); clicked => { App.toggle-play(); } }
+            Icon { x: 642px * Ui.k; y: 883px * Ui.k; size: 56px * Ui.k; source: @image-url("icons/next.svg"); tip: App.tr("Next"); clicked => { App.next(); } }
+            Icon {
+                x: 767px * Ui.k;
+                y: 882px * Ui.k;
+                source: App.repeat-one ? @image-url("icons/repeat-one-linear.svg") : @image-url("icons/repeat.svg");
+                tint: App.repeat-one || App.repeat-all ? Theme.accent : Theme.icon;
+                tip: App.repeat-one ? App.tr("Repeat this song") : (App.repeat-all ? App.tr("Repeat all") : App.tr("Repeat"));
+                clicked => { App.repeat(); }
+            }
         }
         Account {
             x: Ui.rtl ? parent.width - 100px * Ui.k : 42px * Ui.k;
@@ -2066,7 +2087,7 @@ component HomePage inherits Page {
             alignment: Ui.rtl ? LayoutAlignment.end : LayoutAlignment.start;
             padding-left: Ui.rtl ? 0 : 12px * Ui.k;
             padding-right: Ui.rtl ? 12px * Ui.k : 0;
-            Button { text: "▶  " + App.tr("Play all"); strong: true; clicked => { App.press("home-play-all"); } }
+            Button { text: App.tr("Play all"); icon: @image-url("icons/play-bold.svg"); strong: true; clicked => { App.press("home-play-all"); } }
         }
         if App.home.length == 0: Text {
             text: App.home-loading ? App.tr("Loading your feed…") : App.tr("Nothing here yet");
@@ -2599,7 +2620,7 @@ component BottomBar inherits Rectangle {
         height: 3px * Ui.k;
         background: Theme.bar;
         Rectangle {
-            x: Ui.rtl ? parent.width * (1 - (App.duration > 0 ? App.position / App.duration : 0)) : 0;
+            x: 0; // time runs left to right in Arabic too
             width: parent.width * (App.duration > 0 ? App.position / App.duration : 0);
             background: Theme.accent;
         }
@@ -2607,7 +2628,7 @@ component BottomBar inherits Rectangle {
             y: -6px;
             height: 15px;
             mouse-cursor: pointer;
-            clicked => { App.seek(max(0, min(1, (Ui.rtl ? root.width - self.mouse-x : self.mouse-x) / root.width)) * App.duration); }
+            clicked => { App.seek(max(0, min(1, self.mouse-x / root.width)) * App.duration); }
         }
     }
     // Everything in the middle of the bar's height (under the progress line).
@@ -2777,7 +2798,7 @@ component NoirBar inherits Rectangle {
                     border-radius: 2px;
                     background: Theme.bar;
                     Rectangle {
-                        x: Ui.rtl ? parent.width * (1 - root.done) : 0;
+                        x: 0; // time runs left to right in Arabic too
                         width: parent.width * root.done;
                         border-radius: 2px;
                         background: seek.has-hover ? Theme.accent : #e0e0e0;
@@ -2785,7 +2806,7 @@ component NoirBar inherits Rectangle {
                 }
                 seek := TouchArea {
                     mouse-cursor: pointer;
-                    clicked => { App.seek(max(0, min(1, (Ui.rtl ? self.width - self.mouse-x : self.mouse-x) / self.width)) * App.duration); }
+                    clicked => { App.seek(max(0, min(1, self.mouse-x / self.width)) * App.duration); }
                 }
             }
             Text { text: App.len-text; font-size: 12px * Ui.t; letter-spacing: 0.36px; color: Theme.dim; vertical-alignment: center; }
@@ -3098,7 +3119,7 @@ component ShellBar inherits Rectangle {
                     border-radius: 2px * Ui.k;
                     background: #4d4d4d;
                     Rectangle {
-                        x: Ui.rtl ? parent.width * (1 - root.done) : 0;
+                        x: 0; // time runs left to right in Arabic too
                         width: parent.width * root.done;
                         border-radius: 2px * Ui.k;
                         background: seek.has-hover ? Theme.accent : #ffffff;
@@ -3106,7 +3127,7 @@ component ShellBar inherits Rectangle {
                 }
                 seek := TouchArea {
                     mouse-cursor: pointer;
-                    clicked => { App.seek(max(0, min(1, (Ui.rtl ? self.width - self.mouse-x : self.mouse-x) / self.width)) * App.duration); }
+                    clicked => { App.seek(max(0, min(1, self.mouse-x / self.width)) * App.duration); }
                 }
             }
             Text { text: App.len-text; font-size: 12px * Ui.t; color: Theme.dim; vertical-alignment: center; }
@@ -3924,7 +3945,7 @@ export component DeskWindow inherits Window {
             DeskButton { icon: @image-url("icons/lock-linear.svg"); on: root.locked; clicked => { root.lock(); } }
             DeskButton { icon: @image-url("icons/close-circle-linear.svg"); clicked => { root.close-widget(); } }
         }
-        DeskText { text: "NOW PLAYING"; size: 10px; weight: 700; ink: #ffffffb0; }
+        DeskText { text: App.tr("NOW PLAYING"); size: 10px; weight: 700; ink: #ffffffb0; }
         HorizontalLayout {
             spacing: 10px;
             Rectangle {

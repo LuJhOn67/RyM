@@ -9,7 +9,7 @@ use crossterm::event::{
 use ratatui::widgets::{ListState, TableState};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use rymplayer::i18n::tr;
+use rymplayer::i18n::{count, iso, tr};
 use rymplayer::player_core as core;
 use rymplayer::likes::{Likes, SYNC_EVERY};
 use rymplayer::{api, audio, config, data_dir, feed, fmt_time, login, lyrics, parse_duration, stream};
@@ -1155,7 +1155,7 @@ impl App {
                         for vid in songs {
                             let _ = api.clone().add_to_playlist(p.id.clone(), vid).await;
                         }
-                        Ok::<_, anyhow::Error>(format!("{text}: {n} {}", tr("songs")))
+                        Ok::<_, anyhow::Error>(format!("{}: {}", iso(&text), count(n, "songs")))
                     }
                     .await;
                     Event::SavedQueue(s(r))
@@ -2214,7 +2214,7 @@ impl App {
             a.set_fade(1.0);
         }
         self.status = match next {
-            Some(Some(m)) => format!("{}: {m} {}", tr("Sleep timer"), tr("minutes")),
+            Some(Some(m)) => format!("{}: {}", tr("Sleep timer"), count(m as usize, "minutes")),
             Some(None) => tr("The music stops after this song").into(),
             None => tr("Sleep timer off").into(),
         };
@@ -2229,7 +2229,7 @@ impl App {
         self.page_title = format!("{}: {:.1} h {} · {:.1} h {} · {} · {rewind}", tr("Your recap"), r.hours_month, tr("this month"), r.hours_total, tr("in all"), artists.join(", "));
         self.busy = false;
         self.focus = Focus::Tracks;
-        self.tracks = r.top_songs.into_iter().map(|(t, plays)| Track { album: format!("{plays} {}", tr("plays")), ..t }).collect();
+        self.tracks = r.top_songs.into_iter().map(|(t, plays)| Track { album: count(plays as usize, "plays"), ..t }).collect();
         self.track_state.select((!self.tracks.is_empty()).then_some(0));
     }
 

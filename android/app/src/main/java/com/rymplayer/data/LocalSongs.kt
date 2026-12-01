@@ -42,7 +42,7 @@ object LocalSongs {
                 fun text(i: Int) = c.getString(i)?.takeIf { it.isNotBlank() && it != MediaStore.UNKNOWN_STRING }.orEmpty()
                 val secs = c.getLong(4) / 1000
                 out += Track(
-                    "$PREFIX$id", text(1), text(2), text(3), "%d:%02d".format(secs / 60, secs % 60),
+                    "$PREFIX$id", text(1), text(2), text(3), com.rymplayer.fmt("%d:%02d", secs / 60, secs % 60),
                     "content://media/external/audio/albumart/${c.getLong(5)}",
                 )
             }

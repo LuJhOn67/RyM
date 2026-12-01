@@ -99,6 +99,8 @@ import com.rymplayer.I18n
 import com.rymplayer.data.Plugins
 import com.rymplayer.data.Updates
 import com.rymplayer.tr
+import com.rymplayer.Ltr
+import com.rymplayer.countOf
 
 private val Page: Color @Composable get() = MaterialTheme.colorScheme.background
 private val CardColor: Color
@@ -308,7 +310,7 @@ fun SettingsPage(vm: AppViewModel) {
                     val status = when {
                         com.rymplayer.playback.Link.account == null -> tr("Not sending: sign in here with the same Google account as the PC")
                         heard == null -> tr("Sending · no PC heard yet (same Wi-Fi? no VPN on either? RyM open on the PC?)")
-                        else -> "${tr("Heard")}: ${heard.device.ifEmpty { "PC" }} (${heard.ip}) · ${(System.currentTimeMillis() - heard.at) / 1000} ${tr("s ago")}"
+                        else -> "${tr("Heard")}: ${heard.device.ifEmpty { "PC" }} (${heard.ip}) · ${com.rymplayer.I18n.secondsAgo((System.currentTimeMillis() - heard.at) / 1000)}"
                     }
                     Text(status, color = Dim, fontSize = 13.sp, modifier = Modifier.padding(start = 64.dp, end = 20.dp, bottom = 8.dp))
                     // The PC on another network (another Wi-Fi or router): its address, typed here.
@@ -337,7 +339,7 @@ fun SettingsPage(vm: AppViewModel) {
                 androidx.compose.runtime.LaunchedEffect(Unit) { vm.refreshRamSummary() }
                 val sum = vm.ramSummary
                 val about = if (sum.tracked == 0) tr("Nothing learned yet") else
-                    "${sum.tracked} ${tr("songs with points")}" + if (sum.topArtists.isEmpty()) "" else " · ${tr("Top artists")}: ${sum.topArtists.joinToString(", ")}"
+                    "${countOf(sum.tracked, "songs")} ${tr("with points")}" + if (sum.topArtists.isEmpty()) "" else " · ${tr("Top artists")}: ${sum.topArtists.joinToString(", ")}"
                 var askReset by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
                 // What to reset, ‹ all · negative only ›, then the button.
                 var resetNegative by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
@@ -526,11 +528,13 @@ fun SettingsPage(vm: AppViewModel) {
                         val hz = com.rymplayer.playback.Sound.BANDS[i]
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(if (hz >= 1000) "${(hz / 1000).toString().removeSuffix(".0")}k" else "${hz.toInt()}", color = Dim, fontSize = 12.sp, modifier = Modifier.width(44.dp))
-                            androidx.compose.material3.Slider(g, { v ->
-                                // Moving a band makes the preset "Custom".
-                                val custom = snd.gains.toMutableList().also { it[i] = (v * 2).roundToInt() / 2f }
-                                vm.changeSound(snd.copy(eqPreset = com.rymplayer.playback.Sound.PRESETS.lastIndex, eqCustom = custom))
-                            }, valueRange = -12f..12f, modifier = Modifier.weight(1f))
+                            Ltr {
+                                androidx.compose.material3.Slider(g, { v ->
+                                    // Moving a band makes the preset "Custom".
+                                    val custom = snd.gains.toMutableList().also { it[i] = (v * 2).roundToInt() / 2f }
+                                    vm.changeSound(snd.copy(eqPreset = com.rymplayer.playback.Sound.PRESETS.lastIndex, eqCustom = custom))
+                                }, valueRange = -12f..12f, modifier = Modifier.weight(1f))
+                            }
                             Text("${if (g > 0) "+" else ""}${g.toInt()}", color = Dim, fontSize = 12.sp, modifier = Modifier.width(32.dp))
                         }
                     }

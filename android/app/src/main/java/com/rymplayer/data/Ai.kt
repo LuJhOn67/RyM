@@ -279,7 +279,7 @@ object Ai {
             val cur = s.copy(model = model)
             val restMs = try {
                 val answer = ask(cur, byHand, maxTokens, system, user)
-                if (i > 0) status = "$status · ${models[0]} ${com.rymplayer.tr("was busy: another model answered")}"
+                if (i > 0) status = "$status · ${com.rymplayer.iso(models[0])} ${com.rymplayer.tr("was busy: another model answered")}"
                 return answer
             } catch (g: Gone) {
                 if (!s.auto) throw IllegalStateException(g.message)
@@ -360,7 +360,7 @@ object Ai {
                         error(status)
                     }
                     val answer = JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
-                    status = "${s.provider.title} · ${s.model} · ${"%.1f".format((System.currentTimeMillis() - started) / 1000f)} s"
+                    status = "${s.provider.title} · ${com.rymplayer.iso(s.model)} · ${com.rymplayer.fmt("%.1f", (System.currentTimeMillis() - started) / 1000f)} s"
                     answer
                 }
             }
@@ -394,8 +394,8 @@ object Ai {
 
     private const val KINDS_SYSTEM = "Classify each music artist by audio kind. Codes: S=songs/music (any genre or language), " +
         "H=Husseini (Shia latmiyat, radood, Muharram/Ashura poems), Q=Quran recitation, N=Islamic nasheed (not Husseini), " +
-        "T=talk (podcast, lecture, sermon). Lines are \"n: artist | sample titles\". Reply JSON only, number to code: " +
-        "{\"1\":\"S\",\"2\":\"H\"}; \"?\" if unsure."
+        "T=talk (podcast, lecture, sermon). Lines are \"n: artist | sample titles\". Reply in plain text only, one line " +
+        "per artist as number:code, e.g.\n1:H\n2:S\n? if unsure. No JSON, quotes or explanations."
 
     /** A kind from its one-letter code (or its word, for a model that writes it out). */
     fun kindOfCode(w: String): RamPoints.Kind? = when (w.trim().lowercase()) {
@@ -413,17 +413,17 @@ object Ai {
         if (titles.isEmpty()) "${i + 1}: ${a.first}" else "${i + 1}: ${a.first} | ${titles.joinToString("; ")}"
     }
 
-    /** The model's kind for each artist (as written in [artists]), from `{"1":"H"}`. */
-    fun parseKinds(answer: String, artists: List<Pair<String, List<String>>>): Map<String, RamPoints.Kind> {
-        val map = jsonIn(answer) as? JSONObject ?: return emptyMap()
-        val out = HashMap<String, RamPoints.Kind>()
-        for (key in map.keys()) {
-            val kind = kindOfCode(map.optString(key)) ?: continue
-            val at = key.trim().toIntOrNull()?.minus(1)?.takeIf { it in artists.indices } ?: artists.indexOfFirst { it.first.equals(key.trim(), true) }.takeIf { it >= 0 }
-            at?.let { out[artists[it].first] = kind }
-        }
-        return out
-    }
+    /** Every `number:word` pair in a text ("1:H", "2: S", "\"3\":\"Q\""), whatever is around them. */
+    private val NUMBER_WORD = Regex("""(?<![\p{L}\p{N}])(\d+)["' ]*[:=\-).]["' *]*([\p{L}?']+)""")
+
+    /** The model's kind for each artist (as written in [artists]), from its `1:H` lines; anything
+     *  else in the answer is passed over (the same reading as the PC's). */
+    fun parseKinds(answer: String, artists: List<Pair<String, List<String>>>): Map<String, RamPoints.Kind> =
+        NUMBER_WORD.findAll(answer).mapNotNull { m ->
+            val a = artists.getOrNull((m.groupValues[1].toIntOrNull() ?: return@mapNotNull null) - 1) ?: return@mapNotNull null
+            val kind = kindOfCode(m.groupValues[2]) ?: return@mapNotNull null
+            a.first to kind
+        }.toMap()
 
     /** Artists waiting to be asked about, and since when (ms) the oldest waits. */
     private val pending = mutableListOf<Pair<String, List<String>>>()
@@ -463,25 +463,19 @@ object Ai {
 
     private const val ORDER_SYSTEM = "Order the candidate songs to follow the playing song: same mood and language first, " +
         "smooth flow, never the same artist twice in a row, nothing played lately, leave out songs that don't fit. " +
-        "Reply JSON only: an array of candidate numbers, best first, at most 15, e.g. [3,1,2]."
+        "Reply in plain text only: one line of candidate numbers, best first, comma-separated, at most 15, e.g. " +
+        "3,1,5,2,4. No JSON or explanations."
 
     /** How many coming songs one question orders. */
     const val ORDER_BATCH = 15
 
     private fun line(t: Track) = "${t.title.take(60)} — ${t.artist.split(',', '&', '·').first().trim().take(40)}"
 
-    /** The ids in the model's order, from an array of candidate numbers (or ids, or `{"order":[..]}`). */
+    /** The ids in the model's order, from its line of candidate numbers ("3,1,5"): the line that
+     *  holds only numbers (commas, spaces, brackets are fine), else every number in the answer. */
     fun parseOrder(answer: String, candidates: List<Track>): List<String> {
-        val list = when (val j = jsonIn(answer)) {
-            is JSONObject -> j.optJSONArray("order") ?: j.keys().asSequence().mapNotNull { j.optJSONArray(it) }.firstOrNull()
-            is JSONArray -> j
-            else -> null
-        } ?: return emptyList()
-        return (0 until list.length()).mapNotNull { i ->
-            val v = list.opt(i)
-            val n = (v as? Number)?.toInt() ?: (v as? String)?.trim()?.toIntOrNull()
-            if (n != null) candidates.getOrNull(n - 1)?.videoId else (v as? String)?.takeIf { id -> candidates.any { it.videoId == id } }
-        }.distinct()
+        val only = answer.lines().firstOrNull { l -> l.any(Char::isDigit) && l.all { it.isDigit() || it in " ,;[]().\"" } }
+        return Regex("[0-9]+").findAll(only ?: answer).mapNotNull { candidates.getOrNull(it.value.toInt() - 1)?.videoId }.distinct().toList()
     }
 
     private val orderRunning = AtomicBoolean(false)

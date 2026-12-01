@@ -2109,7 +2109,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val p = api.createPlaylist(title)
             for (t in songs) runCatching { api.addToPlaylist(p.id, t.videoId) }
             playlists = listOf(p) + playlists
-        }.onSuccess { status = "$title: ${songs.size} ${tr("songs")}" }
+        }.onSuccess { status = "${iso(title)}: ${countOf(songs.size, "songs")}" }
             .onFailure { status = tr("Couldn't create the playlist") }
     }
 

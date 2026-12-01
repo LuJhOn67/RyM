@@ -5,6 +5,9 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.text.withStyle
 import com.rymplayer.tr
+import com.rymplayer.Ltr
+import com.rymplayer.countOf
+import com.rymplayer.fmt
 import androidx.compose.animation.AnimatedContent
 import kotlin.math.roundToInt
 import androidx.compose.material.icons.filled.Subtitles
@@ -190,13 +193,15 @@ fun MiniPlayer(vm: AppViewModel, tint: Color) {
                 }
                 PlayPause(vm, 30)
             }
-            LinearProgressIndicator(
-                progress = { played(p.position, p.duration) },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(2.dp),
-                color = Color(0xFFE0E0E0),
-                trackColor = Color(0xFF4D4D4D),
-                drawStopIndicator = {},
-            )
+            Ltr {
+                LinearProgressIndicator(
+                    progress = { played(p.position, p.duration) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(2.dp),
+                    color = Color(0xFFE0E0E0),
+                    trackColor = Color(0xFF4D4D4D),
+                    drawStopIndicator = {},
+                )
+            }
             Spacer(Modifier.height(4.dp))
         }
         return
@@ -214,13 +219,15 @@ fun MiniPlayer(vm: AppViewModel, tint: Color) {
                 PlayPause(vm, 30)
             }
             val dur = p.duration
-            LinearProgressIndicator(
-                progress = { played(p.position, dur) },
-                modifier = Modifier.fillMaxWidth().height(2.dp),
-                color = Color.White,
-                trackColor = Color.Transparent,
-                drawStopIndicator = {},
-            )
+            Ltr {
+                LinearProgressIndicator(
+                    progress = { played(p.position, dur) },
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                    color = Color.White,
+                    trackColor = Color.Transparent,
+                    drawStopIndicator = {},
+                )
+            }
         }
         return
     }
@@ -241,13 +248,15 @@ fun MiniPlayer(vm: AppViewModel, tint: Color) {
                 IconButton(p::next) { Icon(Icons.Default.SkipNext, tr("Next"), tint = Color.White) }
             }
             val dur = p.duration
-            LinearProgressIndicator(
-                progress = { played(p.position, dur) },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
-                color = Color.White,
-                trackColor = Color.White.copy(alpha = 0.15f),
-                drawStopIndicator = {},
-            )
+            Ltr {
+                LinearProgressIndicator(
+                    progress = { played(p.position, dur) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    color = Color.White,
+                    trackColor = Color.White.copy(alpha = 0.15f),
+                    drawStopIndicator = {},
+                )
+            }
             Spacer(Modifier.height(6.dp))
         }
         return
@@ -270,13 +279,15 @@ fun MiniPlayer(vm: AppViewModel, tint: Color) {
                 IconButton(p::next) { Icon(Icons.Default.SkipNext, tr("Next"), tint = on) }
             }
             val dur = p.duration
-            LinearProgressIndicator(
-                progress = { played(p.position, dur) },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = on.copy(alpha = 0.15f),
-                drawStopIndicator = {},
-            )
+            Ltr {
+                LinearProgressIndicator(
+                    progress = { played(p.position, dur) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = on.copy(alpha = 0.15f),
+                    drawStopIndicator = {},
+                )
+            }
             Spacer(Modifier.height(6.dp))
         }
         return
@@ -296,13 +307,15 @@ fun MiniPlayer(vm: AppViewModel, tint: Color) {
             IconButton(p::next) { Icon(Icons.Default.SkipNext, tr("Next"), tint = Color.White) }
         }
         val dur = p.duration
-        LinearProgressIndicator(
-            progress = { played(p.position, dur) },
-            modifier = Modifier.fillMaxWidth().height(2.dp),
-            color = Color.White,
-            trackColor = Color.White.copy(alpha = 0.15f),
-            drawStopIndicator = {},
-        )
+        Ltr {
+            LinearProgressIndicator(
+                progress = { played(p.position, dur) },
+                modifier = Modifier.fillMaxWidth().height(2.dp),
+                color = Color.White,
+                trackColor = Color.White.copy(alpha = 0.15f),
+                drawStopIndicator = {},
+            )
+        }
     }
 }
 
@@ -438,40 +451,46 @@ fun FullPlayer(vm: AppViewModel, coverTint: Color) {
                 onDispose { lifecycle.lifecycle.removeObserver(watch) }
             }
             val shown = (dragging ?: p.position).takeIf { it.isFinite() } ?: 0f
-            Slider(
-                value = shown.coerceIn(0f, dur.coerceAtLeast(1f)),
-                onValueChange = { dragging = it },
-                onValueChangeFinished = { dragging?.let(p::seekTo); dragging = null },
-                valueRange = 0f..dur.coerceAtLeast(1f),
-                // The cover's color on the bar (it eases into the next song's).
-                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = lerp(tint, Color.White, 0.45f), inactiveTrackColor = Color.White.copy(alpha = 0.2f)),
-            )
-            Row {
-                val digits = if (colors?.dotClock == true) DotDigits else null
-                Text(fmtTime(dragging ?: p.position), color = Dim, fontSize = if (digits != null) 15.sp else 12.sp, fontFamily = digits)
-                Spacer(Modifier.weight(1f))
-                Text(fmtTime(dur), color = Dim, fontSize = if (digits != null) 15.sp else 12.sp, fontFamily = digits)
+            Ltr {
+                Slider(
+                    value = shown.coerceIn(0f, dur.coerceAtLeast(1f)),
+                    onValueChange = { dragging = it },
+                    onValueChangeFinished = { dragging?.let(p::seekTo); dragging = null },
+                    valueRange = 0f..dur.coerceAtLeast(1f),
+                    // The cover's color on the bar (it eases into the next song's).
+                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = lerp(tint, Color.White, 0.45f), inactiveTrackColor = Color.White.copy(alpha = 0.2f)),
+                )
+            }
+            Ltr {
+                Row {
+                    val digits = if (colors?.dotClock == true) DotDigits else null
+                    Text(fmtTime(dragging ?: p.position), color = Dim, fontSize = if (digits != null) 15.sp else 12.sp, fontFamily = digits)
+                    Spacer(Modifier.weight(1f))
+                    Text(fmtTime(dur), color = Dim, fontSize = if (digits != null) 15.sp else 12.sp, fontFamily = digits)
+                }
             }
             // Liquid Glass: the controls sit on a glass dock.
-            Row(Modifier.fillMaxWidth().then(if (liquidMode > 0) Modifier.padding(top = 6.dp).liquidGlass(RoundedCornerShape(28.dp), lerp(Color(0xFF14141C), tint, 0.3f)) else Modifier).padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                Spacer(Modifier.size(48.dp))
-                IconButton(p::prev, Modifier.size(56.dp)) { Icon(Icons.Default.SkipPrevious, tr("Previous"), tint = Color.White, modifier = Modifier.size(36.dp)) }
-                Box(Modifier.size(76.dp).clip(CircleShape).background(Color.White).clickable(onClick = p::toggle), contentAlignment = Alignment.Center) {
-                    if (p.loading) {
-                        CircularProgressIndicator(Modifier.size(34.dp), color = Color.Black, strokeWidth = 3.dp)
-                    } else {
-                        Icon(if (p.playing) Icons.Default.Pause else Icons.Default.PlayArrow, tr(if (p.playing) "Pause" else "Play"), tint = Color.Black, modifier = Modifier.size(40.dp))
+            Ltr {
+                Row(Modifier.fillMaxWidth().then(if (liquidMode > 0) Modifier.padding(top = 6.dp).liquidGlass(RoundedCornerShape(28.dp), lerp(Color(0xFF14141C), tint, 0.3f)) else Modifier).padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.size(48.dp))
+                    IconButton(p::prev, Modifier.size(56.dp)) { Icon(Icons.Default.SkipPrevious, tr("Previous"), tint = Color.White, modifier = Modifier.size(36.dp)) }
+                    Box(Modifier.size(76.dp).clip(CircleShape).background(Color.White).clickable(onClick = p::toggle), contentAlignment = Alignment.Center) {
+                        if (p.loading) {
+                            CircularProgressIndicator(Modifier.size(34.dp), color = Color.Black, strokeWidth = 3.dp)
+                        } else {
+                            Icon(if (p.playing) Icons.Default.Pause else Icons.Default.PlayArrow, tr(if (p.playing) "Pause" else "Play"), tint = Color.Black, modifier = Modifier.size(40.dp))
+                        }
                     }
-                }
-                IconButton(p::next, Modifier.size(56.dp)) { Icon(Icons.Default.SkipNext, tr("Next"), tint = Color.White, modifier = Modifier.size(36.dp)) }
-                // Repeat this song.
-                IconButton({ p.cycleRepeat() }, Modifier.size(48.dp)) {
-                    Icon(
-                        if (p.repeatOne) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                        tr(when (p.repeatMode) { 2 -> "Repeat this song"; 1 -> "Repeat all"; else -> "Repeat" }),
-                        tint = if (p.repeatMode != 0) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.7f),
-                        modifier = Modifier.size(28.dp),
-                    )
+                    IconButton(p::next, Modifier.size(56.dp)) { Icon(Icons.Default.SkipNext, tr("Next"), tint = Color.White, modifier = Modifier.size(36.dp)) }
+                    // Repeat this song.
+                    IconButton({ p.cycleRepeat() }, Modifier.size(48.dp)) {
+                        Icon(
+                            if (p.repeatOne) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                            tr(when (p.repeatMode) { 2 -> "Repeat this song"; 1 -> "Repeat all"; else -> "Repeat" }),
+                            tint = if (p.repeatMode != 0) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
                 }
             }
             Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -850,10 +869,14 @@ private fun SpeedSheet(vm: AppViewModel, onDismiss: () -> Unit) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 8.dp)) {
             Text(tr("Speed and pitch"), fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(12.dp))
-            Text("${tr("Speed")}: ${"%.2f".format(vm.sound.speed)}x", color = Dim)
-            Slider(vm.sound.speed, { vm.changeSound(vm.sound.copy(speed = (it * 20).roundToInt() / 20f)) }, valueRange = 0.5f..2f)
-            Text("${tr("Pitch")}: ${"%.2f".format(vm.sound.pitch)}", color = Dim)
-            Slider(vm.sound.pitch, { vm.changeSound(vm.sound.copy(pitch = (it * 20).roundToInt() / 20f)) }, valueRange = 0.5f..2f)
+            Text("${tr("Speed")}: ${fmt("%.2f", vm.sound.speed)}x", color = Dim)
+            Ltr {
+                Slider(vm.sound.speed, { vm.changeSound(vm.sound.copy(speed = (it * 20).roundToInt() / 20f)) }, valueRange = 0.5f..2f)
+            }
+            Text("${tr("Pitch")}: ${fmt("%.2f", vm.sound.pitch)}", color = Dim)
+            Ltr {
+                Slider(vm.sound.pitch, { vm.changeSound(vm.sound.copy(pitch = (it * 20).roundToInt() / 20f)) }, valueRange = 0.5f..2f)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (m in com.rymplayer.playback.Sound.MODES) {
                     androidx.compose.material3.FilterChip(
@@ -891,7 +914,7 @@ private fun SleepSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss, containerColor = AppColorsSheet) {
         Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
             Text(tr("Sleep timer"), fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))
-            val choices = listOf(15, 30, 45, 60).map { "$it ${tr("minutes")}" to it as Int? } + listOf(tr("End of this song") to null, tr("Off") to 0)
+            val choices = listOf(15, 30, 45, 60).map { countOf(it, "minutes") to it as Int? } + listOf(tr("End of this song") to null, tr("Off") to 0)
             for ((text, minutes) in choices) {
                 Text(text, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { vm.setSleep(minutes); onDismiss() }.padding(horizontal = 22.dp, vertical = 14.dp))
             }

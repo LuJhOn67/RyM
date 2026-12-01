@@ -17,22 +17,27 @@ class AiTest {
     fun kindsGoAsNumberedLinesAndComeBackAsCodes() {
         val asked = listOf("Basim Karbalaei" to listOf("Ya Hussain"), "TV Girl" to emptyList(), "Mishary" to emptyList())
         assertEquals("1: Basim Karbalaei | Ya Hussain\n2: TV Girl\n3: Mishary", Ai.kindsLines(asked))
-        val got = Ai.parseKinds("```json\n{\"1\":\"H\",\"2\":\"S\",\"3\":\"?\",\"9\":\"Q\"}\n```", asked)
+        val got = Ai.parseKinds("1:H\n2: S\n3:?\n9:Q", asked)
         assertEquals(RamPoints.Kind.Husseini, got["Basim Karbalaei"])
         assertEquals(RamPoints.Kind.Songs, got["TV Girl"])
         assertEquals(2, got.size)
-        // A model that writes names and words is still read; broken answers give nothing.
-        assertEquals(RamPoints.Kind.Songs, Ai.parseKinds("{\"tv girl\": \"songs\"}", asked)["TV Girl"])
-        assertTrue(Ai.parseKinds("not json", asked).isEmpty())
+        // Stray words, fences, one line, JSON, or the words written out: the pairs are still read.
+        val loose = Ai.parseKinds("Sure! Here you go:\n```\n1:H, 2:S\n3: quran\n```\nHope that helps.", asked)
+        assertEquals(3, loose.size)
+        assertEquals(RamPoints.Kind.Quran, loose["Mishary"])
+        assertEquals(2, Ai.parseKinds("{\"1\":\"H\",\"2\":\"S\"}", asked).size)
+        assertTrue(Ai.parseKinds("I can't tell these 3 artists apart.", asked).isEmpty())
+        assertTrue(Ai.parseKinds("1: Basim Karbalaei | Ya Hussain", asked).isEmpty())
     }
 
     @Test
     fun theOrderComesBackAsNumbers() {
         val c = listOf(Track("aaaaaaaaaaa", "A", "x"), Track("bbbbbbbbbbb", "B", "y"), Track("ccccccccccc", "C", "z"))
-        assertEquals(listOf("ccccccccccc", "aaaaaaaaaaa"), Ai.parseOrder("[3, 9, 1, 3]", c))
-        assertEquals(listOf("bbbbbbbbbbb"), Ai.parseOrder("{\"order\": [\"2\"]}", c))
-        assertEquals(listOf("bbbbbbbbbbb"), Ai.parseOrder("[\"bbbbbbbbbbb\"]", c))
-        assertTrue(Ai.parseOrder("{oops", c).isEmpty())
+        assertEquals(listOf("ccccccccccc", "aaaaaaaaaaa"), Ai.parseOrder("3,9,1,3", c))
+        assertEquals(listOf("bbbbbbbbbbb", "ccccccccccc", "aaaaaaaaaaa"), Ai.parseOrder("Here are the 3 best:\n2, 3, 1\nEnjoy!", c))
+        assertEquals(listOf("bbbbbbbbbbb", "aaaaaaaaaaa"), Ai.parseOrder("```\n[2,1]\n```", c))
+        assertEquals(listOf("ccccccccccc", "bbbbbbbbbbb"), Ai.parseOrder("Order: 3 then 2", c))
+        assertTrue(Ai.parseOrder("oops", c).isEmpty())
     }
 
     @Test

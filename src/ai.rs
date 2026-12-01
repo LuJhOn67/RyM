@@ -468,7 +468,7 @@ pub async fn chat(s: &Settings, q: Ask, system: &str, user: &str) -> Result<Stri
         let rest_for = match ask(&cur, q, system, user).await {
             Ok(answer) => {
                 if i > 0 {
-                    note(format!("{} · {} {}", status(), models[0], crate::i18n::tr("was busy: another model answered")));
+                    note(format!("{} · {} {}", status(), crate::i18n::iso(&models[0]), crate::i18n::tr("was busy: another model answered")));
                 }
                 return Ok(answer);
             }
@@ -661,7 +661,7 @@ async fn ask(s: &Settings, q: Ask, system: &str, user: &str) -> std::result::Res
         }
         let v: Value = serde_json::from_str(&text)?;
         let answer = v.pointer("/choices/0/message/content").and_then(Value::as_str).ok_or_else(|| AskError::Other(anyhow!("no answer in the reply")))?.to_string();
-        note(format!("{} · {} · {:.1} s", s.provider.name(), s.model, started.elapsed().as_secs_f32()));
+        note(format!("{} · {} · {:.1} s", s.provider.name(), crate::i18n::iso(&s.model), started.elapsed().as_secs_f32()));
         return Ok(answer);
     }
 }
@@ -708,8 +708,8 @@ impl Drop for Running {
 
 const KINDS_SYSTEM: &str = "Classify each music artist by audio kind. Codes: S=songs/music (any genre or language), \
 H=Husseini (Shia latmiyat, radood, Muharram/Ashura poems), Q=Quran recitation, N=Islamic nasheed (not Husseini), \
-T=talk (podcast, lecture, sermon). Lines are \"n: artist | sample titles\". Reply JSON only, number to code: \
-{\"1\":\"S\",\"2\":\"H\"}; \"?\" if unsure.";
+T=talk (podcast, lecture, sermon). Lines are \"n: artist | sample titles\". Reply in plain text only, one line \
+per artist as number:code, e.g.\n1:H\n2:S\n? if unsure. No JSON, quotes or explanations.";
 
 /// A kind from its one-letter code (or its word, for a model that writes it out).
 pub fn kind_of_code(w: &str) -> Option<Kind> {
@@ -736,21 +736,53 @@ pub fn kinds_lines(artists: &[(String, Vec<String>)]) -> String {
         .join("\n")
 }
 
-/// The model's kind for each artist (as written in `artists`), from `{"1":"H"}`; left out when
-/// it can't tell or the answer is broken.
-pub fn parse_kinds(answer: &str, artists: &[(String, Vec<String>)]) -> HashMap<String, Kind> {
-    let mut out = HashMap::new();
-    let Some(Value::Object(map)) = json_in(answer) else { return out };
-    for (key, code) in map {
-        let Some(code) = code.as_str() else { continue };
-        let Some(kind) = kind_of_code(code) else { continue };
-        // By number ("1"), or by name for a model that answers with the names.
-        let at = key.trim().parse::<usize>().ok().and_then(|n| n.checked_sub(1)).filter(|n| *n < artists.len()).or_else(|| artists.iter().position(|(a, _)| a.eq_ignore_ascii_case(key.trim())));
-        if let Some(i) = at {
-            out.insert(artists[i].0.clone(), kind);
+/// Every `number:word` pair in a text, in order ("1:H", "2: S", "\"3\":\"Q\"", "4 = talk"),
+/// whatever is around them: other words, code fences, JSON's quotes and braces.
+fn number_words(text: &str) -> Vec<(usize, String)> {
+    let c: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < c.len() {
+        // A number that starts here (not the end of a word or a longer number).
+        if !c[i].is_ascii_digit() || (i > 0 && c[i - 1].is_alphanumeric()) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < c.len() && c[i].is_ascii_digit() {
+            i += 1;
+        }
+        let n: usize = c[start..i].iter().collect::<String>().parse().unwrap_or(0);
+        let mut j = i;
+        while j < c.len() && matches!(c[j], ' ' | '"' | '\'') {
+            j += 1;
+        }
+        if j >= c.len() || !matches!(c[j], ':' | '=' | '-' | ')' | '.') {
+            continue;
+        }
+        j += 1;
+        while j < c.len() && matches!(c[j], ' ' | '"' | '\'' | '*') {
+            j += 1;
+        }
+        let word = j;
+        while j < c.len() && (c[j].is_alphabetic() || c[j] == '\'' || c[j] == '?') {
+            j += 1;
+        }
+        if j > word {
+            out.push((n, c[word..j].iter().collect()));
+            i = j;
         }
     }
     out
+}
+
+/// The model's kind for each artist (as written in `artists`), from its `1:H` lines; an artist
+/// is left out when it can't tell, and anything else in the answer is passed over.
+pub fn parse_kinds(answer: &str, artists: &[(String, Vec<String>)]) -> HashMap<String, Kind> {
+    number_words(answer)
+        .into_iter()
+        .filter_map(|(n, code)| Some((artists.get(n.checked_sub(1)?)?.0.clone(), kind_of_code(&code)?)))
+        .collect()
 }
 
 /// Asks the kind of up to 30 artists at once.
@@ -823,7 +855,8 @@ pub async fn learn_kinds(tracks: Vec<Track>) {
 
 const ORDER_SYSTEM: &str = "Order the candidate songs to follow the playing song: same mood and language first, \
 smooth flow, never the same artist twice in a row, nothing played lately, leave out songs that don't fit. \
-Reply JSON only: an array of candidate numbers, best first, at most 15, e.g. [3,1,2].";
+Reply in plain text only: one line of candidate numbers, best first, comma-separated, at most 15, e.g. \
+3,1,5,2,4. No JSON or explanations.";
 
 fn line(t: &Track) -> String {
     let title: String = t.title.chars().take(60).collect();
@@ -834,25 +867,18 @@ fn line(t: &Track) -> String {
 /// How many coming songs one question orders.
 pub const ORDER_BATCH: usize = 15;
 
-/// The ids in the model's order, from an array of candidate numbers (or ids, or `{"order":[..]}`);
-/// only candidates given, each once.
+/// The ids in the model's order, from its line of candidate numbers ("3,1,5"): the line that
+/// holds only numbers (commas, spaces, brackets around them are fine), else every number in the
+/// answer. Only candidates given, each once.
 pub fn parse_order(answer: &str, candidates: &[Track]) -> Vec<String> {
-    let list = match json_in(answer) {
-        Some(Value::Object(m)) => m.get("order").or_else(|| m.values().find(|v| v.is_array())).cloned().unwrap_or(Value::Null),
-        Some(v @ Value::Array(_)) => v,
-        _ => Value::Null,
-    };
+    let only_numbers = answer.lines().find(|l| l.chars().any(|c| c.is_ascii_digit()) && l.chars().all(|c| c.is_ascii_digit() || " ,;[]().\"".contains(c)));
     let mut seen = std::collections::HashSet::new();
-    list.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| {
-            let n = v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()));
-            match n {
-                Some(n) => candidates.get((n as usize).checked_sub(1)?).map(|t| t.video_id.clone()),
-                None => v.as_str().filter(|id| candidates.iter().any(|t| t.video_id == *id)).map(str::to_string),
-            }
-        })
+    only_numbers
+        .unwrap_or(answer)
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|w| w.parse::<usize>().ok())
+        .filter_map(|n| candidates.get(n.checked_sub(1)?))
+        .map(|t| t.video_id.clone())
         .filter(|id| seen.insert(id.clone()))
         .collect()
 }
@@ -994,22 +1020,27 @@ mod tests {
     fn kinds_go_as_numbered_lines_and_come_back_as_codes() {
         let asked = vec![("Basim Karbalaei".to_string(), vec!["Ya Hussain".to_string()]), ("TV Girl".to_string(), vec![]), ("Mishary".to_string(), vec![])];
         assert_eq!(kinds_lines(&asked), "1: Basim Karbalaei | Ya Hussain\n2: TV Girl\n3: Mishary");
-        let got = parse_kinds("```json\n{\"1\":\"H\",\"2\":\"S\",\"3\":\"?\",\"9\":\"Q\"}\n```", &asked);
+        let got = parse_kinds("1:H\n2: S\n3:?\n9:Q", &asked);
         assert_eq!(got.get("Basim Karbalaei"), Some(&Kind::Husseini));
         assert_eq!(got.get("TV Girl"), Some(&Kind::Songs));
         assert_eq!(got.len(), 2, "unsure and out-of-range numbers are left out");
-        // A model that writes names and words is still read.
-        assert_eq!(parse_kinds("{\"tv girl\": \"songs\"}", &asked).get("TV Girl"), Some(&Kind::Songs));
-        assert!(parse_kinds("not json", &asked).is_empty());
+        // Stray words, fences, one line, JSON, or the words written out: the pairs are still read.
+        let got = parse_kinds("Sure! Here you go:\n```\n1:H, 2:S\n3: quran\n```\nHope that helps.", &asked);
+        assert_eq!(got.len(), 3);
+        assert_eq!(got.get("Mishary"), Some(&Kind::Quran));
+        assert_eq!(parse_kinds("{\"1\":\"H\",\"2\":\"S\"}", &asked).len(), 2);
+        assert!(parse_kinds("I can't tell these 3 artists apart.", &asked).is_empty());
+        assert!(parse_kinds("1: Basim Karbalaei | Ya Hussain", &asked).is_empty(), "the question echoed back is no answer");
     }
 
     #[test]
     fn the_order_comes_back_as_numbers() {
         let c = vec![t("aaaaaaaaaaa", "A", "x"), t("bbbbbbbbbbb", "B", "y"), t("ccccccccccc", "C", "z")];
-        assert_eq!(parse_order("[3, 9, 1, 3]", &c), ["ccccccccccc", "aaaaaaaaaaa"], "out of range and repeats left out");
-        assert_eq!(parse_order("{\"order\": [\"2\"]}", &c), ["bbbbbbbbbbb"]);
-        assert_eq!(parse_order("[\"bbbbbbbbbbb\"]", &c), ["bbbbbbbbbbb"], "ids are read too");
-        assert!(parse_order("{oops", &c).is_empty());
+        assert_eq!(parse_order("3,9,1,3", &c), ["ccccccccccc", "aaaaaaaaaaa"], "out of range and repeats left out");
+        assert_eq!(parse_order("Here are the 3 best:\n2, 3, 1\nEnjoy!", &c), ["bbbbbbbbbbb", "ccccccccccc", "aaaaaaaaaaa"], "the line of numbers, not the words' numbers");
+        assert_eq!(parse_order("```\n[2,1]\n```", &c), ["bbbbbbbbbbb", "aaaaaaaaaaa"]);
+        assert_eq!(parse_order("Order: 3 then 2", &c), ["ccccccccccc", "bbbbbbbbbbb"]);
+        assert!(parse_order("oops", &c).is_empty());
     }
 
     #[test]

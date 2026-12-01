@@ -63,5 +63,5 @@ fun parseDuration(d: String): Float? {
 
 fun fmtTime(secs: Float): String {
     val t = secs.coerceAtLeast(0f).toInt()
-    return "%d:%02d".format(t / 60, t % 60)
+    return com.rymplayer.fmt("%d:%02d", t / 60, t % 60)
 }

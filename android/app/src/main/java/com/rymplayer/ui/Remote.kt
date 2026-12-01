@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rymplayer.AppViewModel
 import com.rymplayer.tr
+import com.rymplayer.Ltr
+import com.rymplayer.fmt
 
 /** The computer heard in the last 12 seconds (the remote's button shows then). */
 fun AppViewModel.pcNearby(now: Long = System.currentTimeMillis()) = player.pc?.takeIf { now - it.at < 12_000 }
@@ -93,21 +95,27 @@ fun RemoteSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                 var drag by remember { mutableFloatStateOf(0f) }
                 val length = pc.duration.coerceAtLeast(1f)
                 Spacer(Modifier.height(12.dp))
-                Slider(
-                    value = if (dragging) drag else (pc.positionNow(now) / length).coerceIn(0f, 1f),
-                    onValueChange = { dragging = true; drag = it },
-                    onValueChangeFinished = { p.remote("seek", drag * length); dragging = false },
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(clock(if (dragging) drag * length else pc.positionNow(now)), color = Dim, fontSize = 12.sp)
-                    Text(clock(pc.duration), color = Dim, fontSize = 12.sp)
+                Ltr {
+                    Slider(
+                        value = if (dragging) drag else (pc.positionNow(now) / length).coerceIn(0f, 1f),
+                        onValueChange = { dragging = true; drag = it },
+                        onValueChangeFinished = { p.remote("seek", drag * length); dragging = false },
+                    )
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    IconButton({ p.remote("prev") }) { Icon(Icons.Default.SkipPrevious, tr("Previous"), Modifier.size(34.dp)) }
-                    FilledIconButton({ p.remote("toggle") }, Modifier.size(64.dp)) {
-                        Icon(if (pc.playing) Icons.Default.Pause else Icons.Default.PlayArrow, tr("Play / pause"), Modifier.size(36.dp))
+                Ltr {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(clock(if (dragging) drag * length else pc.positionNow(now)), color = Dim, fontSize = 12.sp)
+                        Text(clock(pc.duration), color = Dim, fontSize = 12.sp)
                     }
-                    IconButton({ p.remote("next") }) { Icon(Icons.Default.SkipNext, tr("Next"), Modifier.size(34.dp)) }
+                }
+                Ltr {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                        IconButton({ p.remote("prev") }) { Icon(Icons.Default.SkipPrevious, tr("Previous"), Modifier.size(34.dp)) }
+                        FilledIconButton({ p.remote("toggle") }, Modifier.size(64.dp)) {
+                            Icon(if (pc.playing) Icons.Default.Pause else Icons.Default.PlayArrow, tr("Play / pause"), Modifier.size(36.dp))
+                        }
+                        IconButton({ p.remote("next") }) { Icon(Icons.Default.SkipNext, tr("Next"), Modifier.size(34.dp)) }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 var vol by remember(pc.device) { mutableFloatStateOf(pc.volume) }
@@ -115,12 +123,14 @@ fun RemoteSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.AutoMirrored.Filled.VolumeUp, tr("Volume"), tint = Dim)
                     Spacer(Modifier.width(8.dp))
-                    Slider(
-                        value = if (moving) vol else pc.volume,
-                        onValueChange = { moving = true; vol = it },
-                        onValueChangeFinished = { p.remote("volume", vol); moving = false },
-                        modifier = Modifier.weight(1f),
-                    )
+                    Ltr {
+                        Slider(
+                            value = if (moving) vol else pc.volume,
+                            onValueChange = { moving = true; vol = it },
+                            onValueChangeFinished = { p.remote("volume", vol); moving = false },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -145,5 +155,5 @@ fun RemoteSheet(vm: AppViewModel, onDismiss: () -> Unit) {
 
 private fun clock(secs: Float): String {
     val s = secs.toInt().coerceAtLeast(0)
-    return "%d:%02d".format(s / 60, s % 60)
+    return fmt("%d:%02d", s / 60, s % 60)
 }

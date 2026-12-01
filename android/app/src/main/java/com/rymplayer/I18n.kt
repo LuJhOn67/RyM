@@ -13,6 +13,37 @@ object I18n {
 
     fun t(en: String): String = if (arabic) AR[en] ?: en else en
 
+    /**
+     * A number with its noun in the app's language; [noun] is the English plural ("songs").
+     * English: "1 song", "5 songs". Arabic by the last two digits: 1 «أغنية», 2 «أغنيتان»,
+     * 3-10 «5 أغانٍ», 11-99 «15 أغنية», and «100 أغنية». Digits stay Western.
+     */
+    fun count(n: Long, noun: String): String {
+        val f = AR_FORMS[noun]
+        return when {
+            arabic && f != null -> arabicCount(n, f)
+            n == 1L -> "1 ${if (noun == "more songs") "more song" else noun.removeSuffix("s")}"
+            else -> "$n ${t(noun)}"
+        }
+    }
+
+    /** Minutes left, as "5 min left" or «باقٍ 5 دقائق». */
+    fun minutesLeft(n: Long): String = if (arabic) "${t("left")} ${count(n, "minutes")}" else "$n ${t("min left")}"
+
+    /** Seconds since, as "5 s ago" or «قبل 5 ث». */
+    fun secondsAgo(n: Long): String = if (arabic) "قبل $n ث" else "$n ${t("s ago")}"
+
+    /**
+     * Text from outside (a title, an artist, a model) set apart with Unicode isolates, so inside an
+     * Arabic sentence its own direction can't flip the punctuation around it.
+     */
+    fun iso(s: String): String = if (arabic) "⁨$s⁩" else s
+
+    /** The locale for dates: Arabic month names when Arabic is on, and always Western digits. */
+    fun dateLocale(): java.util.Locale = java.util.Locale.Builder()
+        .setLocale(if (arabic) java.util.Locale.forLanguageTag("ar") else java.util.Locale.getDefault())
+        .setUnicodeLocaleKeyword("nu", "latn").build()
+
     private val AR = mapOf(
         // pages
         "Home" to "الرئيسية",
@@ -201,11 +232,11 @@ object I18n {
         "Copied" to "نُسخ",
         "No GitHub account? Share sends it with any app (WhatsApp, Telegram, email), or Copy it to paste anywhere." to "لا تملك حساب GitHub؟ «مشاركة» ترسله بأي تطبيق (WhatsApp، Telegram، البريد)، أو «نسخ» للصقه في أي مكان.",
         "Not now" to "ليس الآن",
-        "Network & Parsers" to "الشبكة والمحلّلات",
+        "Network & Parsers" to "الشبكة والمحرك",
         "Song finder" to "باحث الأغاني",
         "Auto (ytmusicapi, built-in when it fails)" to "تلقائي (ytmusicapi، والمدمج عند الفشل)",
         "ytmusicapi only (new)" to "ytmusicapi فقط (الجديد)",
-        "Built-in InnerTube only (rollback)" to "InnerTube المدمج فقط (رجوع)",
+        "Built-in InnerTube only (rollback)" to "InnerTube المدمج فقط (البديل)",
         "Update parsers" to "تحديث المحرك",
         "yt-dlp and ytmusicapi to their newest, saved answers cleared" to "تحديث yt-dlp وytmusicapi لأحدث إصدار ومسح الإجابات المحفوظة",
         "Last fallback" to "البديل الأخير",
@@ -296,7 +327,7 @@ object I18n {
         "This update is signed differently from the RyM on this phone: uninstall RyM, then install the new APK from the release page" to "توقيع هذا التحديث يختلف عن RyM المثبّت: احذف RyM ثم ثبّت ملف APK الجديد من صفحة الإصدار",
         "Prefer lossless (FLAC)" to "فضّل الجودة الكاملة (FLAC)",
         "Looks for the song as FLAC on the Internet Archive first (free and legal); YouTube when it isn't there" to "يدوّر على الأغنية كـ FLAC بأرشيف الإنترنت أول (مجاني وقانوني)، ويوتيوب إذا ما لگاها",
-        "Animation frame rate" to "معدل الإطارات للحركة",
+        "Animation frame rate" to "حد الفريمات (FPS)",
         "Audio source" to "مصدر الصوت",
         "Skip non-music parts" to "تخطّي الأجزاء غير الموسيقية",
         "SponsorBlock: a music video's intro, talk and outro are skipped" to "SponsorBlock: تُتخطّى مقدمة الكليب والكلام والخاتمة",
@@ -554,8 +585,55 @@ object I18n {
         "Saved to" to "حُفظ في",
         // ---- added by the Arabic audit (2026-12)
         "AI resting after errors" to "الذكاء الاصطناعي متوقف مؤقتاً بعد أخطاء",
+        "left" to "باقٍ",
+        "with points" to "لها نقاط",
+        "this year" to "هذا العام",
     )
 }
 
 /** Shorthand for [I18n.t]. */
 fun tr(en: String): String = I18n.t(en)
+
+/**
+ * Left to right in Arabic too: a song's time, the seekbar, previous / play / next, and the
+ * volume, equalizer and speed sliders.
+ */
+@androidx.compose.runtime.Composable
+fun Ltr(content: @androidx.compose.runtime.Composable () -> Unit) = androidx.compose.runtime.CompositionLocalProvider(
+    androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr,
+    content = content,
+)
+
+/** Shorthand for [I18n.count]. */
+fun countOf(n: Number, noun: String): String = I18n.count(n.toLong(), noun)
+
+/** Shorthand for [I18n.iso]. */
+fun iso(s: String): String = I18n.iso(s)
+
+/** Western digits whatever the phone's language: String.format with Locale.US. */
+fun fmt(pattern: String, vararg args: Any?): String = String.format(java.util.Locale.US, pattern, *args)
+
+/** An Arabic noun's forms for [I18n.count]: one (also the 0 and 100+ form), two, 3-10, 11-99. */
+internal val AR_FORMS = mapOf(
+    "songs" to arrayOf("أغنية", "أغنيتان", "أغانٍ", "أغنية"),
+    "more songs" to arrayOf("أغنية أخرى", "أغنيتان أخريان", "أغانٍ أخرى", "أغنية أخرى"),
+    "artists" to arrayOf("فنان", "فنانان", "فنانين", "فناناً"),
+    "minutes" to arrayOf("دقيقة", "دقيقتان", "دقائق", "دقيقة"),
+    "hours" to arrayOf("ساعة", "ساعتان", "ساعات", "ساعة"),
+    "seconds" to arrayOf("ثانية", "ثانيتان", "ثوانٍ", "ثانية"),
+    "days" to arrayOf("يوم", "يومان", "أيام", "يوماً"),
+    "plays" to arrayOf("مرة", "مرتان", "مرات", "مرة"),
+    "points" to arrayOf("نقطة", "نقطتان", "نقاط", "نقطة"),
+    "views" to arrayOf("مشاهدة", "مشاهدتان", "مشاهدات", "مشاهدة"),
+    "playlists" to arrayOf("قائمة", "قائمتان", "قوائم", "قائمة"),
+    "downloads" to arrayOf("تنزيل", "تنزيلان", "تنزيلات", "تنزيلاً"),
+)
+
+/** [I18n.count] in Arabic, whatever the language setting is (the same rule as the PC's). */
+internal fun arabicCount(n: Long, f: Array<String>): String = when {
+    n == 1L -> f[0]
+    n == 2L -> f[1]
+    n % 100 in 3..10 -> "$n ${f[2]}"
+    n % 100 in 11..99 -> "$n ${f[3]}"
+    else -> "$n ${f[0]}"
+}

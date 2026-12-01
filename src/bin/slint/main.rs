@@ -18,7 +18,7 @@ use rymplayer::api::{Account, Api, LIKED_ID, Link, More, Paged, Playlist, Sugges
 use rymplayer::audio::Audio;
 use rymplayer::player_core as core;
 use rymplayer::config::Config;
-use rymplayer::i18n::{tr, tr_any};
+use rymplayer::i18n::{count, iso, tr, tr_any};
 use rymplayer::likes::Likes;
 use rymplayer::lyrics::Lyrics;
 use rymplayer::queue::Queue;
@@ -1164,7 +1164,7 @@ fn take_from_queue(st: &Shared, i: usize, note: &'static str) {
         }
     }
     render_queue(st);
-    toast(st, &format!("{}: {title}", tr(note)));
+    toast(st, &format!("{}: {}", tr(note), iso(&title)));
     with_app(st, |a| a.set_toast_action(tr("Undo").into()));
 }
 
@@ -1320,7 +1320,7 @@ fn undo_remove(st: &Shared) {
     let title = r.song.title.clone();
     st.borrow_mut().q.put_back(r);
     render_queue(st);
-    toast(st, &format!("{}: {title}", tr("Back in the queue")));
+    toast(st, &format!("{}: {}", tr("Back in the queue"), iso(&title)));
 }
 
 /// Start: sign in with the saved session (or as a guest), the last home feed at once, media
@@ -1717,7 +1717,7 @@ fn show_playlists(st: &Shared) {
             Some(t) => cover(&mut s, t.thumb.as_ref(), CARD_PX),
             None => Image::default(),
         };
-        cards.push(Card { key: "p:liked".into(), title: tr("Liked songs").into(), sub: format!("{} {}", s.liked_tracks.len(), tr("songs")).into(), cover: liked_cover });
+        cards.push(Card { key: "p:liked".into(), title: tr("Liked songs").into(), sub: count(s.liked_tracks.len(), "songs").into(), cover: liked_cover });
         cards.push(Card { key: "p:history".into(), title: tr("History").into(), sub: SharedString::new(), cover: Image::default() });
     }
     // Smart playlists (RaM points): no account needed.
@@ -2082,7 +2082,7 @@ fn set_toggle(st: &Shared, id: &str, on: bool) {
         }
     }
     match id {
-        "arabic" => toast(st, if on { "أعد تشغيل RyM حتى تتغيّر اللغة" } else { "Restart RyM to change the language" }),
+        "arabic" => toast(st, if on { "أعد تشغيل RyM لتغيير اللغة" } else { "Restart RyM to change the language" }),
         "float" => show_float(st, on),
         "desk-widget" => show_desk(st, on),
         "accent" if on => {
@@ -2870,7 +2870,7 @@ fn ram_summary() -> String {
     if sum.tracked == 0 {
         return tr("Nothing learned yet").into();
     }
-    let mut text = format!("{} {}", sum.tracked, tr("songs with points"));
+    let mut text = format!("{} {}", count(sum.tracked, "songs"), tr("with points"));
     if !sum.top_artists.is_empty() {
         text += &format!(" · {}: {}", tr("Top artists"), sum.top_artists.join(", "));
     }
@@ -3546,7 +3546,7 @@ fn song_menu(st: &Shared, action: &str, key: &str) {
         if songs.is_empty() {
             return;
         }
-        toast(st, &format!("{} {} {}…", tr("Downloading"), songs.len(), tr("songs")));
+        toast(st, &format!("{} {}…", tr("Downloading"), count(songs.len(), "songs")));
         post(async move {
             let done = stream::download_many(songs, |b| send(Ev::Batch(b))).await;
             Ev::Batch(done)
@@ -3559,7 +3559,7 @@ fn song_menu(st: &Shared, action: &str, key: &str) {
     {
         rymplayer::ram_points::correct(&t, kind);
         let artist = t.artist.split([',', '&']).next().unwrap_or_default().trim().to_string();
-        toast(st, &format!("{artist}: {}", tr_any(name)));
+        toast(st, &format!("{}: {}", iso(&artist), tr_any(name)));
         return;
     }
     match action {
@@ -3697,7 +3697,7 @@ fn prompt_done(st: &Shared, ok: bool) {
                     for vid in songs {
                         let _ = api.clone().add_to_playlist(p.id.clone(), vid).await;
                     }
-                    Ok::<_, anyhow::Error>(format!("{text}: {n} {}", tr("songs")))
+                    Ok::<_, anyhow::Error>(format!("{}: {}", iso(&text), count(n, "songs")))
                 }
                 .await;
                 Ev::SavedQueue(r)
@@ -4030,12 +4030,19 @@ fn toggle_playback(st: &Shared) {
     }
 }
 
-/// Windows: its own font for the text (Segoe UI, made for screens, with Arabic), sharper than the
-/// bundled Roboto at small sizes. Elsewhere Roboto stays.
+/// The text's font. Arabic: the first of [`rymplayer::i18n::ARABIC_FONTS`] the computer has, so
+/// its letters join cleanly. Otherwise on Windows its own Segoe UI (made for screens), sharper
+/// than the bundled Roboto at small sizes; elsewhere Roboto stays.
 fn windows_font<C: slint::ComponentHandle>(ui: &C)
 where
     for<'a> Ui<'a>: slint::Global<'a, C>,
 {
+    if rymplayer::i18n::is_arabic() {
+        if let Some(f) = rymplayer::i18n::arabic_font() {
+            ui.global::<Ui>().set_font(f.into());
+            return;
+        }
+    }
     if cfg!(windows) && std::path::Path::new(&std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into())).join("Fonts").join("segoeui.ttf").exists() {
         ui.global::<Ui>().set_font("Segoe UI".into());
     }
@@ -6036,7 +6043,7 @@ fn handle(st: &Shared, ev: Ev) {
                     post(async { Ev::Auth(false, Api::guest().await) });
                 } else {
                     with_app(st, |a| a.set_home_loading(false));
-                    toast(st, &format!("Can't reach YouTube Music: {e}"));
+                    toast(st, &format!("{}: {e}", tr("Can't reach YouTube Music")));
                 }
             }
         }
@@ -6411,7 +6418,7 @@ fn handle(st: &Shared, ev: Ev) {
             Ok(songs) => {
                 let songs: Vec<Track> = songs.into_iter().filter(|t| !t.video_id.is_empty() && t.link.is_none()).collect();
                 if songs.is_empty() {
-                    toast(st, &format!("{}: {title}", tr("No songs in")));
+                    toast(st, &format!("{}: {}", tr("No songs in"), iso(&title)));
                     return;
                 }
                 match what {
@@ -6426,7 +6433,7 @@ fn handle(st: &Shared, ev: Ev) {
                             }
                         }
                         render_queue(st);
-                        toast(st, &format!("{}: {title}", tr("Plays next")));
+                        toast(st, &format!("{}: {}", tr("Plays next"), iso(&title)));
                     }
                     _ => {
                         let mut start = false;
@@ -6440,11 +6447,11 @@ fn handle(st: &Shared, ev: Ev) {
                         if start && let Some(c) = st.borrow().q.current {
                             play_at(st, c);
                         }
-                        toast(st, &format!("{}: {title}", tr("Added to queue")));
+                        toast(st, &format!("{}: {}", tr("Added to queue"), iso(&title)));
                     }
                 }
             }
-            Err(e) => toast(st, &format!("{}: {e}", title)),
+            Err(e) => toast(st, &format!("{}: {e}", iso(&title))),
         },
         Ev::Radio(result) => {
             st.borrow_mut().radio_pending = false;
@@ -6640,7 +6647,7 @@ fn handle(st: &Shared, ev: Ev) {
             }
         }
         Ev::SavedQueue(Err(e)) => toast(st, &format!("{}: {e}", tr("Couldn't save"))),
-        Ev::AddedTo(title, Ok(())) => toast(st, &format!("{} {title}", tr("Added to"))),
+        Ev::AddedTo(title, Ok(())) => toast(st, &format!("{} {}", tr("Added to"), iso(&title))),
         Ev::AddedTo(_, Err(e)) => toast(st, &format!("{}: {e}", tr("Couldn't add"))),
         Ev::History(Ok(history)) => {
             // Recently played on top of Home follows the account's history (plays from the phone too).
@@ -6857,7 +6864,7 @@ fn handle(st: &Shared, ev: Ev) {
                 s.device_eq.changed(&mut s.config);
                 s.config.save();
             }
-            toast(st, &format!("AutoEq: {name}"));
+            toast(st, &format!("AutoEq: {}", iso(&name)));
             fill_settings(st);
         }
         Ev::AutoEq(Err(e)) => toast(st, &e.to_string()),
@@ -6931,9 +6938,15 @@ fn render_sample(out: &str, page: i32, theme_index: i32) {
     let ui = AppWindow::new().expect("window");
     let app = ui.global::<App>();
     ui.global::<Theme>().set_index(theme_index);
-    windows_font(&ui);
     // Extra words after the page: a color theme's name, "vinyl", "aurora".
     let extras: Vec<String> = std::env::args().skip_while(|a| a != "--render").skip(4).collect();
+    // "arabic": the Arabic words and the layout turned around.
+    let arabic = extras.iter().any(|e| e == "arabic");
+    if arabic {
+        rymplayer::i18n::set_arabic(true);
+        ui.global::<Ui>().set_rtl(true);
+    }
+    windows_font(&ui);
     let preset = extras.iter().find_map(|e| rymplayer::themes::preset(e));
     paint(&ui.global::<Theme>(), preset.as_ref());
     ui.global::<Theme>().set_vinyl(extras.iter().any(|e| e == "vinyl"));
@@ -6944,8 +6957,14 @@ fn render_sample(out: &str, page: i32, theme_index: i32) {
     ui.global::<Theme>().set_liquid(if extras.iter().any(|e| e == "liquid2") { 2 } else if extras.iter().any(|e| e == "liquid1") { 1 } else { 0 });
     // "toast": the notice with its Undo button.
     if extras.iter().any(|e| e == "toast") {
-        app.set_toast("Removed from the queue: Paper Moons".into());
-        app.set_toast_action("Undo".into());
+        if arabic {
+            // A Latin title with brackets inside an Arabic sentence, set apart.
+            app.set_toast(format!("{}: {}", tr("Added to queue"), iso("Numb (Live) - Linkin Park")).into());
+            app.set_toast_action(tr("Undo").into());
+        } else {
+            app.set_toast("Removed from the queue: Paper Moons".into());
+            app.set_toast_action("Undo".into());
+        }
     }
     ui.global::<Theme>().set_energy(0.6);
     ui.global::<Theme>().set_vu_l(0.62);
