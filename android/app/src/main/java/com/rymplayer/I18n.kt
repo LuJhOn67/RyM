@@ -234,7 +234,7 @@ object I18n {
         "Not now" to "ليس الآن",
         "Network & Parsers" to "الشبكة والمحرك",
         "Song finder" to "باحث الأغاني",
-        "Auto (ytmusicapi, built-in when it fails)" to "تلقائي (ytmusicapi، والمدمج عند الفشل)",
+        "Auto (built-in, ytmusicapi when it fails)" to "تلقائي (المدمج، وytmusicapi عند الفشل)",
         "ytmusicapi only (new)" to "ytmusicapi فقط (الجديد)",
         "Built-in InnerTube only (rollback)" to "InnerTube المدمج فقط (البديل)",
         "Update parsers" to "تحديث المحرك",

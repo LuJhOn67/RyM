@@ -117,7 +117,7 @@ settings and plugins.
 - **Settings → Network & Parsers:**
   - **Song finder:** Auto (ytmusicapi, the built-in one when it fails), ytmusicapi only, or the built-in one only (the rollback).
   - **Update parsers:** brings yt-dlp and ytmusicapi to their newest and clears saved answers.
-- On the PC it runs on your Python and installs ytmusicapi by itself the first time. On the phone it comes with the app.
+- On the PC it runs on your Python and installs ytmusicapi by itself the first time. On the phone it comes with the app, and Auto asks the built-in engine first: ytmusicapi (Python) starts only when that fails, which saves memory and battery.
 
 **Your sign-in stays yours**
 - **Windows:** your Google sign-in is encrypted with DPAPI, tied to your Windows account. Copied to another PC or opened from another Windows account, it can't be read.
@@ -275,7 +275,7 @@ cd android && ./gradlew assembleRelease                                         
 - **الإعدادات ← الشبكة والمحرك:**
   - **باحث الأغاني:** تلقائي (ytmusicapi، والمدمج حين يفشل)، أو ytmusicapi فقط، أو المدمج فقط (للرجوع إلى القديم).
   - **تحديث المحرك:** يحدّث yt-dlp وytmusicapi إلى أحدث نسخة ويمسح الإجابات المحفوظة.
-- على الحاسوب يعمل على Python الموجودة لديك ويثبّت ytmusicapi وحده أول مرة، وعلى الهاتف يأتي مع التطبيق.
+- على الحاسوب يعمل على Python الموجودة لديك ويثبّت ytmusicapi وحده أول مرة، وعلى الهاتف يأتي مع التطبيق، و«تلقائي» يسأل المحرك المدمج أولًا ولا يشغّل ytmusicapi (Python) إلا عند فشله، فيوفّر الذاكرة والبطارية.
 
 **تسجيل دخولك يبقى لك**
 - **ويندوز:** يُشفَّر تسجيل دخول Google بتقنية DPAPI ويرتبط بحساب ويندوز الخاص بك، فلا يُقرأ إن نُسخ إلى حاسوب آخر أو فُتح من حساب ويندوز آخر.

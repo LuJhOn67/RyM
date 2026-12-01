@@ -14,9 +14,17 @@ class YtMusicApiTest {
     @Test
     fun autoFallsBack() = runBlocking {
         YtMusicApi.useEngine(YtMusicApi.Engine.Auto)
-        assertEquals(listOf(1), run({ error("parser broke") }, listOf(1)))
-        assertEquals("an empty answer counts as a failure", listOf(2), run({ emptyList() }, listOf(2)))
-        assertEquals(listOf(3), run({ listOf(3) }, listOf(4)))
+        // The built-in engine first: ytmusicapi (Python) isn't even started when it answers.
+        assertEquals(listOf(1), run({ error("never asked") }, listOf(1)))
+        assertEquals("the built-in answer wins", listOf(4), run({ listOf(3) }, listOf(4)))
+        assertEquals("nothing built-in: ytmusicapi", listOf(3), run({ listOf(3) }, emptyList()))
+        assertEquals("both empty: empty", emptyList<Int>(), run({ emptyList() }, emptyList()))
+        assertEquals("ytmusicapi down: the built-in (empty) answer", emptyList<Int>(), run({ error("down") }, emptyList()))
+        assertEquals(
+            "built-in broke: ytmusicapi",
+            listOf(5),
+            YtMusicApi.hybrid("test", { it.isNotEmpty() }, { listOf(5) }) { error("built-in broke") },
+        )
         YtMusicApi.useEngine(YtMusicApi.Engine.Builtin)
         assertEquals("rollback skips ytmusicapi", listOf(4), run({ listOf(3) }, listOf(4)))
         YtMusicApi.useEngine(YtMusicApi.Engine.YtMusicApi)

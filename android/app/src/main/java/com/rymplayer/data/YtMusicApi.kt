@@ -22,8 +22,11 @@ import org.json.JSONObject
  */
 object YtMusicApi {
     enum class Engine(val label: String) {
-        /** ytmusicapi first, the built-in engine when it fails or finds nothing. */
-        Auto("Auto (ytmusicapi, built-in when it fails)"),
+        /**
+         * The built-in engine first (native and quick), ytmusicapi when it fails or finds nothing:
+         * Python then starts only when it's needed, not each time RyM opens.
+         */
+        Auto("Auto (built-in, ytmusicapi when it fails)"),
         YtMusicApi("ytmusicapi only (new)"),
         /** The rollback, when a YouTube change breaks ytmusicapi. */
         Builtin("Built-in InnerTube only (rollback)"),
@@ -56,47 +59,40 @@ object YtMusicApi {
         ctx.getSharedPreferences("rym", Context.MODE_PRIVATE).edit().putInt("music_engine", e.ordinal).apply()
     }
 
-    /** Runs [new] (ytmusicapi) and/or [builtin] as the engine setting says. */
-    /**
-     * Like [hybrid], for searches: in Auto both engines are asked at once and the first answer with
-     * results is taken (the built-in one is about twice as fast); a first answer without results
-     * waits for the other. The same as the PC's.
-     */
-    suspend fun <T> fastest(what: String, found: (T) -> Boolean, new: suspend () -> T, builtin: suspend () -> T): T = when (engine) {
-        Engine.Builtin -> builtin()
-        Engine.YtMusicApi -> new()
-        Engine.Auto -> kotlinx.coroutines.coroutineScope {
-            val b = async { runCatching { builtin() } }
-            val n = async { runCatching { new() } }
-            val (first, other) = kotlinx.coroutines.selects.select<Pair<Result<T>, kotlinx.coroutines.Deferred<Result<T>>>> {
-                b.onAwait { it to n }
-                n.onAwait { it to b }
-            }
-            val got = first.getOrNull()
-            if (got != null && found(got)) {
-                other.cancel()
-                got
-            } else {
-                first.exceptionOrNull()?.takeIf { other === b }?.let { e -> lastFailure = "$what: ${e.message}" }
-                val second = other.await()
-                second.getOrNull()?.takeIf(found) ?: got ?: second.getOrThrow()
-            }
-        }
-    }
+    /** Searches: the same as [hybrid] (the built-in engine was the quicker one anyway). */
+    suspend fun <T> fastest(what: String, found: (T) -> Boolean, new: suspend () -> T, builtin: suspend () -> T): T = hybrid(what, found, new, builtin)
 
+    /**
+     * Runs [builtin] and/or [new] (ytmusicapi) as the engine setting says. Auto: the built-in
+     * engine first; ytmusicapi only when that fails or finds nothing (then its answer, or the
+     * built-in one's if ytmusicapi fails too).
+     */
     suspend fun <T> hybrid(what: String, found: (T) -> Boolean, new: suspend () -> T, builtin: suspend () -> T): T = when (engine) {
         Engine.Builtin -> builtin()
         Engine.YtMusicApi -> new()
-        Engine.Auto -> try {
-            val v = new()
-            if (found(v)) v else builtin()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            lastFailure = "$what: ${e.message}"
-            // (Not in plain JVM tests, where Android's Log isn't there.)
-            runCatching { android.util.Log.w("RyM", "ytmusicapi: $what fell back to the built-in engine: ${e.message}") }
-            builtin()
+        Engine.Auto -> {
+            val first = try {
+                builtin()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastFailure = "$what: ${e.message}"
+                // (Not in plain JVM tests, where Android's Log isn't there.)
+                runCatching { android.util.Log.w("RyM", "built-in engine: $what fell back to ytmusicapi: ${e.message}") }
+                null
+            }
+            if (first != null && found(first)) {
+                first
+            } else {
+                try {
+                    val v = new()
+                    if (found(v) || first == null) v else first
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    first ?: throw e
+                }
+            }
         }
     }
 

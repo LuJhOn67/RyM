@@ -139,7 +139,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         com.rymplayer.playback.Streams.connections = prefs.getInt("dl_connections", 8)
         com.rymplayer.playback.Streams.pieceMb = prefs.getInt("dl_piece_mb", 0)
         val cookie = com.rymplayer.data.SecureCookie.read(prefs)
-        if (cookie != null) start(cookie) else signedIn = false
+        // A guest last time is a guest again (the welcome screen showed at every start).
+        if (cookie != null) start(cookie) else if (prefs.getBoolean("guest", false)) guest() else signedIn = false
         player.onTrackChanged = ::loadLyrics
         followLyrics()
         feedHub()
@@ -1101,10 +1102,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun guest() = start(null).also { signedIn = true }
+    fun guest() {
+        prefs.edit().putBoolean("guest", true).apply()
+        start(null)
+        signedIn = true
+    }
 
     fun signOut() {
         com.rymplayer.data.SecureCookie.write(prefs, null)
+        prefs.edit().remove("guest").apply()
         // Forget the sign-in page's Google session too, so the next sign-in can pick another account.
         android.webkit.CookieManager.getInstance().removeAllCookies(null)
         player.stop()
