@@ -400,7 +400,7 @@ object I18n {
         "Order Up next" to "يرتّب التالي",
         "The songs RaM points picked, in the order that fits what's playing" to "الأغاني اللي اختارها RaM points، بالترتيب اللي يناسب اللي يشتغل",
         "AI picks on the home page" to "اختيارات الذكاء الاصطناعي بالرئيسية",
-        "A shelf of songs for your taste (asked every 6 hours)" to "رف أغاني على ذوقك (يتحدّث كل 6 ساعات)",
+        "A shelf of songs for your taste (asked every 12 hours)" to "رف أغاني على ذوقك (يتحدّث كل 12 ساعة)",
         "Test the AI" to "جرّب الذكاء الاصطناعي",
         "was busy: another model answered" to "جان مزدحم، وجاوب موديل ثاني",
         "Automatic" to "تلقائي",

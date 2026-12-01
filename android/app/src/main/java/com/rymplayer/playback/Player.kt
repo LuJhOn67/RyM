@@ -594,6 +594,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
     private fun askAiOrder(added: List<Track>) {
         if (added.size < 3 || !com.rymplayer.data.Ai.wants(context, "up_next")) return
         val s = com.rymplayer.data.Ai.settings(context) ?: return
+        if (!com.rymplayer.data.Ai.mayOrder()) return
         val now = current ?: return
         val recent = queue.take(index.coerceAtLeast(0)).asReversed().take(15)
         scope.launch {

@@ -134,6 +134,23 @@ pub fn settings() -> Option<Settings> {
 
 // ---------------------------------------------------------------- the model
 
+/// The provider's models, kept 10 minutes (trying model after model doesn't read the list each time).
+static LISTED: Mutex<Option<(String, Vec<String>, Instant)>> = Mutex::new(None);
+
+async fn models_kept(s: &Settings) -> Result<Vec<String>> {
+    if let Some((p, ids, at)) = LISTED.lock().ok().and_then(|g| g.clone())
+        && p == s.provider.name()
+        && at.elapsed() < Duration::from_secs(600)
+    {
+        return Ok(ids);
+    }
+    let ids = models(s).await?;
+    if let Ok(mut g) = LISTED.lock() {
+        *g = Some((s.provider.name().to_string(), ids.clone(), Instant::now()));
+    }
+    Ok(ids)
+}
+
 /// The provider's models (`GET <base>/models`), their ids as the chat wants them.
 pub async fn models(s: &Settings) -> Result<Vec<String>> {
     let mut req = http().get(format!("{}/models", s.base));
@@ -242,7 +259,7 @@ async fn resolved(s: &Settings, avoid: Option<&str>) -> Result<Settings> {
         return Ok(s.clone());
     }
     let mut out = s.clone();
-    match models(s).await {
+    match models_kept(s).await {
         Ok(ids) => {
             let free: Vec<String> = ids.iter().filter(|id| Some(id.as_str()) != avoid && !busy.contains(id)).cloned().collect();
             if let Some(m) = choose(s.provider, &free) {
@@ -262,7 +279,8 @@ async fn resolved(s: &Settings, avoid: Option<&str>) -> Result<Settings> {
     Ok(out)
 }
 
-/// Models the provider said were too busy (503 "high demand"), until when: left alone 10 minutes.
+/// Models left alone for a while, until when: busy (10 minutes), out of their free limit (until
+/// it comes back, as the provider says), or gone.
 static BUSY: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
 const BUSY_FOR: Duration = Duration::from_secs(10 * 60);
 
@@ -272,11 +290,34 @@ fn busy_now() -> Vec<String> {
     b.iter().map(|(m, _)| m.clone()).collect()
 }
 
-fn mark_busy(model: &str) {
+fn mark_busy(model: &str, for_: Duration) {
     if let Ok(mut b) = BUSY.lock() {
         b.retain(|(m, _)| m != model);
-        b.push((model.to_string(), Instant::now() + BUSY_FOR));
+        b.push((model.to_string(), Instant::now() + for_));
     }
+}
+
+/// The answer says the free limit is used up (429, quota, rate limit).
+fn model_limited(code: u16, why: &str) -> bool {
+    let w = why.to_lowercase();
+    code == 429 || ["quota", "rate limit", "rate_limit", "resource_exhausted", "resource exhausted", "too many requests"].iter().any(|x| w.contains(x))
+}
+
+/// How long until the limit comes back: the provider's own "retry in 43.2s", else a day's limit
+/// 6 hours, a minute's 1 minute.
+fn limit_wait(why: &str) -> Duration {
+    let w = why.to_lowercase();
+    for key in ["retry in ", "retrydelay\":\"", "retrydelay\": \"", "try again in "] {
+        if let Some(at) = w.find(key) {
+            let num: String = w[at + key.len()..].chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+            if let Ok(secs) = num.parse::<f64>() {
+                let unit = w[at + key.len() + num.len()..].trim_start();
+                let secs = if unit.starts_with('m') && !unit.starts_with("ms") { secs * 60.0 } else if unit.starts_with('h') { secs * 3600.0 } else { secs };
+                return Duration::from_secs_f64(secs.clamp(1.0, 24.0 * 3600.0) + 1.0);
+            }
+        }
+    }
+    if ["per day", "perday", "daily", "per_day"].iter().any(|x| w.contains(x)) { Duration::from_secs(6 * 3600) } else { Duration::from_secs(60) }
 }
 
 /// The provider's answer says the model is busy for now (overloaded, high demand), not gone.
@@ -333,38 +374,74 @@ fn http() -> &'static reqwest::Client {
     C.get_or_init(|| reqwest::Client::builder().timeout(Duration::from_secs(60)).connect_timeout(Duration::from_secs(10)).build().unwrap_or_default())
 }
 
-/// One question: the model's answer as text. Automatic: when the provider says the model is
-/// gone, another is picked from its list and asked once more.
+/// One question: the model's answer as text. Automatic: a model that's gone, busy or out of its
+/// free limit is left alone for a while and the next fitting one is asked (up to 4); each of a
+/// provider's models has its own free limit, so they last longer together. A model picked by hand
+/// is asked once more after a moment.
 pub async fn chat(s: &Settings, system: &str, user: &str) -> Result<String> {
-    let first = resolved(s, None).await?;
-    match ask(&first, system, user).await {
-        Err(Gone(code, why)) if s.auto => {
-            forget_auto();
-            let again = resolved(s, Some(&first.model)).await.map_err(|_| anyhow!("{} {code}: {why}", s.provider.name()))?;
-            ask(&again, system, user).await.map_err(|e| e.into())
+    let mut first_model = String::new();
+    let mut last: Option<anyhow::Error> = None;
+    let mut avoid: Option<String> = None;
+    for attempt in 0..4 {
+        let cur = match resolved(s, avoid.as_deref()).await {
+            Ok(c) => c,
+            Err(e) => return Err(last.unwrap_or(e)),
+        };
+        if attempt > 0 && cur.model == first_model {
+            break;
         }
-        // Busy for now (a new model's first days): automatic goes to the next fitting model and
-        // leaves this one 10 minutes; a model picked by hand is asked once more after a moment.
-        Err(AskError::Busy(code, why)) => {
-            if s.auto {
-                mark_busy(&first.model);
-                let again = resolved(s, Some(&first.model)).await.map_err(|_| anyhow!("{} {code}: {why}", s.provider.name()))?;
-                let answer = ask(&again, system, user).await.map_err(|e| anyhow!("{}: {why}; {}", first.model, anyhow::Error::from(e)))?;
-                note(format!("{} · {} {}", status(), first.model, crate::i18n::tr("was busy: another model answered")));
-                Ok(answer)
-            } else {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                ask(&first, system, user).await.map_err(|e| e.into())
+        if attempt == 0 {
+            first_model = cur.model.clone();
+        }
+        let rest = match ask(&cur, system, user).await {
+            Ok(answer) => {
+                if attempt > 0 {
+                    note(format!("{} · {first_model} {}", status(), crate::i18n::tr("was busy: another model answered")));
+                }
+                return Ok(answer);
             }
-        }
-        r => r.map_err(|e| e.into()),
+            Err(AskError::Other(e)) => return Err(e),
+            Err(Gone(code, why)) => {
+                if !s.auto {
+                    return Err(anyhow!("{} {code}: {why}", s.provider.name()));
+                }
+                forget_auto();
+                last = Some(anyhow!("{}: {why}", cur.model));
+                Duration::from_secs(24 * 3600)
+            }
+            Err(AskError::Busy(code, why)) => {
+                if !s.auto {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    return ask(&cur, system, user).await.map_err(|e| e.into());
+                }
+                last = Some(if code > 0 { anyhow!("{} {code}: {why}", cur.model) } else { anyhow!("{}: {why}", cur.model) });
+                BUSY_FOR
+            }
+            Err(AskError::Limited(why)) => {
+                let wait = limit_wait(&why);
+                if !s.auto {
+                    if wait <= Duration::from_secs(20) {
+                        tokio::time::sleep(wait).await;
+                        return ask(&cur, system, user).await.map_err(|e| e.into());
+                    }
+                    return Err(anyhow!("{} 429: {why}", s.provider.name()));
+                }
+                last = Some(anyhow!("{} 429: {why}", cur.model));
+                wait
+            }
+        };
+        mark_busy(&cur.model, rest);
+        avoid = Some(cur.model.clone());
     }
+    Err(last.unwrap_or_else(|| anyhow!("{}: no model to use", s.provider.name())))
 }
 
 /// An error from [`ask`]: the model is gone (code, why), or anything else.
 enum AskError {
     Gone(u16, String),
     Busy(u16, String),
+    /// Out of its free limit (the provider's words, with when it comes back).
+    Limited(String),
     Other(anyhow::Error),
 }
 use AskError::Gone;
@@ -374,6 +451,7 @@ impl From<AskError> for anyhow::Error {
         match e {
             AskError::Gone(code, why) | AskError::Busy(code, why) if code > 0 => anyhow!("{code}: {why}"),
             AskError::Gone(_, why) | AskError::Busy(_, why) => anyhow!("{why}"),
+            AskError::Limited(why) => anyhow!("429: {why}"),
             AskError::Other(e) => e,
         }
     }
@@ -469,6 +547,9 @@ async fn ask(s: &Settings, system: &str, user: &str) -> std::result::Result<Stri
             return Box::pin(ask_again(s, system, user)).await;
         }
         note(format!("{} {}: {why}", s.provider.name(), code.as_u16()));
+        if model_limited(code.as_u16(), &why) {
+            return Err(AskError::Limited(why));
+        }
         if model_busy(code.as_u16(), &why) {
             return Err(AskError::Busy(code.as_u16(), why));
         }
@@ -576,7 +657,7 @@ pub fn parse_kinds(answer: &str, artists: &[(String, Vec<String>)]) -> HashMap<S
 
 /// Asks the kind of up to 30 artists at once (each with a few of their titles).
 pub async fn kinds(s: &Settings, artists: &[(String, Vec<String>)]) -> Result<HashMap<String, Kind>> {
-    let list: Vec<Value> = artists.iter().take(30).map(|(a, titles)| json!({ "artist": a, "titles": titles })).collect();
+    let list: Vec<Value> = artists.iter().take(50).map(|(a, titles)| json!({ "artist": a, "titles": titles })).collect();
     let answer = chat(s, KINDS_SYSTEM, &serde_json::to_string(&list)?).await?;
     Ok(parse_kinds(&answer, artists))
 }
@@ -588,9 +669,15 @@ pub async fn learn_kinds(tracks: Vec<Track>) {
         return;
     }
     let Some(s) = settings() else { return };
-    let unknown = tokio::task::spawn_blocking(move || crate::ram_points::unknown_for_ai(&tracks, 30)).await.unwrap_or_default();
-    if unknown.is_empty() {
+    let unknown = tokio::task::spawn_blocking(move || crate::ram_points::unknown_for_ai(&tracks, 50)).await.unwrap_or_default();
+    // Fewer questions: when 8 or more are waiting, or 6 hours after the last time.
+    static LAST_KINDS: Mutex<Option<Instant>> = Mutex::new(None);
+    let long_ago = LAST_KINDS.lock().map(|l| l.is_none_or(|t| t.elapsed() > Duration::from_secs(6 * 3600))).unwrap_or(true);
+    if unknown.is_empty() || (unknown.len() < 8 && !long_ago) {
         return;
+    }
+    if let Ok(mut l) = LAST_KINDS.lock() {
+        *l = Some(Instant::now());
     }
     if let Ok(found) = kinds(&s, &unknown).await {
         let asked: Vec<String> = unknown.iter().map(|(a, _)| a.clone()).collect();
@@ -625,6 +712,18 @@ pub fn parse_order(answer: &str, candidates: &[Track]) -> Vec<String> {
         .filter(|id| given.contains(id) && seen.insert(id.to_string()))
         .map(str::to_string)
         .collect()
+}
+
+/// Up next may be put in order now: at most once every 20 minutes (each time songs are added
+/// would use a free limit up fast). True marks this time.
+pub fn may_order() -> bool {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let Ok(mut l) = LAST.lock() else { return false };
+    if l.is_some_and(|t| t.elapsed() < Duration::from_secs(20 * 60)) {
+        return false;
+    }
+    *l = Some(Instant::now());
+    true
 }
 
 /// Up next in the model's order: `candidates` (what RaM points picked), for `now` playing after
@@ -670,7 +769,7 @@ fn picks_path() -> std::path::PathBuf {
 }
 
 /// How long a shelf of picks is kept before the model is asked again.
-const PICKS_FOR: u64 = 6 * 3600;
+const PICKS_FOR: u64 = 12 * 3600;
 
 /// The "AI picks" shelf: asked at most every 6 hours (kept in `ai-picks.json`), each suggestion
 /// found on YouTube Music. Empty when the AI or this help is off, or it fails.
@@ -795,6 +894,10 @@ mod tests {
         assert!(!model_gone(429, "Rate limit reached"));
         assert!(model_busy(503, "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later."));
         assert!(!model_busy(400, "API key not valid"));
+        assert!(model_limited(429, "Resource has been exhausted (e.g. check quota)."));
+        assert_eq!(limit_wait("You exceeded your current quota. Please retry in 43.2s."), Duration::from_secs_f64(44.2));
+        assert_eq!(limit_wait("Quota exceeded for metric: generate_content_free_tier_requests, limit: 250 per day"), Duration::from_secs(6 * 3600));
+        assert_eq!(limit_wait("Rate limit reached. Please try again in 2m30s."), Duration::from_secs(121));
         assert!(refuses_extras("Invalid JSON payload received. Unknown name \"reasoning_effort\": Cannot find field."));
         assert!(!refuses_extras("API key not valid. Please pass a valid API key."));
     }

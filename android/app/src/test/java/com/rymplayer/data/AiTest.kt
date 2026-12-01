@@ -49,6 +49,9 @@ class AiTest {
         assertTrue(!Ai.modelGone(429, "Rate limit reached"))
         assertTrue(Ai.modelBusy(503, "This model is currently experiencing high demand. Please try again later."))
         assertTrue(!Ai.modelBusy(400, "API key not valid"))
+        assertTrue(Ai.modelLimited(429, "Resource has been exhausted (e.g. check quota)."))
+        assertEquals(44_200L, Ai.limitWaitMs("You exceeded your current quota. Please retry in 43.2s."))
+        assertEquals(6 * 3600_000L, Ai.limitWaitMs("Quota exceeded for metric: generate_content_free_tier_requests, limit: 250 per day"))
         assertTrue(Ai.refusesExtras("Invalid JSON payload received. Unknown name \"reasoning_effort\": Cannot find field."))
         assertTrue(!Ai.refusesExtras("API key not valid. Please pass a valid API key."))
     }

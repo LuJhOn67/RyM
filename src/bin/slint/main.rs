@@ -1885,7 +1885,7 @@ fn fill_settings(st: &Shared) {
         field("ai-base", "Address (Custom only)", "Like http://localhost:1234/v1", &c.ai_base),
         switch("ai-kinds", "Tell the kinds apart", "Artists RaM points doesn't know: the AI says songs, Husseini, Quran, nasheeds or talks (your own word still wins)", c.ai_kinds),
         switch("ai-upnext", "Order Up next", "The songs RaM points picked, in the order that fits what's playing", c.ai_up_next),
-        switch("ai-picks", "AI picks on the home page", "A shelf of songs for your taste (asked every 6 hours)", c.ai_picks),
+        switch("ai-picks", "AI picks on the home page", "A shelf of songs for your taste (asked every 12 hours)", c.ai_picks),
         button("ai-test", "Test the AI", {
             let shown = if s.ai_text.is_empty() { rymplayer::ai::status() } else { s.ai_text.clone() };
             let n = rymplayer::ram_points::ai_kind_count();
@@ -3960,6 +3960,9 @@ fn ask_ai_order(st: &Shared, added: &[Track]) {
         return;
     }
     let Some(settings) = rymplayer::ai::settings() else { return };
+    if !rymplayer::ai::may_order() {
+        return;
+    }
     let (now, recent) = {
         let s = st.borrow();
         let Some(now) = s.q.now().cloned() else { return };

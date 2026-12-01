@@ -74,6 +74,14 @@ object Ai {
         }
     }
 
+    /** The provider's models, kept 10 minutes (trying model after model doesn't read the list each time). */
+    @Volatile private var listed: Triple<Provider, List<String>, Long>? = null
+
+    private suspend fun modelsKept(s: Settings): List<String> {
+        listed?.let { (p, ids, at) -> if (p == s.provider && System.currentTimeMillis() - at < 600_000) return ids }
+        return models(s).also { listed = Triple(s.provider, it, System.currentTimeMillis()) }
+    }
+
     /** The ids in a `/models` answer (Gemini writes "models/<id>"; OpenRouter's free ones only). */
     fun modelIds(v: JSONObject, provider: Provider): List<String> {
         val data = v.optJSONArray("data") ?: return emptyList()
@@ -125,7 +133,7 @@ object Ai {
     private suspend fun resolved(ctx: Context?, s: Settings, avoid: String? = null): Settings {
         val busyOnes = busyNow()
         if (!s.auto || ctx == null || (avoid == null && autoModel(ctx, s.provider)?.let { it !in busyOnes } == true)) return s
-        val chosen = runCatching { choose(s.provider, models(s).filter { it != avoid && it !in busyOnes }) }.getOrNull()
+        val chosen = runCatching { choose(s.provider, modelsKept(s).filter { it != avoid && it !in busyOnes }) }.getOrNull()
         if (chosen != null) {
             // A model picked only because the usual one is busy isn't kept as the usual one.
             if (busyOnes.isEmpty()) prefs(ctx).edit().putString("ai_auto_model", chosen).putString("ai_auto_provider", s.provider.name).putLong("ai_auto_at", System.currentTimeMillis()).apply()
@@ -188,26 +196,60 @@ object Ai {
      *  gone, another is picked from its list and asked once more. */
     suspend fun chat(s: Settings, system: String, user: String): String {
         val ctx = appContext
-        val first = resolved(ctx, s)
-        return try {
-            ask(first, system, user)
-        } catch (g: Gone) {
-            if (!s.auto || ctx == null) throw IllegalStateException(g.message)
-            prefs(ctx).edit().remove("ai_auto_at").apply()
-            ask(resolved(ctx, s, first.model), system, user)
-        } catch (b: Busy) {
-            // Busy for now: automatic goes to the next fitting model and leaves this one 10
-            // minutes; a model picked by hand is asked once more after a moment.
-            if (s.auto && ctx != null) {
-                busy[first.model] = System.currentTimeMillis() + 10 * 60_000L
-                val answer = ask(resolved(ctx, s, first.model), system, user)
-                status = "$status · ${first.model} ${com.rymplayer.tr("was busy: another model answered")}"
-                answer
-            } else {
-                delay(3000)
-                ask(first, system, user)
+        var first = ""
+        var avoid: String? = null
+        var last: Exception? = null
+        for (attempt in 0 until 4) {
+            val cur = try { resolved(ctx, s, avoid) } catch (e: Exception) { throw last ?: e }
+            if (attempt > 0 && cur.model == first) break
+            if (attempt == 0) first = cur.model
+            val restMs = try {
+                val answer = ask(cur, system, user)
+                if (attempt > 0) status = "$status · $first ${com.rymplayer.tr("was busy: another model answered")}"
+                return answer
+            } catch (g: Gone) {
+                if (!s.auto || ctx == null) throw IllegalStateException(g.message)
+                prefs(ctx).edit().remove("ai_auto_at").apply()
+                last = g
+                24 * 3600_000L
+            } catch (b: Busy) {
+                if (!s.auto || ctx == null) { delay(3000); return ask(cur, system, user) }
+                last = b
+                10 * 60_000L
+            } catch (l: Limited) {
+                val wait = limitWaitMs(l.message.orEmpty())
+                if (!s.auto || ctx == null) {
+                    if (wait <= 20_000) { delay(wait); return ask(cur, system, user) }
+                    throw IllegalStateException(l.message)
+                }
+                last = l
+                wait
             }
+            busy[cur.model] = System.currentTimeMillis() + restMs
+            avoid = cur.model
         }
+        throw IllegalStateException(last?.message ?: "${s.provider.title}: no model to use")
+    }
+
+    private class Limited(message: String) : Exception(message)
+
+    /** The answer says the free limit is used up (429, quota, rate limit). */
+    fun modelLimited(code: Int, why: String): Boolean {
+        val w = why.lowercase()
+        return code == 429 || listOf("quota", "rate limit", "rate_limit", "resource_exhausted", "resource exhausted", "too many requests").any { it in w }
+    }
+
+    /** How long until the limit comes back (ms): the provider's own "retry in 43.2s", else a
+     *  day's limit 6 hours, a minute's 1 minute. */
+    fun limitWaitMs(why: String): Long {
+        val w = why.lowercase()
+        val m = Regex("""(?:retry in |retrydelay": ?"|try again in )(\d+(?:\.\d+)?)\s*(ms|m|h|s)?""").find(w)
+        if (m != null) {
+            val n = m.groupValues[1].toDouble()
+            val secs = when (m.groupValues[2]) { "m" -> n * 60; "h" -> n * 3600; "ms" -> n / 1000; else -> n }
+            return ((secs.coerceIn(1.0, 86_400.0) + 1) * 1000).toLong()
+        }
+        return if (listOf("per day", "perday", "daily", "per_day").any { it in w }) 6 * 3600_000L else 60_000L
     }
 
     private suspend fun ask(s: Settings, system: String, user: String): String {
@@ -253,6 +295,7 @@ object Ai {
                     // One of the extras refused: never sent to this provider again, and asked at once without.
                     if (extras && r.code == 400 && refusesExtras(why)) return@withContext null
                     status = "${s.provider.title} ${r.code}: $why"
+                    if (modelLimited(r.code, why)) throw Limited(status)
                     if (modelBusy(r.code, why)) throw Busy(status)
                     if (modelGone(r.code, why)) throw Gone(r.code, status)
                     error(status)
@@ -333,12 +376,27 @@ object Ai {
     suspend fun learnKinds(ctx: Context, tracks: List<Track>) {
         if (!wants(ctx, "kinds")) return
         val s = settings(ctx) ?: return
-        val unknown = withContext(Dispatchers.IO) { RamPoints.unknownForAi(RamPoints.load(ctx), tracks, 30) }
-        if (unknown.isEmpty()) return
+        val unknown = withContext(Dispatchers.IO) { RamPoints.unknownForAi(RamPoints.load(ctx), tracks, 50) }
+        // Fewer questions: when 8 or more are waiting, or 6 hours after the last time.
+        val longAgo = System.currentTimeMillis() - lastKinds > 6 * 3600_000L
+        if (unknown.isEmpty() || (unknown.size < 8 && !longAgo)) return
+        lastKinds = System.currentTimeMillis()
         val list = JSONArray()
         for ((a, titles) in unknown) list.put(JSONObject().put("artist", a).put("titles", JSONArray(titles)))
         val found = runCatching { parseKinds(chat(s, KINDS_SYSTEM, list.toString()), unknown) }.getOrNull() ?: return
         withContext(Dispatchers.IO) { RamPoints.learnAiKinds(ctx, unknown.map { it.first }, found) }
+    }
+
+    @Volatile private var lastKinds = 0L
+    @Volatile private var lastOrder = 0L
+
+    /** Up next may be put in order now: at most once every 20 minutes. True marks this time. */
+    @Synchronized
+    fun mayOrder(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastOrder < 20 * 60_000L) return false
+        lastOrder = now
+        return true
     }
 
     // ---------------------------------------------------------------- up next
@@ -391,7 +449,7 @@ object Ai {
         }.take(16)
     }
 
-    private const val PICKS_FOR_MS = 6 * 3600 * 1000L
+    private const val PICKS_FOR_MS = 12 * 3600 * 1000L
 
     /** The "AI picks" shelf: asked at most every 6 hours, each suggestion found on YouTube Music. */
     suspend fun picks(ctx: Context, api: MusicApi): List<Track> {

@@ -840,7 +840,7 @@ private fun AiSettings(vm: AppViewModel) {
     Divider()
     SwitchRow(Icons.Default.Tune, tr("Tell the kinds apart"), tr("Artists RaM points doesn't know: the AI says songs, Husseini, Quran, nasheeds or talks (your own word still wins)"), vm.aiKinds) { vm.toggleAi("kinds") }
     SwitchRow(Icons.Default.Tune, tr("Order Up next"), tr("The songs RaM points picked, in the order that fits what's playing"), vm.aiUpNext) { vm.toggleAi("up_next") }
-    SwitchRow(Icons.Default.AutoAwesome, tr("AI picks on the home page"), tr("A shelf of songs for your taste (asked every 6 hours)"), vm.aiPicks) { vm.toggleAi("picks") }
+    SwitchRow(Icons.Default.AutoAwesome, tr("AI picks on the home page"), tr("A shelf of songs for your taste (asked every 12 hours)"), vm.aiPicks) { vm.toggleAi("picks") }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val sorted = androidx.compose.runtime.remember(vm.aiStatus) { com.rymplayer.data.RamPoints.aiKindCount(ctx) }
     val about = listOf(vm.aiStatus.ifEmpty { com.rymplayer.data.Ai.status }, if (sorted > 0) "${tr("Artists sorted by the AI")}: $sorted" else "", tr("What's sent: song titles and artists only"))

@@ -396,7 +396,7 @@ fn arabic(en: &str) -> Option<&'static str> {
         "Order Up next" => "يرتّب التالي",
         "The songs RaM points picked, in the order that fits what's playing" => "الأغاني اللي اختارها RaM points، بالترتيب اللي يناسب اللي يشتغل",
         "AI picks on the home page" => "اختيارات الذكاء الاصطناعي بالرئيسية",
-        "A shelf of songs for your taste (asked every 6 hours)" => "رف أغاني على ذوقك (يتحدّث كل 6 ساعات)",
+        "A shelf of songs for your taste (asked every 12 hours)" => "رف أغاني على ذوقك (يتحدّث كل 12 ساعة)",
         "Test the AI" => "جرّب الذكاء الاصطناعي",
         "was busy: another model answered" => "جان مزدحم، وجاوب موديل ثاني",
         "Models" => "الموديلات",
