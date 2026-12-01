@@ -231,12 +231,14 @@ private fun Main(vm: AppViewModel) {
                     androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.onGloballyPositioned { com.rymplayer.ui.miniBar = if (vm.player.current == null) androidx.compose.ui.geometry.Rect.Zero else it.boundsInRoot() }) {
                         MiniPlayer(vm, tint)
                     }
+                    val tabs = listOf(Triple(Screen.Home, tr("Home"), Icons.Default.Home), Triple(Screen.Search, tr("Search"), Icons.Default.Search), Triple(Screen.Library, tr("Library"), Icons.Default.LibraryMusic))
+                    // RyM Expressive: a floating pill of icons.
+                    if (vm.expressiveTheme) com.rymplayer.ui.ExpressiveTabBar(vm, tabs, if (glass > 0) androidx.compose.ui.graphics.lerp(Color(0xFF14141C), tint, 0.25f) else null)
                     // RyM YTM: a black bar, the chosen tab in white without a pill behind it.
-                    NavigationBar(
+                    else NavigationBar(
                         modifier = if (glass > 0) Modifier.liquidGlass(tint = androidx.compose.ui.graphics.lerp(Color(0xFF14141C), tint, 0.25f)) else Modifier,
                         containerColor = if (glass > 0) Color.Transparent else if (vm.materialTheme) MaterialTheme.colorScheme.surfaceContainer else if (vm.colors != null) MaterialTheme.colorScheme.surfaceVariant else if (vm.ytmTheme) Color.Black else Color(0xFF111114),
                     ) {
-                        val tabs = listOf(Triple(Screen.Home, tr("Home"), Icons.Default.Home), Triple(Screen.Search, tr("Search"), Icons.Default.Search), Triple(Screen.Library, tr("Library"), Icons.Default.LibraryMusic))
                         val colors = if (!vm.materialTheme && vm.colors == null && vm.ytmTheme) androidx.compose.material3.NavigationBarItemDefaults.colors(
                             selectedIconColor = Color.White,
                             selectedTextColor = Color.White,

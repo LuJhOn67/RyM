@@ -55,7 +55,8 @@ fun LoginScreen(vm: AppViewModel) {
                 Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(48.dp))
             }
             Spacer(Modifier.height(18.dp))
-            Text("RyM", fontSize = 36.sp, fontWeight = FontWeight.Bold)
+            // White on its own dark background, whatever the theme (a light one made it dark).
+            Text("RyM", fontSize = 36.sp, fontWeight = FontWeight.Bold, color = Color.White)
             Text(tr("YouTube Music, your way"), color = Dim)
             Spacer(Modifier.height(36.dp))
             Button({ web = true }, Modifier.fillMaxWidth().height(52.dp)) { Text(tr("Sign in with Google"), fontSize = 16.sp) }

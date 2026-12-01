@@ -69,8 +69,29 @@ object Recent {
             monthMs += ms
             if (artist.isNotEmpty()) edit.putLong("a:$m:$artist", p.getLong("a:$m:$artist", 0L) + ms)
         }
+        // Each day's time too (the week's bars), the last 14 days kept.
+        val d = day()
+        edit.putLong("d:$d", p.getLong("d:$d", 0L) + pending.values.sum())
+        val oldest = day(System.currentTimeMillis() - 14 * 86_400_000L)
+        for (k in p.all.keys) if (k.startsWith("d:") && k.removePrefix("d:") < oldest) edit.remove(k)
         edit.putLong("total", total).putLong("m:$m", monthMs).apply()
         pending.clear()
+    }
+
+    /** A day as yyyy-MM-dd, in the phone's time zone (where its midnight is). */
+    fun day(at: Long = System.currentTimeMillis()): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(at))
+
+    /** The last 7 days' listening, oldest first (day, ms), and every play counted so far. */
+    data class Week(val days: List<Pair<String, Long>>, val plays: Int)
+
+    fun week(ctx: Context): Week {
+        flushListening(ctx)
+        val p = stats(ctx)
+        val now = System.currentTimeMillis()
+        val days = (6 downTo 0).map { back -> day(now - back * 86_400_000L).let { it to p.getLong("d:$it", 0L) } }
+        val plays = prefs(ctx).all.entries.sumOf { (k, v) -> if (k.startsWith("n:")) (v as? Int) ?: 0 else 0 }
+        return Week(days, plays)
     }
 
     /** RyM Wrapped: this year's hours, its artists (most first, with hours) and its busiest month. */

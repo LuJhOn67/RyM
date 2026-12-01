@@ -539,19 +539,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .onFailure { player.message = "${tr("Import colors")}: ${it.message}" }
     }
 
-    /** Classic, then RyM YTM, then RyM Noir, then RyM Material. */
+    /** Classic, then RyM YTM, RyM Noir, RyM Material, then RyM Expressive (Material's colors, its own layout). */
     fun toggleTheme() {
         when {
-            materialTheme -> { materialTheme = false; ytmTheme = false; noirTheme = false }
+            expressiveTheme -> { expressiveTheme = false; materialTheme = false; ytmTheme = false; noirTheme = false }
+            materialTheme -> expressiveTheme = true
             !ytmTheme -> { ytmTheme = true; noirTheme = false }
             !noirTheme -> noirTheme = true
             else -> { ytmTheme = false; noirTheme = false; materialTheme = true }
         }
         getApplication<Application>().getSharedPreferences("rym", Context.MODE_PRIVATE).edit()
-            .putBoolean("theme_ytm", ytmTheme).putBoolean("theme_noir", noirTheme).putBoolean("theme_material", materialTheme).apply()
+            .putBoolean("theme_ytm", ytmTheme).putBoolean("theme_noir", noirTheme).putBoolean("theme_material", materialTheme)
+            .putBoolean("theme_expressive", expressiveTheme).apply()
+        com.rymplayer.ui.expressiveUi = expressiveTheme
     }
 
-    val themeName: String get() = if (materialTheme) "RyM Material" else if (noirTheme) "RyM Noir" else if (ytmTheme) "RyM YTM" else tr("Classic")
+    val themeName: String get() = if (expressiveTheme) "RyM Expressive" else if (materialTheme) "RyM Material" else if (noirTheme) "RyM Noir" else if (ytmTheme) "RyM YTM" else tr("Classic")
 
     // ---------------------------------------------------------------- RyM AI
 
@@ -674,6 +677,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** RyM Material: Material 3's look (the Classic layout), its colors all made from one color. */
     var materialTheme by mutableStateOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getBoolean("theme_material", false))
+        private set
+
+    /**
+     * RyM Expressive: RyM Material's colors with a layout of its own (a floating tab bar, tinted
+     * pills and a week of listening on Home, a player in the cover's colors with big rounded
+     * buttons, card tiles in the Library). On only with RyM Material on.
+     */
+    var expressiveTheme by mutableStateOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).let { it.getBoolean("theme_expressive", false) && it.getBoolean("theme_material", false) }.also { com.rymplayer.ui.expressiveUi = it })
         private set
 
     /** Where its color comes from: "wallpaper" (Android 12 and newer), "cover" (the playing song's) or "color" (picked). */

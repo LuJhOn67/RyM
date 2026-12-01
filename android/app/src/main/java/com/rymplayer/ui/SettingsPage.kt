@@ -431,7 +431,7 @@ fun SettingsPage(vm: AppViewModel) {
                 }
             }
             Section(tr("Theme")) {
-                TapRow(Icons.Default.Palette, tr("Theme"), tr("Classic, RyM YTM (pure black, quick picks and big shelves), RyM Noir (grey tiles, green, a floating player) or RyM Material (Material You, your own colors) · tap to switch"), vm.themeName) { vm.toggleTheme() }
+                TapRow(Icons.Default.Palette, tr("Theme"), tr("Classic, RyM YTM (pure black, quick picks and big shelves), RyM Noir (grey tiles, green, a floating player), RyM Material (Material You, your own colors) or RyM Expressive (Material's colors, rounder and bolder) · tap to switch"), vm.themeName) { vm.toggleTheme() }
                 // RyM Material has its own colors (below); the color themes are for the other layouts.
                 if (vm.materialTheme) MaterialColorSettings(vm)
                 else TapRow(Icons.Default.Palette, tr("Colors"), tr("9 looks · tap to change"), vm.palette.ifEmpty { tr("The layout's own") }, onPrev = { vm.cyclePalette(-1) }) { vm.cyclePalette() }

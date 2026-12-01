@@ -79,6 +79,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -153,7 +154,7 @@ private fun com.rymplayer.data.MaterialColors.Roles.scheme(dark: Boolean): andro
 
 /** RyM Material's scheme: the wallpaper's (Android 12+), the cover's or the picked color's. */
 @Composable
-private fun materialScheme(m: MaterialLook): Pair<androidx.compose.material3.ColorScheme, Boolean> {
+internal fun materialScheme(m: MaterialLook): Pair<androidx.compose.material3.ColorScheme, Boolean> {
     val dark = when (m.mode) { "dark" -> true; "light" -> false; else -> androidx.compose.foundation.isSystemInDarkTheme() }
     val context = LocalContext.current
     // The cover's color is always worked out (so switching to it is instant); used when chosen.
@@ -526,7 +527,12 @@ val liquidBlur: Boolean get() = android.os.Build.VERSION.SDK_INT >= 31 && !animP
  *  words stay clear on bright covers. A cached layer: it redraws only when the cover changes. */
 @Composable
 fun LiquidBackdrop(url: String?, tint: Color) {
-    Box(Modifier.fillMaxSize().background(Color(0xFF0B0B0D))) {
+    // A light RyM Material scheme gets a light backdrop (its own background over the cover), so
+    // its dark words stay clear; every other theme, a dark one.
+    val page = MaterialTheme.colorScheme.background
+    val light = themeMaterial && page.luminance() > 0.5f
+    val base = if (light) page else Color(0xFF0B0B0D)
+    Box(Modifier.fillMaxSize().background(base)) {
         if (liquidBlur && url != null) {
             coil.compose.AsyncImage(
                 model = thumbSized(url, 240), contentDescription = null,
@@ -534,9 +540,9 @@ fun LiquidBackdrop(url: String?, tint: Color) {
                 modifier = Modifier.fillMaxSize().graphicsLayer { alpha = 0.95f }.blur(56.dp),
             )
         } else {
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(tint, androidx.compose.ui.graphics.lerp(tint, Color(0xFF0B0B0D), 0.85f)))))
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(tint, androidx.compose.ui.graphics.lerp(tint, base, 0.85f)))))
         }
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.30f + (1 - liquidK) * 0.25f)))
+        Box(Modifier.fillMaxSize().background(if (light) page.copy(alpha = 0.55f + (1 - liquidK) * 0.2f) else Color.Black.copy(alpha = 0.30f + (1 - liquidK) * 0.25f)))
     }
 }
 

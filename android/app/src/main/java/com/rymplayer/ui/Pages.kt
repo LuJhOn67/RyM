@@ -137,6 +137,8 @@ fun HomePage(vm: AppViewModel) {
                 Text(tr("Play all"), fontWeight = FontWeight.SemiBold)
             }
         }
+        // RyM Expressive: the songs played lately as tinted pills, and the week's listening.
+        if (vm.expressiveTheme) item { ExpressiveHomeTop(vm) }
         if (vm.ytmTheme) {
             itemsIndexed(ytmSections(vm.home), key = { i, _ -> "ytm$i" }) { i, sec -> YtmSection(vm, sec, current, Modifier.appear(sec.name, 60 * i.coerceAtMost(6))) }
             if (vm.loadingMore) item { MoreSpinner() }
@@ -144,9 +146,9 @@ fun HomePage(vm: AppViewModel) {
         }
         itemsIndexed(blocks, key = { i, _ -> i }) { i, b ->
             when (b) {
-                is HomeBlock.Header -> Text(tr(b.name), fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.appear(b.name, 60 * i.coerceAtMost(6)).padding(start = 16.dp, top = 14.dp, bottom = 10.dp))
-                is HomeBlock.Shelf -> LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = CardGap) {
-                    items(b.items) { t -> HomeCard(vm, t) }
+                is HomeBlock.Header -> if (vm.expressiveTheme) ExpressiveHeader(tr(b.name)) else Text(tr(b.name), fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.appear(b.name, 60 * i.coerceAtMost(6)).padding(start = 16.dp, top = 14.dp, bottom = 10.dp))
+                is HomeBlock.Shelf -> LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = if (vm.expressiveTheme) Arrangement.spacedBy(10.dp) else CardGap) {
+                    items(b.items) { t -> if (vm.expressiveTheme) ExpressiveCard(vm, t) else HomeCard(vm, t) }
                 }
                 // The mix: one song per row, so the page grows downward as it goes on.
                 // (The shelf's name is kept in `album`: not shown as the song's album.)
@@ -161,8 +163,20 @@ fun HomePage(vm: AppViewModel) {
 /** "For you" and the button that switches the phone's theme (classic / RyM YTM). */
 @Composable
 private fun HomeTitle(vm: AppViewModel) {
+    if (vm.expressiveTheme) {
+        ExpressiveTitle(tr("For you")) { HomeButtons(vm) }
+        return
+    }
     Row(Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Title(tr("For you"), Modifier.weight(1f))
+        HomeButtons(vm)
+    }
+}
+
+/** Home's buttons: the nearby computer's remote and Mix Tastes, the theme switch, the account. */
+@Composable
+private fun HomeButtons(vm: AppViewModel) {
+    run {
         // The computer playing RyM nearby: its remote.
         if (vm.pcNearby() != null) {
             // Mix Tastes: this phone's top songs and the PC's, in one queue.
@@ -392,7 +406,7 @@ fun LibraryPage(vm: AppViewModel) {
     var naming by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     LazyColumn(contentPadding = pagePadding) {
-        item { Title(tr("Library")) }
+        item { if (vm.expressiveTheme) ExpressiveTitle(tr("Library")) else Title(tr("Library")) }
         item {
             LibraryRow(tr("Settings"), tr("Language, quality, plugins, updates, account"), Brush.linearGradient(listOf(Color(0xFF2D9CFF), Color(0xFF8E44FF))), Icons.Default.Settings) {
                 vm.settingsOpen = true
@@ -451,7 +465,10 @@ fun LibraryPage(vm: AppViewModel) {
             item {
                 LibraryRow(tr("New playlist"), "", Brush.linearGradient(listOf(Color(0xFF3A3A42), Color(0xFF3A3A42))), Icons.AutoMirrored.Filled.PlaylistAdd) { naming = true }
             }
-            items(vm.playlists) { p ->
+            // RyM Expressive: two cards a row, each cover fading into its own color.
+            if (vm.expressiveTheme) items(vm.playlists.chunked(2)) { row ->
+                ExpressivePlaylistPair(row) { p -> vm.open(Screen.Songs(Screen.Kind.Playlist, p.id, p.title)) }
+            } else items(vm.playlists) { p ->
                 Row(
                     Modifier.fillMaxWidth().clickable { vm.open(Screen.Songs(Screen.Kind.Playlist, p.id, p.title)) }.padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -474,6 +491,10 @@ fun LibraryPage(vm: AppViewModel) {
 
 @Composable
 private fun LibraryRow(title: String, sub: String, brush: Brush, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    if (expressiveUi) {
+        ExpressiveRow(title, sub, brush, icon, onClick)
+        return
+    }
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).background(brush), contentAlignment = Alignment.Center) {
             Icon(icon, null, tint = Color.White)

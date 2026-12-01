@@ -244,8 +244,11 @@ fun MiniPlayer(vm: AppViewModel, tint: Color) {
                     Marquee(t.title, 15, FontWeight.SemiBold, Color.White)
                     Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color.White.copy(alpha = 0.72f), fontSize = 13.sp)
                 }
-                PlayPause(vm, 28)
-                IconButton(p::next) { Icon(Icons.Default.SkipNext, tr("Next"), tint = Color.White) }
+                // Play, then next, left to right in Arabic too.
+                Ltr { Row(verticalAlignment = Alignment.CenterVertically) {
+                    PlayPause(vm, 28)
+                    IconButton(p::next) { Icon(Icons.Default.SkipNext, tr("Next"), tint = Color.White) }
+                } }
             }
             val dur = p.duration
             Ltr {
@@ -275,8 +278,11 @@ fun MiniPlayer(vm: AppViewModel, tint: Color) {
                     Marquee(t.title, 15, FontWeight.SemiBold, on)
                     Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = on.copy(alpha = 0.75f), fontSize = 13.sp)
                 }
-                PlayPause(vm, 28, on)
-                IconButton(p::next) { Icon(Icons.Default.SkipNext, tr("Next"), tint = on) }
+                // Play, then next, left to right in Arabic too.
+                Ltr { Row(verticalAlignment = Alignment.CenterVertically) {
+                    PlayPause(vm, 28, on)
+                    IconButton(p::next) { Icon(Icons.Default.SkipNext, tr("Next"), tint = on) }
+                } }
             }
             val dur = p.duration
             Ltr {
@@ -303,8 +309,11 @@ fun MiniPlayer(vm: AppViewModel, tint: Color) {
                 Marquee(t.title, 15, FontWeight.SemiBold, Color.White)
                 Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Dim, fontSize = 13.sp)
             }
-            PlayPause(vm, 28)
-            IconButton(p::next) { Icon(Icons.Default.SkipNext, tr("Next"), tint = Color.White) }
+            // Play, then next, left to right in Arabic too.
+            Ltr { Row(verticalAlignment = Alignment.CenterVertically) {
+                PlayPause(vm, 28)
+                IconButton(p::next) { Icon(Icons.Default.SkipNext, tr("Next"), tint = Color.White) }
+            } }
         }
         val dur = p.duration
         Ltr {
@@ -335,9 +344,22 @@ private enum class Panel { Cover, Lyrics, Queue }
 
 @Composable
 fun FullPlayer(vm: AppViewModel, coverTint: Color) {
-    // The player is always dark: light status bar icons while it's open, even in a light theme.
-    androidx.compose.runtime.DisposableEffect(Unit) {
-        fullPlayerUp = true
+    // RyM Expressive: the player in the playing cover's own colors (light or dark, as the theme is).
+    val look = vm.materialLook
+    if (vm.expressiveTheme && look != null) {
+        val scheme = materialScheme(look.copy(source = "cover", coverUrl = vm.player.current?.thumb)).first
+        MaterialTheme(colorScheme = scheme) {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides scheme.onSurface) { PlayerBody(vm, coverTint, true) }
+        }
+    } else PlayerBody(vm, coverTint, false)
+}
+
+@Composable
+private fun PlayerBody(vm: AppViewModel, coverTint: Color, expressive: Boolean) {
+    // The player is dark: light status bar icons while it's open, even in a light theme. RyM
+    // Expressive's follows its scheme, so the icons stay as the theme has them.
+    androidx.compose.runtime.DisposableEffect(expressive) {
+        fullPlayerUp = !expressive
         onDispose { fullPlayerUp = false }
     }
     // Remorse: the cover's color goes grey everywhere in the player.
@@ -345,7 +367,10 @@ fun FullPlayer(vm: AppViewModel, coverTint: Color) {
     val p = vm.player
     val t = p.current ?: return
     var panel by remember { mutableStateOf(Panel.Cover) }
-    val bg = Brush.verticalGradient(listOf(lerp(Color.Black, tint, 0.55f), lerp(Color.Black, tint, 0.18f), Color.Black))
+    val scheme = MaterialTheme.colorScheme
+    val bg = if (expressive) Brush.verticalGradient(listOf(scheme.surfaceContainerHigh, scheme.surface)) else Brush.verticalGradient(listOf(lerp(Color.Black, tint, 0.55f), lerp(Color.Black, tint, 0.18f), Color.Black))
+    // The words and icons: white on the dark player, the scheme's own in RyM Expressive.
+    val ink = if (expressive) scheme.onSurface else Color.White
     // The color theme's extras: glass over the cover, Liquid Aurora, the needle meters, dot digits.
     val colors = vm.colors
     val accent = MaterialTheme.colorScheme.primary
@@ -353,7 +378,7 @@ fun FullPlayer(vm: AppViewModel, coverTint: Color) {
     Box(Modifier.fillMaxSize().background(bg)) {
     // The cover itself, big and soft, across the whole screen (under the bars too), the colors
     // going dark toward the controls.
-    if (vm.coverBackground && (colors == null || colors.glass == 0f)) {
+    if (!expressive && vm.coverBackground && (colors == null || colors.glass == 0f)) {
         coil.compose.AsyncImage(
             com.rymplayer.data.thumbSized(t.thumb, 480), null,
             contentScale = androidx.compose.ui.layout.ContentScale.Crop,
@@ -373,20 +398,40 @@ fun FullPlayer(vm: AppViewModel, coverTint: Color) {
     if (colors?.heartbeat == true) Heartbeat(accent, bass)
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ vm.playerOpen = false }) { Icon(Icons.Default.KeyboardArrowDown, tr("Close"), tint = Color.White, modifier = Modifier.size(30.dp)) }
-            Text(tr("Now playing"), Modifier.weight(1f), textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.8f))
+            IconButton({ vm.playerOpen = false }, if (expressive) Modifier.clip(CircleShape).background(scheme.secondaryContainer) else Modifier) {
+                Icon(Icons.Default.KeyboardArrowDown, tr("Close"), tint = if (expressive) scheme.onSecondaryContainer else Color.White, modifier = Modifier.size(30.dp))
+            }
+            Text(tr("Now playing"), Modifier.weight(1f).padding(start = if (expressive) 12.dp else 0.dp), textAlign = if (expressive) TextAlign.Start else TextAlign.Center, fontWeight = FontWeight.SemiBold, fontSize = if (expressive) 19.sp else 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (expressive) ink else Color.White.copy(alpha = 0.8f))
             val context = LocalContext.current
             var sheet by remember { mutableStateOf<String?>(null) }
-            IconButton({ sheet = "speed" }) { Icon(Icons.Default.Speed, tr("Speed and pitch"), tint = Color.White) }
-            IconButton({ sheet = "sleep" }) { Icon(Icons.Default.Bedtime, tr("Sleep timer"), tint = if (vm.sound.sleepAt != 0L) MaterialTheme.colorScheme.primary else Color.White) }
-            IconButton({ vm.toggleLyricsPill() }) { Icon(Icons.Default.Subtitles, tr("Floating lyrics"), tint = if (vm.lyricsPill) MaterialTheme.colorScheme.primary else Color.White) }
-            IconButton({ shareSong(context, t) }) { Icon(Icons.Default.Share, tr("Share"), tint = Color.White) }
+            // RyM Expressive: rounded tonal buttons, fewer of them (the rest in the ⋮ menu).
+            val box = if (expressive) Modifier.padding(horizontal = 3.dp).clip(RoundedCornerShape(14.dp)).background(scheme.surfaceContainerHighest) else Modifier
+            IconButton({ sheet = "speed" }, box) { Icon(Icons.Default.Speed, tr("Speed and pitch"), tint = ink) }
+            IconButton({ sheet = "sleep" }, box) { Icon(Icons.Default.Bedtime, tr("Sleep timer"), tint = if (vm.sound.sleepAt != 0L) MaterialTheme.colorScheme.primary else ink) }
+            if (!expressive) {
+                IconButton({ vm.toggleLyricsPill() }) { Icon(Icons.Default.Subtitles, tr("Floating lyrics"), tint = if (vm.lyricsPill) MaterialTheme.colorScheme.primary else ink) }
+                IconButton({ shareSong(context, t) }) { Icon(Icons.Default.Share, tr("Share"), tint = ink) }
+            }
             when (sheet) {
                 "speed" -> SpeedSheet(vm) { sheet = null }
                 "sleep" -> SleepSheet(vm) { sheet = null }
             }
-            IconButton({ vm.player.current?.let { vm.menu = com.rymplayer.MenuFor(it, vm.player.index) } }) {
-                Icon(Icons.Default.MoreVert, tr("More"), tint = Color.White)
+            if (expressive) Box {
+                var more by remember { mutableStateOf(false) }
+                IconButton({ more = true }, box) { Icon(Icons.Default.MoreVert, tr("More"), tint = ink) }
+                androidx.compose.material3.DropdownMenu(more, { more = false }, shape = RoundedCornerShape(20.dp)) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        { Text(tr("Floating lyrics")) }, { more = false; vm.toggleLyricsPill() },
+                        leadingIcon = { Icon(Icons.Default.Subtitles, null, tint = if (vm.lyricsPill) scheme.primary else scheme.onSurfaceVariant) },
+                    )
+                    androidx.compose.material3.DropdownMenuItem({ Text(tr("Share")) }, { more = false; shareSong(context, t) }, leadingIcon = { Icon(Icons.Default.Share, null) })
+                    androidx.compose.material3.DropdownMenuItem(
+                        { Text(tr("Song menu")) }, { more = false; vm.player.current?.let { vm.menu = com.rymplayer.MenuFor(it, vm.player.index) } },
+                        leadingIcon = { Icon(Icons.Default.MoreVert, null) },
+                    )
+                }
+            } else IconButton({ vm.player.current?.let { vm.menu = com.rymplayer.MenuFor(it, vm.player.index) } }) {
+                Icon(Icons.Default.MoreVert, tr("More"), tint = ink)
             }
         }
         AnimatedContent(panel, transitionSpec = { fadeIn(tween(250)) togetherWith fadeOut(tween(200)) }, modifier = Modifier.weight(1f), label = "panel") { shown ->
@@ -399,13 +444,14 @@ fun FullPlayer(vm: AppViewModel, coverTint: Color) {
                     if (vm.vinyl) {
                         Vinyl(t.thumb, side, p.playing && !p.loading, vm.sound.speed, if (colors?.glow == true) accent else null, Modifier.clickable { panel = Panel.Lyrics }, muted = colors?.muted == true)
                     } else {
-                        val shape = if (colors?.cut == true) androidx.compose.foundation.shape.CutCornerShape(side * 0.12f) else RoundedCornerShape(16.dp * (colors?.round ?: 1f))
+                        val corner = if (expressive) 28.dp else 16.dp * (colors?.round ?: 1f)
+                        val shape = if (colors?.cut == true) androidx.compose.foundation.shape.CutCornerShape(side * 0.12f) else RoundedCornerShape(corner)
                         Box(
                             Modifier.scale(scale)
-                                .shadow(if (colors?.glow == true) 36.dp else 24.dp, shape, ambientColor = if (colors?.glow == true) accent else Color.Black, spotColor = if (colors?.glow == true) accent else Color.Black)
+                                .shadow(if (colors?.glow == true) 36.dp else if (expressive) 6.dp else 24.dp, shape, ambientColor = if (colors?.glow == true) accent else Color.Black, spotColor = if (colors?.glow == true) accent else Color.Black)
                                 .then(if (colors?.coverBorder == true) Modifier.border(2.dp, tint, shape) else Modifier)
                                 .clickable { panel = Panel.Lyrics },
-                        ) { Cover(t.thumb, side, 1080, 16.dp * (colors?.round ?: 1f), muted = colors?.muted == true) }
+                        ) { Cover(t.thumb, side, 1080, corner, muted = colors?.muted == true) }
                     }
                 }
                 Panel.Lyrics -> LyricsView(vm, tint)
@@ -423,14 +469,20 @@ fun FullPlayer(vm: AppViewModel, coverTint: Color) {
                             modifier = Modifier.padding(bottom = 4.dp).clip(RoundedCornerShape(6.dp)).background(Color(0x1FD4AF37)).padding(horizontal = 7.dp, vertical = 2.dp),
                         )
                     }
-                    Marquee(t.title, 22, FontWeight.Bold, Color.White)
-                    Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color.White.copy(alpha = 0.7f), fontSize = 16.sp, modifier = Modifier.clickable(enabled = com.rymplayer.data.isYouTube(t.videoId)) { vm.goArtist(t) })
+                    Marquee(t.title, if (expressive) 26 else 22, FontWeight.Bold, ink)
+                    Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (expressive) scheme.onSurfaceVariant else Color.White.copy(alpha = 0.7f), fontSize = 16.sp, modifier = Modifier.clickable(enabled = com.rymplayer.data.isYouTube(t.videoId)) { vm.goArtist(t) })
                 }
                 val youtube = com.rymplayer.data.isYouTube(t.videoId)
                 if (vm.hasVideo && youtube) {
-                    IconButton({ vm.watchVideo(t) }) { Icon(Icons.Default.OndemandVideo, tr("Watch video"), tint = Color.White) }
+                    IconButton({ vm.watchVideo(t) }) { Icon(Icons.Default.OndemandVideo, tr("Watch video"), tint = ink) }
                 }
-                if (vm.api.signedIn && youtube) {
+                // RyM Expressive: a round button for the lyrics here (the like sits in the pill below).
+                if (expressive) {
+                    androidx.compose.material3.FilledTonalIconButton({ panel = if (panel == Panel.Lyrics) Panel.Cover else Panel.Lyrics }, Modifier.size(52.dp)) {
+                        Icon(Icons.Default.Lyrics, tr("Lyrics"))
+                    }
+                }
+                if (!expressive && vm.api.signedIn && youtube) {
                     val liked = t.videoId in vm.liked
                     IconButton({ vm.toggleLike(t) }) {
                         Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, tr("Like"), tint = if (liked) MaterialTheme.colorScheme.primary else Color.White)
@@ -458,7 +510,8 @@ fun FullPlayer(vm: AppViewModel, coverTint: Color) {
                     onValueChangeFinished = { dragging?.let(p::seekTo); dragging = null },
                     valueRange = 0f..dur.coerceAtLeast(1f),
                     // The cover's color on the bar (it eases into the next song's).
-                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = lerp(tint, Color.White, 0.45f), inactiveTrackColor = Color.White.copy(alpha = 0.2f)),
+                    colors = if (expressive) SliderDefaults.colors(thumbColor = scheme.primary, activeTrackColor = scheme.primary, inactiveTrackColor = scheme.secondaryContainer)
+                    else SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = lerp(tint, Color.White, 0.45f), inactiveTrackColor = Color.White.copy(alpha = 0.2f)),
                 )
             }
             Ltr {
@@ -469,6 +522,8 @@ fun FullPlayer(vm: AppViewModel, coverTint: Color) {
                     Text(fmtTime(dur), color = Dim, fontSize = if (digits != null) 15.sp else 12.sp, fontFamily = digits)
                 }
             }
+            // RyM Expressive: big rounded buttons, then a pill of repeat, like and up next.
+            if (expressive) ExpressiveControls(vm, panel) { panel = it } else {
             // Liquid Glass: the controls sit on a glass dock.
             Ltr {
                 Row(Modifier.fillMaxWidth().then(if (liquidMode > 0) Modifier.padding(top = 6.dp).liquidGlass(RoundedCornerShape(28.dp), lerp(Color(0xFF14141C), tint, 0.3f)) else Modifier).padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
@@ -497,8 +552,61 @@ fun FullPlayer(vm: AppViewModel, coverTint: Color) {
                 PanelButton(Icons.Default.Lyrics, tr("Lyrics"), panel == Panel.Lyrics) { panel = if (panel == Panel.Lyrics) Panel.Cover else Panel.Lyrics }
                 PanelButton(Icons.AutoMirrored.Filled.QueueMusic, tr("Up next"), panel == Panel.Queue) { panel = if (panel == Panel.Queue) Panel.Cover else Panel.Queue }
             }
+            }
         }
     }
+    }
+}
+
+/**
+ * RyM Expressive's controls: previous, play / pause and next as big rounded buttons (play turns
+ * rounder when paused), then a pill of repeat, like and up next.
+ */
+@Composable
+private fun ExpressiveControls(vm: AppViewModel, panel: Panel, setPanel: (Panel) -> Unit) {
+    val p = vm.player
+    val t = p.current ?: return
+    val scheme = MaterialTheme.colorScheme
+    Ltr {
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).height(76.dp).clip(RoundedCornerShape(30.dp)).background(scheme.primary).clickable(onClick = p::prev), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.SkipPrevious, tr("Previous"), tint = scheme.onPrimary, modifier = Modifier.size(34.dp))
+            }
+            val corner by androidx.compose.animation.core.animateDpAsState(if (p.playing) 24.dp else 38.dp, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessLow), label = "play")
+            Box(Modifier.weight(1.35f).height(76.dp).clip(RoundedCornerShape(corner)).background(scheme.tertiaryContainer).clickable(onClick = p::toggle), contentAlignment = Alignment.Center) {
+                if (p.loading) {
+                    CircularProgressIndicator(Modifier.size(32.dp), color = scheme.onTertiaryContainer, strokeWidth = 3.dp)
+                } else {
+                    Icon(if (p.playing) Icons.Default.Pause else Icons.Default.PlayArrow, tr(if (p.playing) "Pause" else "Play"), tint = scheme.onTertiaryContainer, modifier = Modifier.size(38.dp))
+                }
+            }
+            Box(Modifier.weight(1f).height(76.dp).clip(RoundedCornerShape(30.dp)).background(scheme.primary).clickable(onClick = p::next), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.SkipNext, tr("Next"), tint = scheme.onPrimary, modifier = Modifier.size(34.dp))
+            }
+        }
+    }
+    Box(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 12.dp), contentAlignment = Alignment.Center) {
+        Row(Modifier.clip(CircleShape).background(scheme.surfaceContainerHighest).padding(5.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            PillButton(
+                if (p.repeatOne) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                tr(when (p.repeatMode) { 2 -> "Repeat this song"; 1 -> "Repeat all"; else -> "Repeat" }),
+                p.repeatMode != 0,
+            ) { p.cycleRepeat() }
+            if (vm.api.signedIn && com.rymplayer.data.isYouTube(t.videoId)) {
+                val liked = t.videoId in vm.liked
+                PillButton(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, tr("Like"), liked) { vm.toggleLike(t) }
+            }
+            PillButton(Icons.AutoMirrored.Filled.QueueMusic, tr("Up next"), panel == Panel.Queue) { setPanel(if (panel == Panel.Queue) Panel.Cover else Panel.Queue) }
+        }
+    }
+}
+
+@Composable
+private fun PillButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val bg by androidx.compose.animation.animateColorAsState(if (on) scheme.secondaryContainer else Color.Transparent, label = "pill")
+    Box(Modifier.size(width = 76.dp, height = 50.dp).clip(CircleShape).background(bg).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(icon, label, tint = if (on) scheme.onSecondaryContainer else scheme.onSurfaceVariant)
     }
 }
 

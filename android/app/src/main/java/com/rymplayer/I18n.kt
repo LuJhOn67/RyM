@@ -410,7 +410,7 @@ object I18n {
         "Talks over 20 minutes go on from where they stopped, at this speed; songs keep theirs" to "تُستأنف المحاضرات الأطول من 20 دقيقة من حيث توقفت وبهذه السرعة، وتبقى الأغاني على سرعتها",
         "Going on from" to "متابعة من",
         "Classic, RyM YTM (pure black, quick picks and big shelves) or RyM Noir (grey tiles, green, a floating player) · tap to switch" to "كلاسيكي، أو RyM YTM (أسود، اختيارات سريعة ورفوف كبيرة)، أو RyM Noir (مربعات رمادية، أخضر، مشغّل عائم) · اضغط للتبديل",
-        "Classic, RyM YTM (pure black, quick picks and big shelves), RyM Noir (grey tiles, green, a floating player) or RyM Material (Material You, your own colors) · tap to switch" to "كلاسيكي، أو RyM YTM (أسود، اختيارات سريعة ورفوف كبيرة)، أو RyM Noir (مربعات رمادية، أخضر، مشغّل عائم)، أو RyM Material (بألوانك) · اضغط للتبديل",
+        "Classic, RyM YTM (pure black, quick picks and big shelves), RyM Noir (grey tiles, green, a floating player), RyM Material (Material You, your own colors) or RyM Expressive (Material's colors, rounder and bolder) · tap to switch" to "كلاسيكي، أو RyM YTM (أسود، اختيارات سريعة ورفوف كبيرة)، أو RyM Noir (مربعات رمادية، أخضر، مشغّل عائم)، أو RyM Material (بألوانك)، أو RyM Expressive (ألوان Material بأشكال أكثر استدارة وجرأة) · اضغط للتبديل",
         "Material colors from" to "ألوان Material من",
         "Liquid Glass" to "Liquid Glass",
         "Half app" to "نصف التطبيق",
@@ -588,6 +588,15 @@ object I18n {
         "left" to "باقٍ",
         "with points" to "لها نقاط",
         "this year" to "هذا العام",
+        "Listening stats" to "إحصاءات الاستماع",
+        "Last 7 days" to "آخر 7 أيام",
+        "Total plays" to "مرات التشغيل",
+        "Average a day" to "المعدل اليومي",
+        "Top song" to "الأغنية الأولى",
+        "h" to "س",
+        "min" to "د",
+        "Jump back in" to "تابع الاستماع",
+        "Song menu" to "قائمة الأغنية",
     )
 }
 
