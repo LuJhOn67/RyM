@@ -548,8 +548,23 @@ fn main() {
         Some("acrylic") => 2,
         _ => st.borrow().config.window_glass,
     };
-    if glass > 0 {
-        window_glass(&ui, glass);
+    {
+        // Once the window exists (before the event loop runs, Windows' glass didn't take).
+        let st = st.clone();
+        slint::Timer::single_shot(Duration::from_millis(400), move || {
+            if glass != st.borrow().config.window_glass {
+                // `--glass` for one run.
+                if let Some(ui) = st.borrow().ui.upgrade() {
+                    window_glass(&ui, glass);
+                }
+                let liquid = st.borrow().config.liquid_glass;
+                if let Some(ui) = st.borrow().ui.upgrade() {
+                    ui.global::<Theme>().set_liquid(liquid as i32);
+                }
+            } else {
+                apply_glass(&st);
+            }
+        });
     }
     start_tray(&st);
     // Runs on while the window is hidden in the tray; Quit ends it.
@@ -1806,6 +1821,8 @@ fn fill_settings(st: &Shared) {
         switch("vinyl", "Vinyl record", "The cover turns like a record: faster with Nightcore, slower with Slowed", c.vinyl),
         choice("glass-blur", "Glass blur", format!("{}", c.glass_blur.round())),
         choice("window-glass", "Windows glass", t(["Off", "Mica", "Acrylic"][c.window_glass.min(2) as usize])),
+        choice("liquid-glass", "Liquid Glass", t(["Off", "Panels only", "Full glass"][c.liquid_glass.min(2) as usize])),
+        choice("glass-strength", "Glass strength", format!("{}%", (c.glass_strength.clamp(0.3, 1.0) * 100.0).round() as u32)),
         choice("seek-step", "Arrow keys skip", format!("{} s", c.seek_step)),
         choice("fps", "Animation frame rate", if c.fps_cap == 0 { t("As fast as the screen") } else { format!("{} FPS", c.fps_cap) }),
         switch("perf", "Performance monitor", "Frames a second, frame time and memory in a corner", c.perf_badge),
@@ -2135,15 +2152,30 @@ fn choose(st: &Shared, id: &str, step: i32) {
             s.config.save();
         }
         "window-glass" => {
-            let kind = {
+            {
                 let mut s = st.borrow_mut();
                 s.config.window_glass = cycle(s.config.window_glass.min(2) as usize, 3) as u8;
                 s.config.save();
-                s.config.window_glass
-            };
-            if let Some(ui) = st.borrow().ui.upgrade() {
-                window_glass(&ui, kind);
             }
+            apply_glass(st);
+        }
+        "liquid-glass" => {
+            {
+                let mut s = st.borrow_mut();
+                s.config.liquid_glass = cycle(s.config.liquid_glass.min(2) as usize, 3) as u8;
+                s.config.save();
+            }
+            apply_glass(st);
+        }
+        "glass-strength" => {
+            {
+                let mut s = st.borrow_mut();
+                let steps: [f32; 8] = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
+                let at = steps.iter().position(|v| (*v - s.config.glass_strength).abs() < 0.05).unwrap_or(3);
+                s.config.glass_strength = steps[cycle(at, steps.len())];
+                s.config.save();
+            }
+            apply_glass(st);
         }
         "fps" => {
             const STEPS: [u32; 7] = [24, 30, 60, 120, 144, 240, 0];
@@ -2471,6 +2503,23 @@ fn set_text(st: &Shared, id: &str, text: &str) {
 
 /// Windows 11's glass behind the window (0 off, 1 Mica, 2 Acrylic): DWM draws it, and the window's
 /// backgrounds go see-through so it shows. Elsewhere it does nothing.
+/// Liquid Glass and Windows' glass as set: the theme's glass surfaces, and on Windows the
+/// Acrylic backdrop under full Liquid Glass (when Windows' own glass setting is off). Where Windows
+/// can't (before Windows 11, transparency effects off), the blurred cover stands in.
+fn apply_glass(st: &Shared) {
+    let (liquid, k, kind) = {
+        let s = st.borrow();
+        let liquid = s.config.liquid_glass.min(2);
+        let kind = if liquid == 2 && s.config.window_glass == 0 { 2 } else { s.config.window_glass };
+        (liquid, s.config.glass_strength.clamp(0.3, 1.0), kind)
+    };
+    let Some(ui) = st.borrow().ui.upgrade() else { return };
+    let theme = ui.global::<Theme>();
+    theme.set_liquid(liquid as i32);
+    theme.set_liquid_k(k);
+    window_glass(&ui, kind);
+}
+
 fn window_glass(ui: &AppWindow, kind: u8) {
     #[cfg(windows)]
     {
@@ -2494,13 +2543,21 @@ fn window_glass(ui: &AppWindow, kind: u8) {
                 };
                 let margins = if kind > 0 { [-1; 4] } else { [0; 4] };
                 // SAFETY: the window's own handle, and values that outlive the calls.
-                unsafe {
+                let took = unsafe {
                     DwmExtendFrameIntoClientArea(hwnd, &margins);
-                    DwmSetWindowAttribute(hwnd, 38, &backdrop, 4);
+                    DwmSetWindowAttribute(hwnd, 38, &backdrop, 4)
+                } == 0;
+                // Windows didn't take it (before Windows 11): the window stays solid, the blurred
+                // cover stands in.
+                if !took && kind > 0 {
+                    let none = [0i32; 4];
+                    // SAFETY: as above.
+                    unsafe { DwmExtendFrameIntoClientArea(hwnd, &none) };
                 }
+                SEE_THROUGH.with(|s| s.set(took && kind > 0));
             }
         });
-        ui.global::<App>().set_see_through(kind > 0);
+        ui.global::<App>().set_see_through(SEE_THROUGH.with(|s| s.get()) && kind > 0);
     }
     #[cfg(not(windows))]
     let _ = (ui, kind);
@@ -4024,6 +4081,8 @@ fn ask_ai_order(st: &Shared) {
 }
 
 thread_local! {
+    /// Windows took its glass backdrop (DWM said yes).
+    static SEE_THROUGH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// "Only this kind" clicks: For you is made again after the last one.
     static KIND_CLICK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// Songs that couldn't be played one after another (skipped on their own up to three).
@@ -6881,6 +6940,8 @@ fn render_sample(out: &str, page: i32, theme_index: i32) {
     ui.global::<Theme>().set_aurora(extras.iter().any(|e| e == "aurora"));
     // "compact": RyM Side's library with icons only.
     app.set_side_compact(extras.iter().any(|e| e == "compact"));
+    // "liquid1" / "liquid2": Liquid Glass on the panels / everywhere.
+    ui.global::<Theme>().set_liquid(if extras.iter().any(|e| e == "liquid2") { 2 } else if extras.iter().any(|e| e == "liquid1") { 1 } else { 0 });
     // "toast": the notice with its Undo button.
     if extras.iter().any(|e| e == "toast") {
         app.set_toast("Removed from the queue: Paper Moons".into());

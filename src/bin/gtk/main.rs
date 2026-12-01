@@ -492,10 +492,33 @@ fn apply_extras(s: &Ui) {
 }
 
 fn apply_theme(provider: &CssProvider, theme: usize, colors: Option<&rymplayer::themes::Theme>) {
-    match colors {
-        Some(t) => provider.load_from_string(&colors_css(theme, t)),
-        None => provider.load_from_string(&css(theme)),
+    let mut css = match colors {
+        Some(t) => colors_css(theme, t),
+        None => css(theme),
+    };
+    // Liquid Glass (set in RyM Slint's settings, the same config): frosted see-through bars and
+    // menus with a lit rim; with a compositor the window shows what's behind, else the theme's own
+    // background stays under the glass.
+    let c = rymplayer::config::Config::load();
+    css.push_str(&liquid_css(c.liquid_glass.min(2), c.glass_strength.clamp(0.3, 1.0)));
+    provider.load_from_string(&css);
+}
+
+/// Liquid Glass's CSS: 0 none; 1 the bars, the header and the menus; 2 the cards and tiles too.
+fn liquid_css(mode: u8, k: f32) -> String {
+    if mode == 0 {
+        return String::new();
     }
+    let fill = 0.16 + k * 0.30;
+    let rim = "linear-gradient(135deg, rgba(255,255,255,0.45), rgba(255,255,255,0.08) 38%, rgba(255,255,255,0) 62%, rgba(0,0,0,0.4))";
+    let glass = format!(
+        "background-color: rgba(20,20,28,{fill:.2}); background-image: linear-gradient(160deg, rgba(255,255,255,0.15), rgba(255,255,255,0.03) 30%, rgba(255,255,255,0) 48%);          border: 1px solid transparent; border-image: {rim} 1; box-shadow: inset 0 1px rgba(255,255,255,0.18), 0 8px 24px rgba(0,0,0,0.35);"
+    );
+    let mut out = format!(" window.background {{ background-color: rgba(10,10,14,{:.2}); }} .bar, headerbar, popover > contents, .overlay-win {{ {glass} }}", 0.55 + (1.0 - k) * 0.35);
+    if mode == 2 {
+        out.push_str(&format!(" button.card, .tile, .pill {{ {glass} }} button.card:hover, .tile:hover {{ background-color: rgba(255,255,255,{:.2}); }}", fill * 0.6));
+    }
+    out
 }
 
 // ---------------------------------------------------------------- state

@@ -646,6 +646,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------------------------------------------------------------- Liquid Glass
+
+    /** Liquid Glass: 0 off, 1 half the app (the chrome), 2 full; its strength 0.3 to 1. */
+    var liquidGlass by mutableStateOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getInt("liquid_glass", 0).also { com.rymplayer.ui.liquidMode = it })
+        private set
+    var glassStrength by mutableStateOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getFloat("glass_strength", 0.6f).also { com.rymplayer.ui.liquidK = it })
+        private set
+
+    fun cycleLiquidGlass(step: Int = 1) {
+        liquidGlass = Math.floorMod(liquidGlass + step, 3)
+        com.rymplayer.ui.liquidMode = liquidGlass
+        getApplication<Application>().getSharedPreferences("rym", Context.MODE_PRIVATE).edit().putInt("liquid_glass", liquidGlass).apply()
+    }
+
+    fun cycleGlassStrength(step: Int = 1) {
+        val steps = listOf(0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1f)
+        val at = steps.indexOfFirst { kotlin.math.abs(it - glassStrength) < 0.05f }.let { if (it < 0) 3 else it }
+        glassStrength = steps[Math.floorMod(at + step, steps.size)]
+        com.rymplayer.ui.liquidK = glassStrength
+        getApplication<Application>().getSharedPreferences("rym", Context.MODE_PRIVATE).edit().putFloat("glass_strength", glassStrength).apply()
+    }
+
     // ---------------------------------------------------------------- RyM Material
 
     private val m3Prefs get() = getApplication<Application>().getSharedPreferences("rym", Context.MODE_PRIVATE)

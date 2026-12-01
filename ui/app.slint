@@ -145,6 +145,13 @@ export global Theme {
     // The accent from the playing song's cover (Settings), when on.
     in-out property <bool> cover-accent: false;
     in-out property <color> cover-color: #ea814a;
+    // Liquid Glass (RyM Flow, Top, Side): 0 off, 1 the panels only (the pages stay solid), 2 full
+    // (the pages too); and its strength (0.3 to 1). The glass is tinted by the playing cover's
+    // color, lit along its top-left rim and shaded toward the bottom-right.
+    in property <int> liquid: 0;
+    in property <float> liquid-k: 0.6;
+    out property <color> glass-tint: cover-color.darker(0.45).with-alpha(0.16 + liquid-k * 0.30);
+    out property <brush> glass-rim: @linear-gradient(135deg, #ffffff73 0%, #ffffff14 38%, #ffffff00 62%, #00000066 100%);
     out property <color> bg: custom ? p.bg : (index >= 4 ? #0f0f0f : (index == 3 ? #111111 : (index == 2 ? #0f0f0f : #343345)));
     out property <color> raised: custom ? p.raised : (index >= 4 ? #1c1c1c : (index == 3 ? #202020 : (index == 2 ? #272727 : #3d3c50)));
     out property <color> text: custom ? p.text : (index >= 4 ? #ffffff : (index == 3 ? #e0e0e0 : (index == 2 ? #f1f1f1 : #ffffff)));
@@ -2876,10 +2883,23 @@ component ShellTab inherits Rectangle {
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
+// Liquid Glass's light on a surface: a bright top-left sheen fading out (the curved, liquid look).
+component GlassSheen inherits Rectangle {
+    in property <length> radius: 0px;
+    width: 100%;
+    height: 100%;
+    border-radius: radius;
+    background: @linear-gradient(160deg, #ffffff26 0%, #ffffff08 30%, #ffffff00 48%, #00000014 100%);
+    opacity: 0.55 + Theme.liquid-k * 0.45;
+}
+
 // The top bar (RyM Flow, RyM Top): RyM, the tabs, the search box, the account.
 component ShellTop inherits Rectangle {
     height: 64px * Ui.k;
-    background: Theme.bg;
+    background: Theme.liquid > 0 ? Theme.glass-tint : Theme.bg;
+    border-width: Theme.liquid > 0 ? 1px : 0px;
+    border-color: Theme.glass-rim;
+    if Theme.liquid > 0: GlassSheen { }
     HorizontalLayout {
         padding-left: 22px * Ui.k;
         padding-right: 22px * Ui.k;
@@ -2938,7 +2958,10 @@ component ShellSide inherits Rectangle {
         Rectangle {
             height: nav.preferred-height;
             border-radius: 8px * Ui.k;
-            background: #121212;
+            background: Theme.liquid > 0 ? Theme.glass-tint : #121212;
+            border-width: Theme.liquid > 0 ? 1px : 0px;
+            border-color: Theme.glass-rim;
+            if Theme.liquid > 0: GlassSheen { radius: 8px * Ui.k; }
             nav := VerticalLayout {
                 padding: 8px * Ui.k;
                 HorizontalLayout {
@@ -2968,7 +2991,10 @@ component ShellSide inherits Rectangle {
         Rectangle {
             vertical-stretch: 1;
             border-radius: 8px * Ui.k;
-            background: #121212;
+            background: Theme.liquid > 0 ? Theme.glass-tint : #121212;
+            border-width: Theme.liquid > 0 ? 1px : 0px;
+            border-color: Theme.glass-rim;
+            if Theme.liquid > 0: GlassSheen { radius: 8px * Ui.k; }
             VerticalLayout {
                 padding: 8px * Ui.k;
                 spacing: 2px * Ui.k;
@@ -3011,7 +3037,10 @@ component ShellBar inherits Rectangle {
     in-out property <bool> panel;
     in property <bool> can-panel: true;
     height: 84px * Ui.k;
-    background: Theme.index == 6 ? #000000 : #181818;
+    background: Theme.liquid > 0 ? Theme.glass-tint : (Theme.index == 6 ? #000000 : #181818);
+    border-width: Theme.liquid > 0 ? 1px : 0px;
+    border-color: Theme.glass-rim;
+    if Theme.liquid > 0: GlassSheen { }
     property <float> done: App.duration > 0 ? App.position / App.duration : 0;
     property <length> side: root.width * 0.3;
     // The song.
@@ -3126,8 +3155,11 @@ component ShellBar inherits Rectangle {
 component ShellPanel inherits Rectangle {
     in property <bool> big-song;
     border-radius: 8px * Ui.k;
-    background: #121212;
+    background: Theme.liquid > 0 ? Theme.glass-tint : #121212;
+    border-width: Theme.liquid > 0 ? 1px : 0px;
+    border-color: Theme.glass-rim;
     clip: true;
+    if Theme.liquid > 0: GlassSheen { radius: 8px * Ui.k; }
     VerticalLayout {
         padding: 14px * Ui.k;
         spacing: 10px * Ui.k;
@@ -3210,9 +3242,23 @@ component ShellLayout inherits Rectangle {
     property <length> side-w: side ? (App.side-compact ? 84px : 280px) * Ui.k : 0px;
     animate side-w { duration: 160ms; easing: ease-out; }
     property <length> panel-w: panel && !top && App.page != 0 ? clamp(App.panel-width, 240, 720) * 1px * Ui.k : 0px;
-    background: side ? #000000 : Theme.bg;
+    background: Theme.liquid > 0 ? (App.see-through ? transparent : #000000) : (side ? #000000 : Theme.bg);
     pure function mx(x: length, w: length) -> length {
         return Ui.rtl ? root.width - x - w : x;
+    }
+    // Liquid Glass: the playing cover, blurred, behind the glass (with Windows' own Acrylic it's
+    // fainter, the desktop showing through), and a scrim so words stay clear on bright covers.
+    if Theme.liquid > 0: Image {
+        width: 100%;
+        height: 100%;
+        source: App.backdrop;
+        image-fit: cover;
+        opacity: App.see-through ? 0.45 : 0.95;
+    }
+    if Theme.liquid > 0: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000.with-alpha(0.30 + (1 - Theme.liquid-k) * 0.25);
     }
     if !root.side: ShellTop { x: 0; y: 0; width: parent.width; }
     if root.side: ShellSide {
@@ -3228,9 +3274,13 @@ component ShellLayout inherits Rectangle {
         y: root.side ? root.gap : root.top-h;
         width: parent.width - self.left - self.right;
         height: parent.height - self.y - root.bar-h - root.gap;
-        background: root.side ? #121212 : transparent;
-        border-radius: root.side ? 8px * Ui.k : 0px;
+        // Liquid Glass: the pages stay solid with the panels only (crisp and light), glass when full.
+        background: Theme.liquid == 2 ? Theme.glass-tint : (Theme.liquid == 1 ? #121212 : (root.side ? #121212 : transparent));
+        border-radius: root.side || Theme.liquid > 0 ? 8px * Ui.k : 0px;
+        border-width: Theme.liquid == 2 ? 1px : 0px;
+        border-color: Theme.glass-rim;
         clip: true;
+        if Theme.liquid == 2: GlassSheen { radius: 8px * Ui.k; }
         if App.page == 0: ShellNow { width: 100%; height: 100%; tabs: root.top || root.panel-w == 0; }
         // The page with room around it.
         if App.page != 0: Pages { x: 20px * Ui.k; width: parent.width - 28px * Ui.k; height: 100%; }

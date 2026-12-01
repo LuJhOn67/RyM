@@ -292,6 +292,10 @@ pub struct Config {
     pub panel_width: f32,
     /// RyM Side: the library on the left with icons only.
     pub side_compact: bool,
+    /// Liquid Glass (RyM Flow, Top, Side): 0 off, 1 the panels only, 2 full; and its strength
+    /// (0.3 to 1).
+    pub liquid_glass: u8,
+    pub glass_strength: f32,
     /// RyM Slint's buttons: 1, 1.2 or 1.4 times their size (they never shrink below 1 when the
     /// window's size is made smaller).
     pub button_size: f32,
@@ -519,6 +523,8 @@ impl Default for Config {
             desk_side: "right".into(),
             panel_width: 340.0,
             side_compact: false,
+            liquid_glass: 0,
+            glass_strength: 0.6,
             button_size: 1.0,
             shortcuts: Default::default(),
             remote_control: true,

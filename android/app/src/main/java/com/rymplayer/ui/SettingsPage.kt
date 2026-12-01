@@ -102,7 +102,7 @@ import com.rymplayer.tr
 
 private val Page: Color @Composable get() = MaterialTheme.colorScheme.background
 private val CardColor: Color
-    @androidx.compose.runtime.Composable get() = if (com.rymplayer.ui.themeMaterial) MaterialTheme.colorScheme.surfaceContainerHigh else if (themeBg == null) Color(0xFF17171B) else MaterialTheme.colorScheme.surfaceVariant
+    @androidx.compose.runtime.Composable get() = if (com.rymplayer.ui.liquidMode == 2) Color.Transparent else if (com.rymplayer.ui.themeMaterial) MaterialTheme.colorScheme.surfaceContainerHigh else if (themeBg == null) Color(0xFF17171B) else MaterialTheme.colorScheme.surfaceVariant
 
 /** A page's top bar: back arrow and title. */
 @Composable
@@ -121,7 +121,8 @@ private fun Section(title: String, content: @Composable () -> Unit) {
         modifier = Modifier.padding(start = 28.dp, top = 22.dp, bottom = 8.dp),
     )
     Card(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        // Full Liquid Glass: the cards are glass too.
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp).then(if (com.rymplayer.ui.liquidMode == 2) Modifier.liquidGlass(themeShape(18.dp)) else Modifier),
         shape = themeShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = CardColor),
     ) { Column { content() } }
@@ -432,6 +433,9 @@ fun SettingsPage(vm: AppViewModel) {
                 // RyM Material has its own colors (below); the color themes are for the other layouts.
                 if (vm.materialTheme) MaterialColorSettings(vm)
                 else TapRow(Icons.Default.Palette, tr("Colors"), tr("9 looks · tap to change"), vm.palette.ifEmpty { tr("The layout's own") }, onPrev = { vm.cyclePalette(-1) }) { vm.cyclePalette() }
+                val glassName = when (vm.liquidGlass) { 1 -> tr("Half app"); 2 -> tr("Full glass"); else -> tr("Off") }
+                TapRow(Icons.Default.AutoAwesome, tr("Liquid Glass"), tr("Frosted see-through bars, mini player, menus and player controls over the blurred cover (half), or the lists too (full) · tap to change"), glassName, onPrev = { vm.cycleLiquidGlass(-1) }) { vm.cycleLiquidGlass() }
+                if (vm.liquidGlass > 0) TapRow(Icons.Default.Tune, tr("Glass strength"), tr("How tinted and lit the glass is · tap to change"), "${(vm.glassStrength * 100).toInt()}%", onPrev = { vm.cycleGlassStrength(-1) }) { vm.cycleGlassStrength() }
                 SwitchRow(Icons.Default.AutoAwesome, tr("Background from the cover"), tr("The player's background changes with each song's cover; off: one calm dark background"), vm.coverBackground) { vm.toggleCoverBackground() }
                 SwitchRow(Icons.Default.AutoAwesome, tr("Liquid Aurora"), tr("The cover's colors move behind the player with the bass"), vm.aurora) { vm.toggleAurora() }
                 SwitchRow(Icons.Default.GraphicEq, tr("Vinyl record"), tr("The cover turns like a record: faster with Nightcore, slower with Slowed"), vm.vinyl) { vm.toggleVinyl() }

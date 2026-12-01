@@ -1,5 +1,7 @@
 package com.rymplayer
 
+import androidx.compose.foundation.background
+import com.rymplayer.ui.liquidGlass
 import com.rymplayer.ui.takesAllTouches
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
@@ -215,9 +217,14 @@ private fun Main(vm: AppViewModel) {
     BackHandler(vm.video != null || vm.recapOpen || vm.storeOpen || vm.settingsOpen || vm.playerOpen || vm.stack.isNotEmpty() || vm.tab != Screen.Home) { vm.back() }
     // The cover's color behind the player, unless "Background from the cover" is off.
     val tint = if (vm.coverBackground) coverColor(vm.player.current?.thumb) else androidx.compose.ui.graphics.Color(0xFF2A2A30)
+    val glass = vm.liquidGlass
     Box(Modifier.fillMaxSize()) {
+        // Liquid Glass: the blurred cover behind everything (the glass shows it through).
+        if (glass > 0) com.rymplayer.ui.LiquidBackdrop(vm.player.current?.thumb, tint)
         Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
+            containerColor = if (glass > 0) Color.Transparent else MaterialTheme.colorScheme.background,
+            // A see-through frame has no color of its own for the words: the theme's, given here.
+            contentColor = MaterialTheme.colorScheme.onBackground,
             bottomBar = {
                 Column {
                     // Its top edge is where rain and ash land (FallingParticles).
@@ -225,7 +232,10 @@ private fun Main(vm: AppViewModel) {
                         MiniPlayer(vm, tint)
                     }
                     // RyM YTM: a black bar, the chosen tab in white without a pill behind it.
-                    NavigationBar(containerColor = if (vm.materialTheme) MaterialTheme.colorScheme.surfaceContainer else if (vm.colors != null) MaterialTheme.colorScheme.surfaceVariant else if (vm.ytmTheme) Color.Black else Color(0xFF111114)) {
+                    NavigationBar(
+                        modifier = if (glass > 0) Modifier.liquidGlass(tint = androidx.compose.ui.graphics.lerp(Color(0xFF14141C), tint, 0.25f)) else Modifier,
+                        containerColor = if (glass > 0) Color.Transparent else if (vm.materialTheme) MaterialTheme.colorScheme.surfaceContainer else if (vm.colors != null) MaterialTheme.colorScheme.surfaceVariant else if (vm.ytmTheme) Color.Black else Color(0xFF111114),
+                    ) {
                         val tabs = listOf(Triple(Screen.Home, tr("Home"), Icons.Default.Home), Triple(Screen.Search, tr("Search"), Icons.Default.Search), Triple(Screen.Library, tr("Library"), Icons.Default.LibraryMusic))
                         val colors = if (!vm.materialTheme && vm.colors == null && vm.ytmTheme) androidx.compose.material3.NavigationBarItemDefaults.colors(
                             selectedIconColor = Color.White,
@@ -251,7 +261,8 @@ private fun Main(vm: AppViewModel) {
                         fadeIn(tween(220)) togetherWith (fadeOut(tween(150)) + slideOutHorizontally(tween(220)) { it / 6 })
                     }
                 },
-                modifier = Modifier.padding(padding),
+                // Half Liquid Glass: the lists stay on a solid, calm base (crisp and smooth); full: glass.
+                modifier = Modifier.padding(padding).then(if (glass == 1) Modifier.background(MaterialTheme.colorScheme.background.copy(alpha = 0.92f)) else Modifier),
                 label = "page",
             ) { s ->
                 when (s) {

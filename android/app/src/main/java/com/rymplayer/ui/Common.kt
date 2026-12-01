@@ -1,5 +1,11 @@
 package com.rymplayer.ui
 
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.composed
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
 import com.rymplayer.tr
 import androidx.compose.material.icons.filled.PlayArrow
@@ -498,9 +504,58 @@ fun shareSong(context: Context, t: Track) {
     context.startActivity(Intent.createChooser(send, tr("Share")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
-/** A sheet a little lighter than the page, so it stands out. */
+/** A sheet a little lighter than the page, so it stands out (frosted see-through under Liquid Glass). */
 internal val AppColorsSheet: Color
-    @Composable get() = if (themeBg == null) androidx.compose.ui.graphics.lerp(Color(0xFF0B0B0D), Color.White, 0.08f) else MaterialTheme.colorScheme.surfaceVariant
+    @Composable get() = if (liquidMode > 0) Color(0xFF14141C).copy(alpha = 0.78f + (1 - liquidK) * 0.15f)
+        else if (themeBg == null) androidx.compose.ui.graphics.lerp(Color(0xFF0B0B0D), Color.White, 0.08f) else MaterialTheme.colorScheme.surfaceVariant
+
+// ---------------------------------------------------------------- Liquid Glass
+
+/** Liquid Glass: 0 off, 1 half the app (the bars, the mini player, the menus, the player's
+ *  controls; the lists stay solid and smooth), 2 full (the cards and lists too). */
+var liquidMode by androidx.compose.runtime.mutableStateOf(0)
+
+/** Its strength, 0.3 to 1. */
+var liquidK by androidx.compose.runtime.mutableStateOf(0.6f)
+
+/** A real blur (RenderEffect) on Android 12 and newer, not on battery saver or low battery (the
+ *  same rule as the animations); otherwise a light frosted gradient, no blur at all. */
+val liquidBlur: Boolean get() = android.os.Build.VERSION.SDK_INT >= 31 && !animPaused
+
+/** Behind the glass: the playing cover, blurred (or its color as a gradient), and a scrim so the
+ *  words stay clear on bright covers. A cached layer: it redraws only when the cover changes. */
+@Composable
+fun LiquidBackdrop(url: String?, tint: Color) {
+    Box(Modifier.fillMaxSize().background(Color(0xFF0B0B0D))) {
+        if (liquidBlur && url != null) {
+            coil.compose.AsyncImage(
+                model = thumbSized(url, 240), contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = 0.95f }.blur(56.dp),
+            )
+        } else {
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(tint, androidx.compose.ui.graphics.lerp(tint, Color(0xFF0B0B0D), 0.85f)))))
+        }
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.30f + (1 - liquidK) * 0.25f)))
+    }
+}
+
+/** The glass's rim: lit along the top-left, shaded toward the bottom-right. */
+private val glassRim = Brush.linearGradient(
+    0f to Color.White.copy(alpha = 0.45f), 0.38f to Color.White.copy(alpha = 0.08f), 0.62f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.40f),
+)
+
+/** A Liquid Glass surface: a see-through fill tinted [tint], a soft top-left sheen under the
+ *  content, and a 1 dp lit rim. Light enough for scrolling (no blur of its own). */
+fun Modifier.liquidGlass(shape: androidx.compose.ui.graphics.Shape = androidx.compose.ui.graphics.RectangleShape, tint: Color = Color(0xFF14141C)): Modifier = composed {
+    val k = liquidK
+    this.clip(shape)
+        .background(tint.copy(alpha = 0.18f + k * 0.30f), shape)
+        .drawBehind {
+            drawRect(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.10f + k * 0.08f), Color.White.copy(alpha = 0.02f), Color.Transparent), start = androidx.compose.ui.geometry.Offset.Zero, end = androidx.compose.ui.geometry.Offset(size.width * 0.6f, size.height)))
+        }
+        .border(1.dp, glassRim, shape)
+}
 
 @Composable
 fun SaveToPlaylist(vm: AppViewModel, t: Track, onDismiss: () -> Unit) {

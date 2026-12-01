@@ -224,6 +224,34 @@ fun MiniPlayer(vm: AppViewModel, tint: Color) {
         }
         return
     }
+    if (liquidMode > 0) {
+        // Liquid Glass: a floating glass card over the blurred cover, white words on it.
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)
+                .liquidGlass(RoundedCornerShape(18.dp), androidx.compose.ui.graphics.lerp(Color(0xFF14141C), tint, 0.35f)).miniGestures(vm, t),
+        ) {
+            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Cover(t.thumb, 46.dp, 120, 12.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Marquee(t.title, 15, FontWeight.SemiBold, Color.White)
+                    Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color.White.copy(alpha = 0.72f), fontSize = 13.sp)
+                }
+                PlayPause(vm, 28)
+                IconButton(p::next) { Icon(Icons.Default.SkipNext, tr("Next"), tint = Color.White) }
+            }
+            val dur = p.duration
+            LinearProgressIndicator(
+                progress = { played(p.position, dur) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                color = Color.White,
+                trackColor = Color.White.copy(alpha = 0.15f),
+                drawStopIndicator = {},
+            )
+            Spacer(Modifier.height(6.dp))
+        }
+        return
+    }
     if (vm.materialTheme) {
         // RyM Material: a rounded card in the scheme's secondary container, its text and buttons on it.
         val on = MaterialTheme.colorScheme.onSecondaryContainer
@@ -424,7 +452,8 @@ fun FullPlayer(vm: AppViewModel, coverTint: Color) {
                 Spacer(Modifier.weight(1f))
                 Text(fmtTime(dur), color = Dim, fontSize = if (digits != null) 15.sp else 12.sp, fontFamily = digits)
             }
-            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            // Liquid Glass: the controls sit on a glass dock.
+            Row(Modifier.fillMaxWidth().then(if (liquidMode > 0) Modifier.padding(top = 6.dp).liquidGlass(RoundedCornerShape(28.dp), lerp(Color(0xFF14141C), tint, 0.3f)) else Modifier).padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.size(48.dp))
                 IconButton(p::prev, Modifier.size(56.dp)) { Icon(Icons.Default.SkipPrevious, tr("Previous"), tint = Color.White, modifier = Modifier.size(36.dp)) }
                 Box(Modifier.size(76.dp).clip(CircleShape).background(Color.White).clickable(onClick = p::toggle), contentAlignment = Alignment.Center) {
@@ -817,7 +846,7 @@ private fun QueueView(vm: AppViewModel) {
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun SpeedSheet(vm: AppViewModel, onDismiss: () -> Unit) {
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss, containerColor = AppColorsSheet) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 8.dp)) {
             Text(tr("Speed and pitch"), fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(12.dp))
@@ -859,7 +888,7 @@ private fun SpeedSheet(vm: AppViewModel, onDismiss: () -> Unit) {
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun SleepSheet(vm: AppViewModel, onDismiss: () -> Unit) {
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss, containerColor = AppColorsSheet) {
         Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
             Text(tr("Sleep timer"), fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))
             val choices = listOf(15, 30, 45, 60).map { "$it ${tr("minutes")}" to it as Int? } + listOf(tr("End of this song") to null, tr("Off") to 0)
