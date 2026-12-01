@@ -290,6 +290,8 @@ pub struct Config {
     /// The width of the right panel (Up next / lyrics) in the RyM Flow and RyM Side layouts,
     /// dragged by its edge.
     pub panel_width: f32,
+    /// RyM Side: the library on the left with icons only.
+    pub side_compact: bool,
     /// RyM Slint's buttons: 1, 1.2 or 1.4 times their size (they never shrink below 1 when the
     /// window's size is made smaller).
     pub button_size: f32,
@@ -516,6 +518,7 @@ impl Default for Config {
             desk_size: 220,
             desk_side: "right".into(),
             panel_width: 340.0,
+            side_compact: false,
             button_size: 1.0,
             shortcuts: Default::default(),
             remote_control: true,

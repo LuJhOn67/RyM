@@ -119,11 +119,81 @@ impl Likes {
         self.ids.clear();
         self.local.clear();
     }
+
+    /// The changes made here the account doesn't show yet: (song, liked, when in unix seconds).
+    pub fn pending(&self) -> Vec<(String, bool, u64)> {
+        let now = crate::updates::now();
+        self.local.iter().map(|(id, (liked, at))| (id.clone(), *liked, now.saturating_sub(at.elapsed().as_secs()))).collect()
+    }
+
+    /// The likes kept from last time (shown at once, before the account is read), with the
+    /// changes made here that it didn't show yet (they still win, for their day).
+    pub fn restore(&mut self, ids: impl IntoIterator<Item = String>, pending: &[(String, bool, u64)]) {
+        self.ids = ids.into_iter().collect();
+        let now = crate::updates::now();
+        for (id, liked, when) in pending {
+            let age = Duration::from_secs(now.saturating_sub(*when));
+            if age < LOCAL_WINS_FOR {
+                let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
+                self.local.insert(id.clone(), (*liked, at));
+                if *liked {
+                    self.ids.insert(id.clone());
+                } else {
+                    self.ids.remove(id);
+                }
+            }
+        }
+    }
+}
+
+fn kept_path() -> std::path::PathBuf {
+    crate::data_dir().join("liked.json")
+}
+
+/// The liked songs and the changes not shown by the account yet, kept for the next start (the
+/// hearts show at once, and a like made just before closing isn't lost).
+pub fn save(tracks: &[crate::api::Track], likes: &Likes) {
+    let kept = serde_json::json!({ "tracks": tracks, "pending": likes.pending() });
+    let _ = std::fs::create_dir_all(crate::data_dir());
+    let _ = std::fs::write(kept_path(), kept.to_string());
+}
+
+/// What [`save`] kept: the liked songs and the changes not shown yet.
+pub fn load() -> (Vec<crate::api::Track>, Vec<(String, bool, u64)>) {
+    let Some(v) = std::fs::read_to_string(kept_path()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else {
+        return (Vec::new(), Vec::new());
+    };
+    let tracks = serde_json::from_value(v["tracks"].clone()).unwrap_or_default();
+    let pending = serde_json::from_value(v["pending"].clone()).unwrap_or_default();
+    (tracks, pending)
+}
+
+/// Signed out: nothing kept.
+pub fn forget() {
+    let _ = std::fs::remove_file(kept_path());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_like_made_here_comes_back_after_a_restart() {
+        let mut before = Likes::default();
+        before.sync(["a".to_string()]);
+        before.set("b", true);
+        let pending = before.pending();
+        // The next start: the kept list, then the account (which doesn't show "b" yet).
+        let mut after = Likes::default();
+        after.restore(["a".to_string()], &pending);
+        assert!(after.contains("a") && after.contains("b"));
+        after.sync(["a".to_string()]);
+        assert!(after.contains("b"), "still wins until the account shows it");
+        // An old change (over a day) doesn't come back.
+        let mut old = Likes::default();
+        old.restore([], &[("c".to_string(), true, crate::updates::now() - 2 * 24 * 3600)]);
+        assert!(!old.contains("c"));
+    }
 
     #[test]
     fn sync_takes_the_account_but_keeps_fresh_local_changes() {

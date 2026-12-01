@@ -472,6 +472,13 @@ fn main() {
     }
     let st = build(&ui, config);
     STATE.with(|s| *s.borrow_mut() = Some(st.clone()));
+    // The likes kept from last time: the hearts show at once (the account is read when signed in).
+    {
+        let (tracks, pending) = rymplayer::likes::load();
+        let mut s = st.borrow_mut();
+        s.liked.restore(tracks.iter().map(|t| t.video_id.clone()), &pending);
+        s.liked_tracks = tracks;
+    }
     start(&st);
     // A check of the quit path: quits by itself after so many seconds.
     if let Some(secs) = args.iter().position(|a| a == "--quit-after").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<u64>().ok()) {
@@ -498,17 +505,32 @@ fn main() {
         ui.window().on_close_requested(move || close_requested(&st));
     }
     let _ = ui.show();
-    // The icon picked in the settings, if any.
-    // The icon picked in the settings (Freak when none): the window's, and the bars' logo.
+    // The icon picked in the settings (Freak when none): the window's, and the bars' logo. The
+    // window itself is made once the event loop runs (before that the title bar's icon can't be
+    // set, and it showed the .exe's own, Freak): set again a moment after it's up.
     let icon = st.borrow().config.gui_icon.clone();
     if !set_app_icon(&ui, icon.as_deref()) {
         set_app_icon(&ui, None);
+    }
+    {
+        let st = st.clone();
+        slint::Timer::single_shot(Duration::from_millis(300), move || apply_app_icon(&st));
     }
     // The desktop shortcut follows the icon (when it's there; the program moved, say).
     desktop_icon(icon.as_deref(), false);
     windows_font(&ui);
     // The layouts' right panel: its width as last dragged.
     ui.global::<App>().set_panel_width(st.borrow().config.panel_width.clamp(240.0, 720.0));
+    // RyM Side's library: icons only, as last time.
+    ui.global::<App>().set_side_compact(st.borrow().config.side_compact);
+    {
+        let st = st.clone();
+        ui.global::<App>().on_side_compact_changed(move |on| {
+            let mut s = st.borrow_mut();
+            s.config.side_compact = on;
+            s.config.save();
+        });
+    }
     {
         let st = st.clone();
         ui.global::<App>().on_panel_resized(move |w| {
@@ -3127,6 +3149,7 @@ fn sign_out(st: &Shared) {
         s.liked = Likes::default();
         s.liked_tracks.clear();
         s.playlists.clear();
+        rymplayer::likes::forget();
     }
     with_app(st, |a| {
         a.set_signed_in(false);
@@ -3717,6 +3740,8 @@ fn toggle_like(st: &Shared, t: &Track) {
         } else {
             s.liked_tracks.retain(|x| x.video_id != vid);
         }
+        // Kept at once: a like made just before closing isn't lost.
+        rymplayer::likes::save(&s.liked_tracks, &s.liked);
         like
     };
     refresh_hearts(st);
@@ -5745,7 +5770,18 @@ fn show_window(st: &Shared) {
         let _ = ui.show();
         ui.window().set_minimized(false);
     }
+    apply_app_icon(st);
     animations(st);
+}
+
+/// The picked icon on the window's title bar (and the layouts' logo), now that the window is up.
+fn apply_app_icon(st: &Shared) {
+    let icon = st.borrow().config.gui_icon.clone();
+    if let Some(ui) = st.borrow().ui.upgrade()
+        && !set_app_icon(&ui, icon.as_deref())
+    {
+        set_app_icon(&ui, None);
+    }
 }
 
 fn quit(st: &Shared) {
@@ -5911,6 +5947,8 @@ fn handle(st: &Shared, ev: Ev) {
             st.borrow_mut().api = Some(api.clone());
             with_app(st, |a| a.set_signed_in(user));
             if user {
+                // The likes now, not at the first 2-minute tick (the hearts were empty till then).
+                sync_with_account(st);
                 let a2 = api.clone();
                 post(async move { Ev::Account(a2.account().await) });
                 let a3 = api.clone();
@@ -6019,10 +6057,15 @@ fn handle(st: &Shared, ev: Ev) {
                 s.liked.sync(liked.iter().map(|t| t.video_id.clone()));
                 let shown = s.liked.shown(liked, &s.liked_tracks);
                 s.liked_tracks = shown;
+                rymplayer::likes::save(&s.liked_tracks, &s.liked);
             }
             refresh_hearts(st);
+            show_playlists(st);
         }
-        Ev::Liked(Err(_)) => st.borrow_mut().likes_reading.again(),
+        Ev::Liked(Err(e)) => {
+            log(&format!("liked songs: {e}"));
+            st.borrow_mut().likes_reading.again();
+        }
         Ev::FolderPicked(Some(dir)) => {
             {
                 let mut s = st.borrow_mut();
@@ -6429,6 +6472,7 @@ fn handle(st: &Shared, ev: Ev) {
         }
         Ev::ArtistFound(..) => toast(st, tr("Artist not found")),
         Ev::Rated(vid, like, Err(e)) => {
+            log(&format!("like {vid}: {e}"));
             st.borrow_mut().liked.set(&vid, !like);
             refresh_hearts(st);
             toast(st, &format!("{}: {e}", tr("Like failed")));
@@ -6835,6 +6879,8 @@ fn render_sample(out: &str, page: i32, theme_index: i32) {
     paint(&ui.global::<Theme>(), preset.as_ref());
     ui.global::<Theme>().set_vinyl(extras.iter().any(|e| e == "vinyl"));
     ui.global::<Theme>().set_aurora(extras.iter().any(|e| e == "aurora"));
+    // "compact": RyM Side's library with icons only.
+    app.set_side_compact(extras.iter().any(|e| e == "compact"));
     // "toast": the notice with its Undo button.
     if extras.iter().any(|e| e == "toast") {
         app.set_toast("Removed from the queue: Paper Moons".into());

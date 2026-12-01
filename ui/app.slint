@@ -282,6 +282,9 @@ export global App {
     // The layouts' right panel width (dragged by its edge; saved when let go).
     in-out property <float> panel-width: 340;
     callback panel-resized(float);
+    // RyM Side: the library on the left with icons only (the names hidden), kept for next time.
+    in-out property <bool> side-compact: false;
+    callback side-compact-changed(bool);
     // A button on the notice ("Undo"), empty for none; it calls undo-remove.
     in property <string> toast-action;
     callback undo-remove();
@@ -2918,11 +2921,12 @@ component ShellSideItem inherits Rectangle {
     border-radius: 6px * Ui.k;
     background: ta.has-hover ? #ffffff10 : transparent;
     HorizontalLayout {
-        padding-left: 14px * Ui.k;
-        padding-right: 14px * Ui.k;
+        padding-left: App.side-compact ? 0px : 14px * Ui.k;
+        padding-right: App.side-compact ? 0px : 14px * Ui.k;
         spacing: 16px * Ui.k;
+        alignment: App.side-compact ? LayoutAlignment.center : LayoutAlignment.stretch;
         VerticalLayout { alignment: center; Image { width: 24px * Ui.k; height: 24px * Ui.k; source: root.icon; colorize: root.on ? Theme.text : Theme.dim; } }
-        Text { text: root.text; font-size: 15px * Ui.t; font-weight: 700; color: root.on ? Theme.text : Theme.dim; vertical-alignment: center; overflow: elide; horizontal-alignment: Ui.start; }
+        if !App.side-compact: Text { text: root.text; font-size: 15px * Ui.t; font-weight: 700; color: root.on ? Theme.text : Theme.dim; vertical-alignment: center; overflow: elide; horizontal-alignment: Ui.start; }
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
@@ -2938,12 +2942,23 @@ component ShellSide inherits Rectangle {
             nav := VerticalLayout {
                 padding: 8px * Ui.k;
                 HorizontalLayout {
-                    padding-left: 14px * Ui.k;
+                    padding-left: App.side-compact ? 0px : 14px * Ui.k;
                     padding-top: 8px * Ui.k;
                     padding-bottom: 8px * Ui.k;
                     spacing: 8px * Ui.k;
-                    Rectangle { width: 26px * Ui.k; height: 26px * Ui.k; border-radius: 13px * Ui.k; clip: true; background: #000000; Image { width: 100%; height: 100%; source: App.app-icon; image-fit: cover; } }
-                    Text { text: "RyM"; font-size: 20px * Ui.t; font-weight: 800; color: Theme.text; vertical-alignment: center; }
+                    alignment: App.side-compact ? LayoutAlignment.center : LayoutAlignment.stretch;
+                    if !App.side-compact: Rectangle { width: 26px * Ui.k; height: 26px * Ui.k; border-radius: 13px * Ui.k; clip: true; background: #000000; Image { width: 100%; height: 100%; source: App.app-icon; image-fit: cover; } }
+                    if !App.side-compact: Text { text: "RyM"; font-size: 20px * Ui.t; font-weight: 800; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                    // Icons only, or the names too.
+                    Icon {
+                        size: 30px * Ui.k;
+                        tint: Theme.dim;
+                        source: (App.side-compact != Ui.rtl) ? @image-url("icons/alt-arrow-right-linear.svg") : @image-url("icons/alt-arrow-left-linear.svg");
+                        clicked => {
+                            App.side-compact = !App.side-compact;
+                            App.side-compact-changed(App.side-compact);
+                        }
+                    }
                 }
                 ShellSideItem { icon: @image-url("icons/home-2-bold.svg"); text: App.tr("Home"); on: App.page == 3; clicked => { App.go(3); } }
                 ShellSideItem { icon: @image-url("icons/nav-search.svg"); text: App.tr("Search"); on: App.page == 1; clicked => { App.go(1); } }
@@ -2970,8 +2985,9 @@ component ShellSide inherits Rectangle {
                             HorizontalLayout {
                                 padding: 8px * Ui.k;
                                 spacing: 12px * Ui.k;
+                                alignment: App.side-compact ? LayoutAlignment.center : LayoutAlignment.stretch;
                                 Cover { width: 44px * Ui.k; height: 44px * Ui.k; radius: 4px * Ui.k; source: p.cover; }
-                                VerticalLayout {
+                                if !App.side-compact: VerticalLayout {
                                     alignment: center;
                                     spacing: 2px * Ui.k;
                                     Text { text: p.title; font-size: 14px * Ui.t; color: Theme.text; overflow: elide; horizontal-alignment: Ui.start; }
@@ -3191,7 +3207,8 @@ component ShellLayout inherits Rectangle {
     property <length> gap: side ? 8px * Ui.k : 0px;
     property <length> top-h: side ? 0px : 64px * Ui.k;
     property <length> bar-h: 84px * Ui.k;
-    property <length> side-w: side ? 280px * Ui.k : 0px;
+    property <length> side-w: side ? (App.side-compact ? 84px : 280px) * Ui.k : 0px;
+    animate side-w { duration: 160ms; easing: ease-out; }
     property <length> panel-w: panel && !top && App.page != 0 ? clamp(App.panel-width, 240, 720) * 1px * Ui.k : 0px;
     background: side ? #000000 : Theme.bg;
     pure function mx(x: length, w: length) -> length {
