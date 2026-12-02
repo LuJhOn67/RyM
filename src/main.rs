@@ -893,7 +893,7 @@ impl App {
         if let Some(r) = self.update.clone() {
             match k.code {
                 KeyCode::Enter => {
-                    let url = r.download_for(if cfg!(windows) { "RyM.exe" } else { "RyM-linux-x86_64.tar.gz" });
+                    let url = r.download_for(if cfg!(windows) { "RyM.exe" } else { rymplayer::updates::linux_file("RyM-linux-x86_64.tar.gz") });
                     // Windows: the new RyM.exe downloads and goes in place here.
                     if cfg!(windows) && url.ends_with(".exe") {
                         self.status = tr("Downloading the update...").into();

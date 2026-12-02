@@ -6573,8 +6573,9 @@ fn handle(st: &Shared, ev: Ev) {
         Ev::Downloaded(Err(e)) => toast(st, &format!("{}: {e}", tr("Download failed"))),
         Ev::Update(result, asked) => match result {
             Ok(Some(r)) => {
-                // The release's file for this system: the .exe on Windows, the AppImage on Linux.
-                let url = r.download_for(if cfg!(windows) { "RyM-Slint.exe" } else { "RyM-Slint-x86_64.AppImage" });
+                // The release's file for this system: the .exe on Windows, the AppImage on Linux
+                // (or the .deb / .rpm / Arch package that installed RyM: it opens in the browser).
+                let url = r.download_for(if cfg!(windows) { "RyM-Slint.exe" } else { rymplayer::updates::linux_file("RyM-Slint-x86_64.AppImage") });
                 set_update_text(st, format!("RyM {} — {}", r.version, tr("downloading…")));
                 toast(st, &format!("RyM {} — {}", r.version, tr("downloading…")));
                 if url.ends_with(".exe") || url.ends_with(".AppImage") {

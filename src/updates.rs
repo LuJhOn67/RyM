@@ -51,6 +51,29 @@ impl Release {
     }
 }
 
+/// Linux: the kind of package that installed RyM ("deb", "rpm" or "arch"), from the `packaged`
+/// file the packages put beside the programs (/usr/lib/rym). None for the AppImage, the tar.gz
+/// and other systems.
+pub fn package_kind() -> Option<String> {
+    if !cfg!(target_os = "linux") || std::env::var_os("APPIMAGE").is_some() {
+        return None;
+    }
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    std::fs::read_to_string(dir.join("packaged")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// The release file a Linux copy updates from: its own kind of package when one installed it
+/// (the files in /usr can't be swapped by RyM: the package manager installs the new one), else
+/// `fallback` (the AppImage or the tar.gz).
+pub fn linux_file(fallback: &'static str) -> &'static str {
+    match package_kind().as_deref() {
+        Some("deb") => "RyM-x86_64.deb",
+        Some("rpm") => "RyM-x86_64.rpm",
+        Some("arch") => "RyM-x86_64.pkg.tar.zst",
+        _ => fallback,
+    }
+}
+
 /// "v6.7", "6.7.0", "v0.7.0-preview" -> [6, 7], [6, 7, 0], [0, 7, 0]. Not a version: empty.
 pub fn parse_version(s: &str) -> Vec<u32> {
     let s = s.trim().trim_start_matches(['v', 'V']);

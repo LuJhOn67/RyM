@@ -4106,7 +4106,7 @@ fn show_update(ui: &Shared, r: &rymplayer::updates::Release) {
     // Windows: the update downloads and goes in place here, then RyM opens again on it.
     let get = Button::with_label(if cfg!(windows) { tr("Update now") } else { tr("Download") });
     get.add_css_class("pill");
-    let file = if cfg!(windows) { "RyM-GTK-Windows.zip" } else { "RyM-linux-x86_64.tar.gz" };
+    let file = if cfg!(windows) { "RyM-GTK-Windows.zip" } else { rymplayer::updates::linux_file("RyM-linux-x86_64.tar.gz") };
     let url = r.download_for(file);
     let how = label("", &["dim"]);
     col.append(&how);
