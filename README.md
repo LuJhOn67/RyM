@@ -142,7 +142,12 @@ Get the files from [Releases](../../releases/latest):
 | `RyM-Android-<version>.apk` | Android: install it on the phone |
 | `RyM-Slint-x86_64.AppImage` | Linux: RyM Slint, the same window app as on Windows (`chmod +x`, then run it) |
 | `RyM-x86_64.AppImage` | Linux: RyM GTK (`chmod +x RyM-x86_64.AppImage`, then run it) |
-| `RyM-linux-x86_64.tar.gz` | Linux: the same apps unpacked, on the system's GTK 4 (see its README.txt) |
+| `RyM-linux-x86_64.tar.gz` | Linux: the same apps unpacked, on the system's GTK 4 (see its README.txt; `./install-deps.sh` installs WebKitGTK and the rest) |
+| `RyM-x86_64.rpm` | Fedora, Nobara, openSUSE: `sudo dnf install ./RyM-x86_64.rpm` |
+| `RyM-x86_64.pkg.tar.zst` | Arch, CachyOS, Manjaro: `sudo pacman -U RyM-x86_64.pkg.tar.zst` |
+| `RyM-x86_64.deb` | Ubuntu 24.04+, Debian 13+, Mint 22+: `sudo apt install ./RyM-x86_64.deb` |
+
+**Linux packages** (.rpm, .pkg.tar.zst, .deb) install the libraries RyM needs by themselves, put RyM and RyM GTK in the app menu, and open `rym://` links; RyM updates from the same kind of package.
 
 **Linux:** the AppImage carries GTK 4 and the fonts it needs (Japanese included). It needs FUSE 2
 (`libfuse2`; without it, run it with `--appimage-extract-and-run`), ALSA (with `pipewire-alsa` or
@@ -308,7 +313,12 @@ cd android && ./gradlew assembleRelease                                         
 | `RyM-Android-<الإصدار>.apk` | أندرويد: ثبّته على الهاتف |
 | `RyM-Slint-x86_64.AppImage` | لينكس: RyM Slint، تطبيق النوافذ نفسه الذي على ويندوز (`chmod +x` ثم شغّله) |
 | `RyM-x86_64.AppImage` | لينكس: RyM GTK (نفّذ `chmod +x RyM-x86_64.AppImage` ثم شغّله) |
-| `RyM-linux-x86_64.tar.gz` | لينكس: البرامج نفسها دون تغليف، على GTK 4 الموجودة في النظام (اقرأ ملف README.txt بداخله) |
+| `RyM-linux-x86_64.tar.gz` | لينكس: البرامج نفسها دون تغليف، على GTK 4 الموجودة في النظام (اقرأ ملف README.txt بداخله، و`./install-deps.sh` يثبّت WebKitGTK والباقي) |
+| `RyM-x86_64.rpm` | Fedora وNobara وopenSUSE: `sudo dnf install ./RyM-x86_64.rpm` |
+| `RyM-x86_64.pkg.tar.zst` | Arch وCachyOS وManjaro: `sudo pacman -U RyM-x86_64.pkg.tar.zst` |
+| `RyM-x86_64.deb` | Ubuntu 24.04 فأحدث، وDebian 13 فأحدث، وMint 22 فأحدث: `sudo apt install ./RyM-x86_64.deb` |
+
+**حزم لينكس** (‎.rpm و‎.pkg.tar.zst و‎.deb) تثبّت المكتبات التي يحتاجها RyM وحدها، وتضع RyM وRyM GTK في قائمة التطبيقات، وتفتح روابط `rym://`، ويتحدّث RyM من نفس نوع الحزمة.
 
 **لينكس:** يحتوي ملف AppImage على GTK 4 والخطوط اللازمة، ومنها الخط الياباني. ويحتاج إلى FUSE 2
 (`libfuse2`، وإن لم يكن موجودًا فشغّله بالخيار `--appimage-extract-and-run`)، وإلى ALSA (مع

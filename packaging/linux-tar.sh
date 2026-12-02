@@ -22,7 +22,11 @@ RymPlayer-GTK   the window app (run this)
 RyM             the terminal player; the window app also uses it to sign in to Google,
                 so keep the two in the same folder
 
-Needs GTK 4 (4.12 or newer), and WebKitGTK 4.1 for the Google sign-in window.
+RyM-Slint       the window app, the same as on Windows
+
+Needs GTK 3 and 4, and WebKitGTK 4.1 for the Google sign-in window. To install them on any
+distro in one go:   ./install-deps.sh
+Or by hand:
   Arch:           sudo pacman -S gtk4 webkit2gtk-4.1 alsa-lib pipewire-alsa
   Fedora/Nobara:  sudo dnf install gtk4 webkit2gtk4.1 alsa-lib pipewire-alsa
   Ubuntu/PikaOS:  sudo apt install libgtk-4-1 libwebkit2gtk-4.1-0 libasound2t64
@@ -33,6 +37,8 @@ EOF
 cp ~/RyM/LICENSE ~/RyM/THIRD_PARTY_NOTICES.md RyM-linux/
 # rym:// links ("Play in RyM"): this sets them up for the unpacked folder.
 cp ~/RyM/packaging/install-rym-links.sh RyM-linux/ && chmod +x RyM-linux/install-rym-links.sh
+# The system's libraries (WebKitGTK and the rest) on any distro, in one go.
+cp ~/RyM/packaging/install-deps.sh RyM-linux/ && chmod +x RyM-linux/install-deps.sh
 tar czf RyM-linux-x86_64.tar.gz RyM-linux
 # On the PC (WSL), a copy on the Windows desktop.
 [ -d /mnt/c/Users/Willy/Desktop ] && cp RyM-linux-x86_64.tar.gz /mnt/c/Users/Willy/Desktop/ || true
