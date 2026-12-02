@@ -1064,7 +1064,7 @@ component Button inherits Rectangle {
         width: self.preferred-width;
         text: root.text;
         font-size: 18px * Ui.t;
-        color: root.strong ? #ffffff : Theme.text;
+        color: root.strong ? (Theme.expressive ? Theme.m-on-primary : #ffffff) : Theme.text;
     }
     area := TouchArea {
         mouse-cursor: pointer;
@@ -2128,7 +2128,7 @@ component QuickPicks inherits Rectangle {
 // RyM Expressive: the songs played lately as pills, three rows that scroll sideways.
 component JumpPills inherits Flickable {
     in property <[Card]> cards;
-    property <length> pw: 230px * Ui.k;
+    property <length> pw: max(220px * Ui.k, (root.width - 2 * root.gap) / 3);
     property <length> ph: 60px * Ui.k;
     property <length> gap: 8px * Ui.k;
     height: 3 * root.ph + 2 * root.gap;
@@ -2142,9 +2142,11 @@ component JumpPills inherits Flickable {
         background: pa.has-hover ? Theme.m-secondary-container : Theme.m-surface-container-highest;
         HorizontalLayout {
             padding: 6px * Ui.k;
-            padding-right: 16px * Ui.k;
+            padding-left: (Ui.rtl ? 16px : 6px) * Ui.k;
+            padding-right: (Ui.rtl ? 6px : 16px) * Ui.k;
             spacing: 10px * Ui.k;
-            Rectangle {
+            // Arabic: the cover on the right.
+            if !Ui.rtl: Rectangle {
                 width: root.ph - 12px * Ui.k;
                 height: self.width;
                 border-radius: self.width / 2;
@@ -2154,11 +2156,42 @@ component JumpPills inherits Flickable {
             }
             VerticalLayout {
                 alignment: center;
+                horizontal-stretch: 1;
                 Text { text: c.title; font-size: 14px * Ui.t; font-weight: 600; color: Theme.text; overflow: elide; horizontal-alignment: Ui.start; }
                 Text { text: c.sub; font-size: 12px * Ui.t; color: Theme.dim; overflow: elide; horizontal-alignment: Ui.start; }
             }
+            if Ui.rtl: Rectangle {
+                width: root.ph - 12px * Ui.k;
+                height: self.width;
+                border-radius: self.width / 2;
+                clip: true;
+                background: Theme.m-surface-container;
+                Image { width: 100%; height: 100%; source: c.cover; image-fit: cover; }
+            }
         }
         pa := TouchArea { mouse-cursor: pointer; clicked => { App.open-card(c.key); } }
+    }
+}
+
+// RyM Expressive: the week card's bars, a day each, oldest first (today's in the main color).
+component WeekBars inherits HorizontalLayout {
+    spacing: 10px * Ui.k;
+    alignment: end;
+    for v[i] in App.week-bars: VerticalLayout {
+        alignment: end;
+        spacing: 6px * Ui.k;
+        Rectangle {
+            width: 26px * Ui.k;
+            height: 12px * Ui.k + 96px * Ui.k * v;
+            border-radius: 13px * Ui.k;
+            background: i == App.week-bars.length - 1 ? Theme.m-primary : Theme.m-secondary-container;
+        }
+        Text {
+            text: App.week-days[i];
+            font-size: 11px * Ui.t;
+            color: i == App.week-bars.length - 1 ? Theme.m-primary : Theme.dim;
+            horizontal-alignment: center;
+        }
     }
 }
 
@@ -2186,19 +2219,26 @@ component WeekCard inherits Rectangle {
         HorizontalLayout {
             padding: 22px * Ui.k;
             spacing: 28px * Ui.k;
+            // Arabic: the words on the right, the bars on the left.
+            if Ui.rtl: WeekBars { }
             VerticalLayout {
                 spacing: 10px * Ui.k;
                 horizontal-stretch: 1;
                 Text { text: App.week-total; font-size: 34px * Ui.t; font-weight: 700; color: Theme.text; horizontal-alignment: Ui.start; }
                 HorizontalLayout {
                     spacing: 30px * Ui.k;
-                    VerticalLayout {
+                    alignment: Ui.rtl ? LayoutAlignment.end : LayoutAlignment.start;
+                    if !Ui.rtl: VerticalLayout {
                         Text { text: App.tr("Total plays"); font-size: 12px * Ui.t; color: Theme.dim; horizontal-alignment: Ui.start; }
                         Text { text: App.week-plays; font-size: 19px * Ui.t; font-weight: 600; color: Theme.text; horizontal-alignment: Ui.start; }
                     }
                     VerticalLayout {
                         Text { text: App.tr("Average a day"); font-size: 12px * Ui.t; color: Theme.dim; horizontal-alignment: Ui.start; }
                         Text { text: App.week-avg; font-size: 19px * Ui.t; font-weight: 600; color: Theme.text; horizontal-alignment: Ui.start; }
+                    }
+                    if Ui.rtl: VerticalLayout {
+                        Text { text: App.tr("Total plays"); font-size: 12px * Ui.t; color: Theme.dim; horizontal-alignment: Ui.start; }
+                        Text { text: App.week-plays; font-size: 19px * Ui.t; font-weight: 600; color: Theme.text; horizontal-alignment: Ui.start; }
                     }
                 }
                 if App.week-top != "": VerticalLayout {
@@ -2207,27 +2247,7 @@ component WeekCard inherits Rectangle {
                     Text { text: App.week-top-sub; font-size: 12px * Ui.t; color: Theme.dim; overflow: elide; horizontal-alignment: Ui.start; }
                 }
             }
-            // A bar a day, oldest first.
-            HorizontalLayout {
-                spacing: 10px * Ui.k;
-                alignment: end;
-                for v[i] in App.week-bars: VerticalLayout {
-                    alignment: end;
-                    spacing: 6px * Ui.k;
-                    Rectangle {
-                        width: 26px * Ui.k;
-                        height: 12px * Ui.k + 96px * Ui.k * v;
-                        border-radius: 13px * Ui.k;
-                        background: i == App.week-bars.length - 1 ? Theme.m-primary : Theme.m-secondary-container;
-                    }
-                    Text {
-                        text: App.week-days[i];
-                        font-size: 11px * Ui.t;
-                        color: i == App.week-bars.length - 1 ? Theme.m-primary : Theme.dim;
-                        horizontal-alignment: center;
-                    }
-                }
-            }
+            if !Ui.rtl: WeekBars { }
         }
     }
 }
@@ -2260,15 +2280,17 @@ component HomePage inherits Page {
             horizontal-alignment: Ui.start;
         }
         // RyM Expressive: "Jump back in" pills and the week's listening, like the phone's.
-        if Theme.expressive && App.jump.length > 0: Text {
-            text: App.tr("Jump back in");
-            font-size: 24px * Ui.t;
-            font-weight: 600;
-            color: Theme.text;
-            horizontal-alignment: Ui.start;
+        if Theme.expressive && App.jump.length > 0: Header { title: App.tr("Jump back in"); }
+        if Theme.expressive && App.jump.length > 0: HorizontalLayout {
+            padding-left: Ui.rtl ? 0 : 12px * Ui.k;
+            padding-right: Ui.rtl ? 12px * Ui.k : 0;
+            JumpPills { cards: App.jump; }
         }
-        if Theme.expressive && App.jump.length > 0: JumpPills { cards: App.jump; }
-        if Theme.expressive: WeekCard { }
+        if Theme.expressive: HorizontalLayout {
+            padding-left: Ui.rtl ? 0 : 12px * Ui.k;
+            padding-right: Ui.rtl ? 12px * Ui.k : 0;
+            WeekCard { }
+        }
         if Theme.shell && !Theme.expressive && App.home.length > 0: QuickPicks { cards: App.home[0].cards; }
         for shelf in App.home: VerticalLayout {
             spacing: 6px * Ui.k;
@@ -3281,16 +3303,16 @@ component ShellBar inherits Rectangle {
                 }
             }
             if !Theme.expressive: VerticalLayout { alignment: center; Icon { size: 34px * Ui.k; source: @image-url("icons/next.svg"); clicked => { App.next(); } } }
-            // RyM Expressive: previous and next as rounded squares in the main color, play wider in
-            // the third one (rounder while paused), like the phone's.
+            // RyM Expressive: previous and next as tonal rounded squares, play wider in the main
+            // color (rounder while paused), like the phone's.
             if Theme.expressive: VerticalLayout {
                 alignment: center;
                 Rectangle {
                     width: 54px * Ui.k * Ui.btn;
                     height: 42px * Ui.k * Ui.btn;
                     border-radius: 16px * Ui.k;
-                    background: ep.has-hover ? Theme.m-primary.brighter(0.08) : Theme.m-primary;
-                    Image { width: 20px * Ui.k * Ui.btn; height: self.width; source: @image-url("icons/previous.svg"); colorize: Theme.m-on-primary; }
+                    background: ep.has-hover ? Theme.m-secondary-container.brighter(0.08) : Theme.m-secondary-container;
+                    Image { width: 20px * Ui.k * Ui.btn; height: self.width; source: @image-url("icons/previous.svg"); colorize: Theme.m-on-secondary-container; }
                     ep := TouchArea { mouse-cursor: pointer; clicked => { App.previous(); } }
                 }
             }
@@ -3301,8 +3323,8 @@ component ShellBar inherits Rectangle {
                     height: 46px * Ui.k * Ui.btn;
                     border-radius: (App.playing ? 14px : 23px) * Ui.k * Ui.btn;
                     animate border-radius { duration: 320ms; easing: ease-out-back; }
-                    background: eq.has-hover ? Theme.m-tertiary-container.brighter(0.08) : Theme.m-tertiary-container;
-                    Image { width: 22px * Ui.k * Ui.btn; height: self.width; source: App.playing ? @image-url("icons/pause.svg") : @image-url("icons/play-bold.svg"); colorize: Theme.m-on-tertiary-container; }
+                    background: eq.has-hover ? Theme.m-primary.brighter(0.08) : Theme.m-primary;
+                    Image { width: 22px * Ui.k * Ui.btn; height: self.width; source: App.playing ? @image-url("icons/pause.svg") : @image-url("icons/play-bold.svg"); colorize: Theme.m-on-primary; }
                     eq := TouchArea { mouse-cursor: pointer; clicked => { App.toggle-play(); } }
                 }
             }
@@ -3312,8 +3334,8 @@ component ShellBar inherits Rectangle {
                     width: 54px * Ui.k * Ui.btn;
                     height: 42px * Ui.k * Ui.btn;
                     border-radius: 16px * Ui.k;
-                    background: en.has-hover ? Theme.m-primary.brighter(0.08) : Theme.m-primary;
-                    Image { width: 20px * Ui.k * Ui.btn; height: self.width; source: @image-url("icons/next.svg"); colorize: Theme.m-on-primary; }
+                    background: en.has-hover ? Theme.m-secondary-container.brighter(0.08) : Theme.m-secondary-container;
+                    Image { width: 20px * Ui.k * Ui.btn; height: self.width; source: @image-url("icons/next.svg"); colorize: Theme.m-on-secondary-container; }
                     en := TouchArea { mouse-cursor: pointer; clicked => { App.next(); } }
                 }
             }
