@@ -207,6 +207,10 @@ pub struct Config {
     /// "Prefer lossless (FLAC)": the Internet Archive's FLAC first, YouTube when it isn't there.
     #[serde(default)]
     pub prefer_lossless: bool,
+    /// "Use less RAM" (RyM Slint): Skia draws on the processor in place of the graphics card (no
+    /// graphics driver memory) and fewer covers stay in memory. Applies after a restart.
+    #[serde(default)]
+    pub low_ram: bool,
     /// Animations' frames a second (24 to 240; 0: as fast as the screen).
     #[serde(default = "fps_cap")]
     pub fps_cap: u32,
@@ -480,6 +484,7 @@ impl Default for Config {
             window_glass: 0,
             own_titlebar: true,
             prefer_lossless: false,
+            low_ram: false,
             fps_cap: fps_cap(),
             perf_badge: false,
             ram_reset_date: String::new(),

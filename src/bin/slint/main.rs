@@ -34,6 +34,8 @@ const CARD_PX: u32 = 200;
 const ART_PX: u32 = 1200;
 /// Covers kept in memory, at most (the oldest go first; each up to about 160 KB).
 const COVERS_KEPT: usize = 250;
+/// Covers kept with "Use less RAM".
+const COVERS_KEPT_LOW: usize = 80;
 /// Up next rows on the window, at most.
 const QUEUE_SHOWN: usize = 60;
 
@@ -484,7 +486,16 @@ fn main() {
     // Linux: Skia on OpenGL (every driver has it, and Mesa draws it on the processor where there's
     // no graphics card, as in a virtual machine). Skia's own pick went to Vulkan first and printed
     // errors once per window where there's none. RYM_RENDERER picks another one by hand.
-    let wanted = std::env::var("RYM_RENDERER").unwrap_or_else(|_| if cfg!(target_os = "linux") { "skia-opengl".into() } else { "skia".into() });
+    // "Use less RAM": Skia on the processor (the same sharp text, no graphics driver memory).
+    let wanted = std::env::var("RYM_RENDERER").unwrap_or_else(|_| {
+        if config.low_ram {
+            "skia-software".into()
+        } else if cfg!(target_os = "linux") {
+            "skia-opengl".into()
+        } else {
+            "skia".into()
+        }
+    });
     if let Err(e) = slint::BackendSelector::new().renderer_name(wanted.clone()).select() {
         log(&format!("{wanted} renderer not available: {e}"));
         if wanted != "skia"
@@ -1978,6 +1989,7 @@ fn fill_settings(st: &Shared) {
         choice("seek-step", "Arrow keys skip", format!("{} s", c.seek_step)),
         choice("fps", "Animation frame rate", if c.fps_cap == 0 { t("As fast as the screen") } else { format!("{} FPS", c.fps_cap) }),
         switch("perf", "Performance monitor", "Frames a second, frame time and memory in a corner", c.perf_badge),
+        switch("low-ram", "Use less RAM", "Draws on the processor in place of the graphics card and keeps fewer covers: less RAM, a little more CPU (after a restart)", c.low_ram),
         switch("lossless", "Prefer lossless (FLAC)", "Looks for the song as FLAC on the Internet Archive first (free and legal); YouTube when it isn't there", c.prefer_lossless),
         button("theme-export", "Export colors", t("Saves these colors as a .json file in Downloads"), "Export"),
         button("theme-import", "Import colors", t("A .json theme file (its path), or the JSON itself"), "Import"),
@@ -2181,6 +2193,7 @@ fn set_toggle(st: &Shared, id: &str, on: bool) {
             "accent" => c.accent_from_cover = on,
             "aurora" => c.aurora = on,
             "perf" => c.perf_badge = on,
+            "low-ram" => c.low_ram = on,
             "lossless" => {
                 c.prefer_lossless = on;
                 stream::prefer_lossless(on);
@@ -2247,6 +2260,7 @@ fn set_toggle(st: &Shared, id: &str, on: bool) {
     }
     match id {
         "arabic" => toast(st, if on { "أعد تشغيل RyM لتغيير اللغة" } else { "Restart RyM to change the language" }),
+        "low-ram" => toast(st, tr("Restart RyM to apply")),
         "float" => show_float(st, on),
         "desk-widget" => show_desk(st, on),
         "accent" if on => {
@@ -6422,7 +6436,8 @@ fn handle(st: &Shared, ev: Ev) {
                     let mut s = st.borrow_mut();
                     s.covers.insert(url.clone(), img);
                     s.cover_order.push_back(url);
-                    while s.cover_order.len() > COVERS_KEPT {
+                    let kept = if s.config.low_ram { COVERS_KEPT_LOW } else { COVERS_KEPT };
+                    while s.cover_order.len() > kept {
                         if let Some(old) = s.cover_order.pop_front() {
                             s.covers.remove(&old);
                             s.requested.remove(&old);
