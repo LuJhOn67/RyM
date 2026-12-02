@@ -22,6 +22,9 @@ struct Stats {
     total_ms: u64,
     /// "2026-11" -> that month.
     months: BTreeMap<String, Month>,
+    /// "2026-11-30" -> milliseconds that day (the week's bars), the last 14 days kept.
+    #[serde(default)]
+    days: BTreeMap<String, u64>,
 }
 
 /// Time listened since the last write: artist -> ms.
@@ -35,8 +38,14 @@ fn load() -> Stats {
     std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
-/// "2026-11" for a time (seconds since 1970, UTC).
-pub fn month_of(secs: u64) -> String {
+/// "2026-11-30" for a time (seconds since 1970, UTC).
+pub fn day_of(secs: u64) -> String {
+    let (y, m, d) = civil(secs);
+    format!("{y}-{m:02}-{d:02}")
+}
+
+/// The year, month and day of a time (seconds since 1970, UTC).
+fn civil(secs: u64) -> (i64, i64, i64) {
     // Days to a civil date (Howard Hinnant's algorithm).
     let z = (secs / 86_400) as i64 + 719_468;
     let era = z.div_euclid(146_097);
@@ -44,8 +53,24 @@ pub fn month_of(secs: u64) -> String {
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+/// The last 7 days' listening, oldest first: (day, milliseconds); and every play counted.
+pub fn week() -> (Vec<(String, u64)>, u32) {
+    flush();
+    let s = load();
+    let now = crate::updates::now();
+    let days = (0..7u64).rev().map(|back| day_of(now.saturating_sub(back * 86_400))).map(|d| (d.clone(), s.days.get(&d).copied().unwrap_or(0))).collect();
+    let plays = crate::recent::load().iter().map(|p| p.plays).sum();
+    (days, plays)
+}
+
+/// "2026-11" for a time (seconds since 1970, UTC).
+pub fn month_of(secs: u64) -> String {
+    let (y, m, _) = civil(secs);
     format!("{y}-{m:02}")
 }
 
@@ -70,7 +95,12 @@ pub fn flush() {
         _ => return,
     };
     let mut s = load();
-    let month = s.months.entry(month_of(crate::updates::now())).or_default();
+    let now = crate::updates::now();
+    let today: u64 = pending.values().sum();
+    *s.days.entry(day_of(now)).or_default() += today;
+    let oldest = day_of(now.saturating_sub(14 * 86_400));
+    s.days.retain(|d, _| *d >= oldest);
+    let month = s.months.entry(month_of(now)).or_default();
     for (artist, ms) in pending {
         s.total_ms += ms;
         month.ms += ms;

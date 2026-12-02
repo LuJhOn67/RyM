@@ -109,16 +109,35 @@ export global Theme {
     // A color theme over the layout's own colors.
     in-out property <bool> custom: false;
     in-out property <Pal> p;
-    out property <bool> dark: custom ? p.dark : true;
+    // RyM Expressive (7): RyM Side's frame in Material colors made from the playing cover (set by
+    // the app: the m- colors below), rounder and bolder.
+    out property <bool> expressive: index == 7;
+    in-out property <bool> m-dark: true;
+    in-out property <color> m-primary: #d0bcff;
+    in-out property <color> m-on-primary: #381e72;
+    in-out property <color> m-primary-container: #4f378b;
+    in-out property <color> m-on-primary-container: #eaddff;
+    in-out property <color> m-secondary-container: #4a4458;
+    in-out property <color> m-on-secondary-container: #e8def8;
+    in-out property <color> m-tertiary-container: #633b48;
+    in-out property <color> m-on-tertiary-container: #ffd8e4;
+    in-out property <color> m-surface: #141218;
+    in-out property <color> m-on-surface: #e6e0e9;
+    in-out property <color> m-on-surface-variant: #cac4d0;
+    in-out property <color> m-surface-container: #211f26;
+    in-out property <color> m-surface-container-high: #2b2930;
+    in-out property <color> m-surface-container-highest: #36343b;
+    in-out property <color> m-outline-variant: #49454f;
+    out property <bool> dark: expressive ? m-dark : (custom ? p.dark : true);
     out property <bool> wide: index == 2 || index == 3;
     // RyM Flow (4), RyM Top (5), RyM Side (6): the simple layouts (see ShellLayout).
-    out property <bool> shell: index >= 4 && index <= 6;
+    out property <bool> shell: index >= 4 && index <= 7;
     // RyM Noir: the Wide layout as rounded panels on a black frame, the player floating at the
     // bottom, green accents.
     out property <bool> noir: !custom && index == 3;
     out property <color> frame: noir ? #000000 : bg;
     out property <length> gap: noir ? 7px * Ui.k : 0px;
-    out property <float> round: custom ? p.round : 1;
+    out property <float> round: expressive ? 2.2 : (custom ? p.round : 1);
     out property <bool> glow: custom && p.glow;
     out property <float> glass: custom ? p.glass : 0;
     out property <bool> vu: custom && p.vu;
@@ -152,19 +171,19 @@ export global Theme {
     in property <float> liquid-k: 0.6;
     out property <color> glass-tint: cover-color.darker(0.45).with-alpha(0.16 + liquid-k * 0.30);
     out property <brush> glass-rim: @linear-gradient(135deg, #ffffff73 0%, #ffffff14 38%, #ffffff00 62%, #00000066 100%);
-    out property <color> bg: custom ? p.bg : (index >= 4 ? #0f0f0f : (index == 3 ? #111111 : (index == 2 ? #0f0f0f : #343345)));
-    out property <color> raised: custom ? p.raised : (index >= 4 ? #1c1c1c : (index == 3 ? #202020 : (index == 2 ? #272727 : #3d3c50)));
-    out property <color> text: custom ? p.text : (index >= 4 ? #ffffff : (index == 3 ? #e0e0e0 : (index == 2 ? #f1f1f1 : #ffffff)));
-    out property <color> dim: custom ? p.dim : (index >= 4 ? #aaaaaa : (index == 3 ? #898989 : (index == 2 ? #aaaaaa : #c6c6c6)));
-    out property <color> faint: custom ? p.dim : (index >= 4 ? #8f8f8f : (index == 3 ? #898989 : (index == 2 ? #9a9a9a : #d5d5d5)));
-    out property <color> icon: custom ? p.icon : (index >= 4 ? #ffffff : (index == 3 ? #e0e0e0 : (index == 2 ? #f1f1f1 : #e4e3e3)));
-    out property <color> handle: custom ? p.dim.with-alpha(0.7) : (index >= 4 ? #5a5a5a : (index == 3 ? #535353 : (index == 2 ? #717171 : #666477)));
-    out property <color> accent: cover-accent ? cover-color : (custom ? p.accent : index >= 4 ? #ff5533 : (index == 3 ? #1ed760 : (index == 2 ? #ff4e45 : #ea814a)));
-    out property <color> bar: custom ? p.bar : (index >= 4 ? #3a3a3a : (index == 3 ? #4d4d4d : (index == 2 ? #3f3f3f : #d9d9d9)));
-    out property <color> border: cover-border ? cover-color.with-alpha(0.85) : (custom ? p.border : (index == 3 ? #2a2a2a : (index == 2 ? #3f3f3f : #666477.with-alpha(0.5))));
-    out property <color> hover: dark ? #ffffff14 : #0000000d;
-    out property <color> wave-from: cover-accent ? cover-color.brighter(0.5) : (custom ? p.accent2 : (index == 3 ? #5ff08f : (index == 2 ? #ff8a80 : #f9d19e)));
-    out property <color> wave-to: cover-accent ? cover-color : (custom ? p.accent : (index == 3 ? #1ed760 : (index == 2 ? #ff0033 : #d53a0c)));
+    out property <color> bg: expressive ? m-surface : (custom ? p.bg : (index >= 4 ? #0f0f0f : (index == 3 ? #111111 : (index == 2 ? #0f0f0f : #343345))));
+    out property <color> raised: expressive ? m-surface-container : (custom ? p.raised : (index >= 4 ? #1c1c1c : (index == 3 ? #202020 : (index == 2 ? #272727 : #3d3c50))));
+    out property <color> text: expressive ? m-on-surface : (custom ? p.text : (index >= 4 ? #ffffff : (index == 3 ? #e0e0e0 : (index == 2 ? #f1f1f1 : #ffffff))));
+    out property <color> dim: expressive ? m-on-surface-variant : (custom ? p.dim : (index >= 4 ? #aaaaaa : (index == 3 ? #898989 : (index == 2 ? #aaaaaa : #c6c6c6))));
+    out property <color> faint: expressive ? m-on-surface-variant : (custom ? p.dim : (index >= 4 ? #8f8f8f : (index == 3 ? #898989 : (index == 2 ? #9a9a9a : #d5d5d5))));
+    out property <color> icon: expressive ? m-on-surface : (custom ? p.icon : (index >= 4 ? #ffffff : (index == 3 ? #e0e0e0 : (index == 2 ? #f1f1f1 : #e4e3e3))));
+    out property <color> handle: expressive ? m-outline-variant : (custom ? p.dim.with-alpha(0.7) : (index >= 4 ? #5a5a5a : (index == 3 ? #535353 : (index == 2 ? #717171 : #666477))));
+    out property <color> accent: expressive ? m-primary : (cover-accent ? cover-color : (custom ? p.accent : index >= 4 ? #ff5533 : (index == 3 ? #1ed760 : (index == 2 ? #ff4e45 : #ea814a))));
+    out property <color> bar: expressive ? m-surface-container-highest : (custom ? p.bar : (index >= 4 ? #3a3a3a : (index == 3 ? #4d4d4d : (index == 2 ? #3f3f3f : #d9d9d9))));
+    out property <color> border: expressive ? m-outline-variant : (cover-border ? cover-color.with-alpha(0.85) : (custom ? p.border : (index == 3 ? #2a2a2a : (index == 2 ? #3f3f3f : #666477.with-alpha(0.5)))));
+    out property <color> hover: expressive ? m-on-surface.with-alpha(0.08) : (dark ? #ffffff14 : #0000000d);
+    out property <color> wave-from: expressive ? m-tertiary-container : (cover-accent ? cover-color.brighter(0.5) : (custom ? p.accent2 : (index == 3 ? #5ff08f : (index == 2 ? #ff8a80 : #f9d19e))));
+    out property <color> wave-to: expressive ? m-primary : (cover-accent ? cover-color : (custom ? p.accent : (index == 3 ? #1ed760 : (index == 2 ? #ff0033 : #d53a0c))));
 }
 
 // The scale of the 1600 x 1024 layout to the window, the size picked in the app, and Arabic.
@@ -3007,8 +3026,8 @@ component ShellSide inherits Rectangle {
         spacing: 8px * Ui.k;
         Rectangle {
             height: nav.preferred-height;
-            border-radius: 8px * Ui.k;
-            background: Theme.liquid > 0 ? Theme.glass-tint : #121212;
+            border-radius: (Theme.expressive ? 28px : 8px) * Ui.k;
+            background: Theme.liquid > 0 ? Theme.glass-tint : (Theme.expressive ? Theme.m-surface-container : #121212);
             border-width: Theme.liquid > 0 ? 1px : 0px;
             border-color: Theme.glass-rim;
             if Theme.liquid > 0: GlassSheen { radius: 8px * Ui.k; }
@@ -3040,8 +3059,8 @@ component ShellSide inherits Rectangle {
         }
         Rectangle {
             vertical-stretch: 1;
-            border-radius: 8px * Ui.k;
-            background: Theme.liquid > 0 ? Theme.glass-tint : #121212;
+            border-radius: (Theme.expressive ? 28px : 8px) * Ui.k;
+            background: Theme.liquid > 0 ? Theme.glass-tint : (Theme.expressive ? Theme.m-surface-container : #121212);
             border-width: Theme.liquid > 0 ? 1px : 0px;
             border-color: Theme.glass-rim;
             if Theme.liquid > 0: GlassSheen { radius: 8px * Ui.k; }
@@ -3087,7 +3106,8 @@ component ShellBar inherits Rectangle {
     in-out property <bool> panel;
     in property <bool> can-panel: true;
     height: 84px * Ui.k;
-    background: Theme.liquid > 0 ? Theme.glass-tint : (Theme.index == 6 ? #000000 : #181818);
+    background: Theme.liquid > 0 ? Theme.glass-tint : (Theme.expressive ? Theme.m-surface-container-high : (Theme.index == 6 ? #000000 : #181818));
+    border-radius: Theme.expressive ? 28px * Ui.k : 0px;
     border-width: Theme.liquid > 0 ? 1px : 0px;
     border-color: Theme.glass-rim;
     if Theme.liquid > 0: GlassSheen { }
@@ -3204,8 +3224,8 @@ component ShellBar inherits Rectangle {
 // playing song big on top.
 component ShellPanel inherits Rectangle {
     in property <bool> big-song;
-    border-radius: 8px * Ui.k;
-    background: Theme.liquid > 0 ? Theme.glass-tint : #121212;
+    border-radius: (Theme.expressive ? 28px : 8px) * Ui.k;
+    background: Theme.liquid > 0 ? Theme.glass-tint : (Theme.expressive ? Theme.m-surface-container : #121212);
     border-width: Theme.liquid > 0 ? 1px : 0px;
     border-color: Theme.glass-rim;
     clip: true;
@@ -3283,16 +3303,16 @@ component ShellNow inherits Rectangle {
 }
 
 component ShellLayout inherits Rectangle {
-    property <bool> side: Theme.index == 6;
+    property <bool> side: Theme.index == 6 || Theme.expressive;
     property <bool> top: Theme.index == 5;
     in-out property <bool> panel: true;
-    property <length> gap: side ? 8px * Ui.k : 0px;
+    property <length> gap: Theme.expressive ? 12px * Ui.k : (side ? 8px * Ui.k : 0px);
     property <length> top-h: side ? 0px : 64px * Ui.k;
     property <length> bar-h: 84px * Ui.k;
     property <length> side-w: side ? (App.side-compact ? 84px : 280px) * Ui.k : 0px;
     animate side-w { duration: 160ms; easing: ease-out; }
     property <length> panel-w: panel && !top && App.page != 0 ? clamp(App.panel-width, 240, 720) * 1px * Ui.k : 0px;
-    background: Theme.liquid > 0 ? (App.see-through ? transparent : #000000) : (side ? #000000 : Theme.bg);
+    background: Theme.liquid > 0 ? (App.see-through ? transparent : #000000) : (Theme.expressive ? Theme.m-surface : (side ? #000000 : Theme.bg));
     pure function mx(x: length, w: length) -> length {
         return Ui.rtl ? root.width - x - w : x;
     }
@@ -3315,7 +3335,7 @@ component ShellLayout inherits Rectangle {
         x: root.mx(root.gap, root.side-w - root.gap);
         y: root.gap;
         width: root.side-w - root.gap;
-        height: parent.height - root.bar-h - 2 * root.gap;
+        height: parent.height - root.bar-h - (Theme.expressive ? 3 : 2) * root.gap;
     }
     content := Rectangle {
         property <length> left: root.side ? root.side-w + root.gap : 0px;
@@ -3323,10 +3343,10 @@ component ShellLayout inherits Rectangle {
         x: root.mx(self.left, self.width);
         y: root.side ? root.gap : root.top-h;
         width: parent.width - self.left - self.right;
-        height: parent.height - self.y - root.bar-h - root.gap;
+        height: parent.height - self.y - root.bar-h - (Theme.expressive ? 2 : 1) * root.gap;
         // Liquid Glass: the pages stay solid with the panels only (crisp and light), glass when full.
-        background: Theme.liquid == 2 ? Theme.glass-tint : (Theme.liquid == 1 ? #121212 : (root.side ? #121212 : transparent));
-        border-radius: root.side || Theme.liquid > 0 ? 8px * Ui.k : 0px;
+        background: Theme.liquid == 2 ? Theme.glass-tint : (Theme.expressive ? Theme.m-surface-container : (Theme.liquid == 1 ? #121212 : (root.side ? #121212 : transparent)));
+        border-radius: Theme.expressive ? 28px * Ui.k : (root.side || Theme.liquid > 0 ? 8px * Ui.k : 0px);
         border-width: Theme.liquid == 2 ? 1px : 0px;
         border-color: Theme.glass-rim;
         clip: true;
@@ -3376,9 +3396,11 @@ component ShellLayout inherits Rectangle {
             }
         }
     }
+    // RyM Expressive: the player floats, a rounded card with room around it.
     ShellBar {
-        y: parent.height - self.height;
-        width: parent.width;
+        x: Theme.expressive ? root.gap : 0px;
+        y: parent.height - self.height - (Theme.expressive ? root.gap : 0px);
+        width: parent.width - (Theme.expressive ? 2 * root.gap : 0px);
         panel <=> root.panel;
         can-panel: !root.top;
     }

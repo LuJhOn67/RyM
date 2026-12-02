@@ -356,7 +356,30 @@ enum Sleep {
 }
 
 /// The layouts to pick from, with their number in the window (Theme.index) and the settings.
-const THEMES: [(&str, usize); 5] = [("RyM Dusk", 0), ("RyM Noir", 3), ("RyM Flow", 4), ("RyM Top", 5), ("RyM Side", 6)];
+const THEMES: [(&str, usize); 6] = [("RyM Dusk", 0), ("RyM Noir", 3), ("RyM Flow", 4), ("RyM Top", 5), ("RyM Side", 6), ("RyM Expressive", 7)];
+
+/// RyM Expressive: its Material colors made from `seed` (the playing cover's color).
+fn expressive_colors<'a>(theme: &Theme<'a>, seed: slint::Color) {
+    let rgb = (seed.red() as u32) << 16 | (seed.green() as u32) << 8 | seed.blue() as u32;
+    let r = rymplayer::material::scheme(rgb, true);
+    let c = |v: u32| slint::Color::from_rgb_u8((v >> 16) as u8, (v >> 8) as u8, v as u8);
+    theme.set_m_dark(true);
+    theme.set_m_primary(c(r.primary));
+    theme.set_m_on_primary(c(r.on_primary));
+    theme.set_m_primary_container(c(r.primary_container));
+    theme.set_m_on_primary_container(c(r.on_primary_container));
+    theme.set_m_secondary_container(c(r.secondary_container));
+    theme.set_m_on_secondary_container(c(r.on_secondary_container));
+    theme.set_m_tertiary_container(c(r.tertiary_container));
+    theme.set_m_on_tertiary_container(c(r.on_tertiary_container));
+    theme.set_m_surface(c(r.surface));
+    theme.set_m_on_surface(c(r.on_surface));
+    theme.set_m_on_surface_variant(c(r.on_surface_variant));
+    theme.set_m_surface_container(c(r.surface_container));
+    theme.set_m_surface_container_high(c(r.surface_container_high));
+    theme.set_m_surface_container_highest(c(r.surface_container_highest));
+    theme.set_m_outline_variant(c(r.outline_variant));
+}
 
 /// A saved layout's place in [`THEMES`] (the light RyM Mist, gone, opens as Dusk; RyM Wide as Noir).
 fn theme_slot(saved: usize) -> usize {
@@ -427,7 +450,7 @@ fn main() {
         // A picture of the window with sample songs (no window opens): the layout's check.
         let out = args.get(i + 1).cloned().unwrap_or_else(|| "rym-slint.png".into());
         let page = args.get(i + 3).and_then(|p| p.parse().ok()).unwrap_or(0);
-        let theme = args.get(i + 2).map_or(0, |t| match t.as_str() { "wide" => 2, "noir" => 3, "flow" => 4, "top" => 5, "side" => 6, _ => 0 });
+        let theme = args.get(i + 2).map_or(0, |t| match t.as_str() { "wide" => 2, "noir" => 3, "flow" => 4, "top" => 5, "side" => 6, "expressive" => 7, _ => 0 });
         render_sample(&out, page, theme);
         return;
     }
@@ -6382,6 +6405,7 @@ fn handle(st: &Shared, ev: Ev) {
                     theme.set_cover_accent(accent.is_some());
                     if let Some(c) = from_cover {
                         theme.set_cover_color(c);
+                        expressive_colors(&theme, c);
                     }
                     let color = |c: (u8, u8, u8)| slint::Color::from_rgb_u8(c.0, c.1, c.2);
                     if let [a, b, c, d] = lights[..] {
@@ -7042,6 +7066,8 @@ fn render_sample(out: &str, page: i32, theme_index: i32) {
     let ui = AppWindow::new().expect("window");
     let app = ui.global::<App>();
     ui.global::<Theme>().set_index(theme_index);
+    // RyM Expressive: the sample cover's purple as its seed.
+    expressive_colors(&ui.global::<Theme>(), slint::Color::from_rgb_u8(0x8e, 0x44, 0xad));
     // Extra words after the page: a color theme's name, "vinyl", "aurora".
     let extras: Vec<String> = std::env::args().skip_while(|a| a != "--render").skip(4).collect();
     // "arabic": the Arabic words and the layout turned around.
