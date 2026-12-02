@@ -1411,7 +1411,8 @@ fn build(app: &Application) {
     let overlay_toggle = icon_button("view-pin-symbolic", tr("Floating lyrics"), &["dim"]);
     let mini_toggle = icon_button("view-restore-symbolic", tr("Mini player"), &["dim"]);
     let vol_icon = gtk::Image::from_icon_name("audio-volume-high-symbolic");
-    let volume = Scale::with_range(Orientation::Horizontal, 0.0, 1.0, 0.01);
+    // As far as "Volume up to" says (above 100% the limiter holds it in).
+    let volume = Scale::with_range(Orientation::Horizontal, 0.0, config.volume_max.clamp(1.0, 3.0) as f64, 0.01);
     volume.set_draw_value(false);
     // The last session: its volume now, its queue once the window is up.
     let session = rymplayer::session::load();
@@ -2406,7 +2407,13 @@ fn sound_settings(ui: &Shared, page: &gtk::Box, config: &Config) {
             });
         }
         page.append(&setting_row(tr("Lyrics size"), tr("How big the lyrics are on the song's page"), &size));
-        page.append(&setting_row(tr("Translate Japanese lyrics"), tr("English in small letters under each line: the lyrics site's own translation, else a machine translation"), &w));
+        // In Arabic every song not in Arabic gets Arabic under its lines; in English, Japanese songs get English.
+        let about = if config.arabic {
+            tr("Arabic in small letters under each line of songs in other languages (also the Translation button above the lyrics)")
+        } else {
+            tr("English in small letters under each line: the lyrics site's own translation, else a machine translation")
+        };
+        page.append(&setting_row(tr("Translate lyrics"), about, &w));
     }
     page.append(&setting_row(
         "Seamless Music",
@@ -3778,6 +3785,53 @@ fn settings_page(ui: &Shared) -> gtk::Widget {
         });
     }
     page.append(&setting_row(tr("Theme"), "", &theme));
+
+    // Liquid Glass: off, the panels, or everything; and how strong the glass is.
+    let glass = gtk::DropDown::from_strings(&[tr("Off"), tr("Panels only"), tr("Full glass")]);
+    glass.set_selected(config.liquid_glass.min(2) as u32);
+    {
+        let ui = ui.clone();
+        glass.connect_selected_notify(move |d| {
+            let s = &mut *ui.borrow_mut();
+            s.config.liquid_glass = d.selected() as u8;
+            s.config.save();
+            apply_theme(&s.w.provider, s.config.gui_theme, current_colors(&s.config).as_ref());
+        });
+    }
+    page.append(&setting_row(tr("Liquid Glass"), tr("See-through glass over the blurred cover: the panels, or everything"), &glass));
+    let strength = Scale::with_range(Orientation::Horizontal, 30.0, 100.0, 5.0);
+    strength.set_direction(gtk::TextDirection::Ltr);
+    strength.set_value((config.glass_strength.clamp(0.3, 1.0) * 100.0) as f64);
+    strength.set_size_request(180, -1);
+    {
+        let ui = ui.clone();
+        strength.connect_value_changed(move |sc| {
+            let s = &mut *ui.borrow_mut();
+            s.config.glass_strength = (sc.value() / 100.0) as f32;
+            s.config.save();
+            apply_theme(&s.w.provider, s.config.gui_theme, current_colors(&s.config).as_ref());
+        });
+    }
+    page.append(&setting_row(tr("Glass strength"), tr("How tinted and lit the glass is · tap to change"), &strength));
+
+    // How far the volume goes: 100%, 150%, 200% or 300% (a limiter keeps it clean).
+    let steps = [1.0f32, 1.5, 2.0, 3.0];
+    let vmax = gtk::DropDown::from_strings(&["100%", "150%", "200%", "300%"]);
+    vmax.set_selected(steps.iter().position(|v| (*v - config.volume_max).abs() < 0.01).unwrap_or(0) as u32);
+    {
+        let ui = ui.clone();
+        vmax.connect_selected_notify(move |d| {
+            let max = steps[d.selected() as usize % steps.len()];
+            let slider = {
+                let s = &mut *ui.borrow_mut();
+                s.config.volume_max = max;
+                s.config.save();
+                s.w.volume.clone()
+            };
+            slider.set_range(0.0, max as f64);
+        });
+    }
+    page.append(&setting_row(tr("Volume up to"), tr("Above 100%, a limiter keeps it clean"), &vmax));
 
     // Colors over the theme: the layout's own, the built-in themes, or an imported one.
     let mut names: Vec<String> = vec![tr("The layout's own").to_string()];

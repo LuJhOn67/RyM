@@ -930,6 +930,8 @@ fn arabic(en: &str) -> Option<&'static str> {
         "with points" => "لها نقاط",
         "Translation" => "الترجمة",
         "See-through window" => "نافذة شفافة",
+        "See-through glass over the blurred cover: the panels, or everything" => "زجاج شفاف فوق الغلاف المضبّب: اللوحات فقط أو كل شيء",
+        "Above 100%, a limiter keeps it clean" => "فوق 100% يمنع المحدِّد التشويه",
         "RyM's own title bar" => "شريط عنوان RyM",
         "Glass with Liquid Glass, in place of the desktop's (after a restart)" => "زجاجي مع Liquid Glass، بدل شريط سطح المكتب (بعد إعادة التشغيل)",
         "Translate lyrics" => "ترجمة الكلمات",
