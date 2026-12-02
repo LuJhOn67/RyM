@@ -286,6 +286,15 @@ export global App {
     // The app's icon as picked in the settings (Freak, Pear, RyM logo or a picture), for the logo
     // in the layouts' bars.
     in property <image> app-icon;
+    // Linux: RyM's own title bar (the desktop's is off): it moves, minimizes, maximizes, closes
+    // and resizes the window through these.
+    in property <bool> own-titlebar;
+    callback window-drag();
+    callback window-minimize();
+    callback window-maximize();
+    callback window-close();
+    // 0 top, 1 bottom, 2 left, 3 right, 4 top-left, 5 top-right, 6 bottom-left, 7 bottom-right.
+    callback window-resize(int);
     // The layouts' right panel width (dragged by its edge; saved when let go).
     in-out property <float> panel-width: 340;
     callback panel-resized(float);
@@ -3377,6 +3386,64 @@ component ShellLayout inherits Rectangle {
 
 // ---------------------------------------------------------------- the windows
 
+// One of the title bar's buttons: minimize, maximize or close (drawn, not an icon file).
+component TitleButton inherits Rectangle {
+    in property <int> kind;   // 0 minimize, 1 maximize, 2 close
+    callback clicked();
+    width: 44px * Ui.k;
+    border-radius: 8px * Ui.k * Theme.round;
+    background: tb.has-hover ? (root.kind == 2 ? #e81123 : Theme.hover) : transparent;
+    property <color> ink: tb.has-hover && root.kind == 2 ? #ffffff : Theme.text;
+    if root.kind == 0: Rectangle { width: 11px * Ui.k; height: 1.4px * Ui.k; background: root.ink; }
+    if root.kind == 1: Rectangle { width: 10px * Ui.k; height: 10px * Ui.k; border-width: 1.4px * Ui.k; border-color: root.ink; border-radius: 2px * Ui.k; }
+    if root.kind == 2: Path {
+        width: 11px * Ui.k;
+        height: 11px * Ui.k;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M 0 0 L 10 10 M 10 0 L 0 10";
+        stroke: root.ink;
+        stroke-width: 1.4px * Ui.k;
+    }
+    tb := TouchArea { clicked => { root.clicked(); } }
+}
+
+// Linux: RyM's own title bar, glass with Liquid Glass: drag it to move the window, double-click
+// to maximize; the song's name in the middle; minimize, maximize and close at the end.
+component TitleBar inherits Rectangle {
+    background: Theme.liquid > 0 ? Theme.glass-tint : (App.see-through ? Theme.bg.with-alpha(0.45) : Theme.bg);
+    if Theme.liquid > 0: GlassSheen { }
+    TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { App.window-drag(); }
+        }
+        double-clicked => { App.window-maximize(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px * Ui.k;
+        padding-right: 4px * Ui.k;
+        padding-top: 3px * Ui.k;
+        padding-bottom: 3px * Ui.k;
+        spacing: 8px * Ui.k;
+        VerticalLayout {
+            alignment: center;
+            Image { width: 18px * Ui.k; height: 18px * Ui.k; source: App.app-icon; }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: App.has-song ? App.title + " · " + App.artist + " — RyM" : "RyM";
+            font-size: 13px * Ui.t;
+            color: Theme.dim;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        TitleButton { kind: 0; clicked => { App.window-minimize(); } }
+        TitleButton { kind: 1; clicked => { App.window-maximize(); } }
+        TitleButton { kind: 2; clicked => { App.window-close(); } }
+    }
+}
+
 export component AppWindow inherits Window {
     title: App.has-song ? App.title + " · " + App.artist + " — RyM" : "RyM";
     icon: @image-url("../assets/icons/rym-slint.png");
@@ -3386,6 +3453,10 @@ export component AppWindow inherits Window {
     min-height: 600px;
     // Windows 11's glass shows through a see-through background.
     background: App.see-through ? Theme.bg.with-alpha(0.2) : Theme.bg;
+    // Linux: RyM's own title bar in place of the desktop's (gone in full screen).
+    no-frame: App.own-titlebar;
+    property <length> bar-h: App.own-titlebar && !App.stage ? 36px * Ui.k : 0px;
+    property <length> body-h: root.height - root.bar-h;
     default-font-family: Ui.font;
     property <float> scale: max(0.5, min(1.4, min(self.width / 1600px, self.height / 1024px))) * Ui.zoom;
     changed scale => { Ui.k = self.scale; }
@@ -3408,32 +3479,51 @@ export component AppWindow inherits Window {
         }
     }
 
-    Backdrop {
-        width: 100%;
-        height: 100%;
+    // Everything under the title bar (the whole window when there's no bar of RyM's own).
+    Rectangle {
+        y: root.bar-h;
+        width: root.width;
+        height: root.body-h;
+        Backdrop {
+            width: 100%;
+            height: 100%;
+        }
+        if !Theme.wide && !Theme.shell: Rectangle {
+            NowPlaying {
+                x: Ui.rtl ? root.width - self.width : 0;
+                y: 0;
+                width: 872px * Ui.k;
+                height: max(root.body-h, 1024px * Ui.k);
+            }
+            Rail {
+                x: Ui.rtl ? root.width - self.width : 0;
+                y: (root.body-h - self.height) / 2;
+                height: 640px * Ui.k;
+            }
+            Pages {
+                x: Ui.rtl ? 0 : 900px * Ui.k;
+                y: 0;
+                width: root.width - 900px * Ui.k;
+                height: root.body-h;
+            }
+        }
+        if Theme.wide: WideLayout { width: 100%; height: 100%; }
+        if Theme.shell: ShellLayout { width: 100%; height: 100%; }
     }
-    if !Theme.wide && !Theme.shell: Rectangle {
-        NowPlaying {
-            x: Ui.rtl ? root.width - self.width : 0;
-            y: 0;
-            width: 872px * Ui.k;
-            height: max(root.height, 1024px * Ui.k);
-        }
-        Rail {
-            x: Ui.rtl ? root.width - self.width : 0;
-            y: (root.height - self.height) / 2;
-            height: 640px * Ui.k;
-        }
-        Pages {
-            x: Ui.rtl ? 0 : 900px * Ui.k;
-            y: 0;
-            width: root.width - 900px * Ui.k;
-            height: root.height;
-        }
-    }
-    if Theme.wide: WideLayout { width: 100%; height: 100%; }
-    if Theme.shell: ShellLayout { width: 100%; height: 100%; }
+    if App.own-titlebar && !App.stage: TitleBar { y: 0; width: root.width; height: root.bar-h; }
     if App.stage && App.has-song: Stage { width: 100%; height: 100%; }
+    // A window without the desktop's frame has no edges to pull: these thin strips resize it.
+    if App.own-titlebar && !App.stage: Rectangle {
+        property <length> e: 5px;
+        TouchArea { x: parent.e; y: 0; width: parent.width - 2 * parent.e; height: parent.e; mouse-cursor: n-resize; pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { App.window-resize(0); } } }
+        TouchArea { x: parent.e; y: parent.height - parent.e; width: parent.width - 2 * parent.e; height: parent.e; mouse-cursor: s-resize; pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { App.window-resize(1); } } }
+        TouchArea { x: 0; y: parent.e; width: parent.e; height: parent.height - 2 * parent.e; mouse-cursor: w-resize; pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { App.window-resize(2); } } }
+        TouchArea { x: parent.width - parent.e; y: parent.e; width: parent.e; height: parent.height - 2 * parent.e; mouse-cursor: e-resize; pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { App.window-resize(3); } } }
+        TouchArea { x: 0; y: 0; width: parent.e * 2; height: parent.e * 2; mouse-cursor: nw-resize; pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { App.window-resize(4); } } }
+        TouchArea { x: parent.width - parent.e * 2; y: 0; width: parent.e * 2; height: parent.e * 2; mouse-cursor: ne-resize; pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { App.window-resize(5); } } }
+        TouchArea { x: 0; y: parent.height - parent.e * 2; width: parent.e * 2; height: parent.e * 2; mouse-cursor: sw-resize; pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { App.window-resize(6); } } }
+        TouchArea { x: parent.width - parent.e * 2; y: parent.height - parent.e * 2; width: parent.e * 2; height: parent.e * 2; mouse-cursor: se-resize; pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { App.window-resize(7); } } }
+    }
     // The X: close, or keep playing in the background (by the clock), and maybe remember it.
     if App.close-ask: Rectangle {
         background: #00000090;

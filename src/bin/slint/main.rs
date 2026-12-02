@@ -454,8 +454,17 @@ fn main() {
     stream::download_parallel(config.download_connections, config.download_piece_mb);
 
     // Skia draws text sharper than the default renderer; the default stays if Skia can't start.
-    if let Err(e) = slint::BackendSelector::new().renderer_name("skia".into()).select() {
-        log(&format!("skia renderer not available: {e}"));
+    // Linux: Skia on OpenGL (every driver has it, and Mesa draws it on the processor where there's
+    // no graphics card, as in a virtual machine). Skia's own pick went to Vulkan first and printed
+    // errors once per window where there's none. RYM_RENDERER picks another one by hand.
+    let wanted = std::env::var("RYM_RENDERER").unwrap_or_else(|_| if cfg!(target_os = "linux") { "skia-opengl".into() } else { "skia".into() });
+    if let Err(e) = slint::BackendSelector::new().renderer_name(wanted.clone()).select() {
+        log(&format!("{wanted} renderer not available: {e}"));
+        if wanted != "skia"
+            && let Err(e) = slint::BackendSelector::new().renderer_name("skia".into()).select()
+        {
+            log(&format!("skia renderer not available: {e}"));
+        }
     }
     let ui = AppWindow::new().expect("window");
     {
@@ -503,6 +512,60 @@ fn main() {
     {
         let st = st.clone();
         ui.window().on_close_requested(move || close_requested(&st));
+    }
+    // Linux: RyM's own title bar (the desktop's goes): it moves, minimizes, maximizes, closes
+    // and resizes the window.
+    ui.global::<App>().set_own_titlebar(cfg!(target_os = "linux") && st.borrow().config.own_titlebar);
+    {
+        use slint::winit_030::{WinitWindowAccessor, winit::window::ResizeDirection};
+        let app = ui.global::<App>();
+        let w = ui.as_weak();
+        app.on_window_drag(move || {
+            if let Some(ui) = w.upgrade() {
+                ui.window().with_winit_window(|win| {
+                    let _ = win.drag_window();
+                });
+            }
+        });
+        let w = ui.as_weak();
+        app.on_window_minimize(move || {
+            if let Some(ui) = w.upgrade() {
+                ui.window().set_minimized(true);
+            }
+        });
+        let w = ui.as_weak();
+        app.on_window_maximize(move || {
+            if let Some(ui) = w.upgrade() {
+                ui.window().set_maximized(!ui.window().is_maximized());
+            }
+        });
+        let (w, st2) = (ui.as_weak(), st.clone());
+        app.on_window_close(move || {
+            // The same as the desktop's X: ask, go to the tray or quit, as set.
+            if matches!(close_requested(&st2), slint::CloseRequestResponse::HideWindow)
+                && let Some(ui) = w.upgrade()
+            {
+                let _ = ui.hide();
+            }
+        });
+        let w = ui.as_weak();
+        app.on_window_resize(move |edge| {
+            let dir = match edge {
+                0 => ResizeDirection::North,
+                1 => ResizeDirection::South,
+                2 => ResizeDirection::West,
+                3 => ResizeDirection::East,
+                4 => ResizeDirection::NorthWest,
+                5 => ResizeDirection::NorthEast,
+                6 => ResizeDirection::SouthWest,
+                _ => ResizeDirection::SouthEast,
+            };
+            if let Some(ui) = w.upgrade() {
+                ui.window().with_winit_window(|win| {
+                    let _ = win.drag_resize_window(dir);
+                });
+            }
+        });
     }
     let _ = ui.show();
     // The icon picked in the settings (Freak when none): the window's, and the bars' logo. The
@@ -1833,7 +1896,13 @@ fn fill_settings(st: &Shared) {
         switch("aurora", "Liquid Aurora", "The cover's colors move behind everything with the bass", c.aurora),
         switch("vinyl", "Vinyl record", "The cover turns like a record: faster with Nightcore, slower with Slowed", c.vinyl),
         choice("glass-blur", "Glass blur", format!("{}", c.glass_blur.round())),
-        choice("window-glass", "Windows glass", t(["Off", "Mica", "Acrylic"][c.window_glass.min(2) as usize])),
+        // Windows: its own glass (Mica / Acrylic) behind the window. Linux: the window goes
+        // see-through and the desktop shows behind it (the compositor draws it).
+        if cfg!(windows) {
+            choice("window-glass", "Windows glass", t(["Off", "Mica", "Acrylic"][c.window_glass.min(2) as usize]))
+        } else {
+            choice("window-glass", "See-through window", t(if c.window_glass > 0 { "On" } else { "Off" }))
+        },
         choice("liquid-glass", "Liquid Glass", t(["Off", "Panels only", "Full glass"][c.liquid_glass.min(2) as usize])),
         choice("glass-strength", "Glass strength", format!("{}%", (c.glass_strength.clamp(0.3, 1.0) * 100.0).round() as u32)),
         choice("seek-step", "Arrow keys skip", format!("{} s", c.seek_step)),
@@ -1991,6 +2060,11 @@ fn fill_settings(st: &Shared) {
         button("open-github", "RyM on GitHub", t("The code, releases and bug reports"), "Open"),
     ];
     let mut rows = rows;
+    // Linux: RyM's own glass title bar, or the desktop's (after a restart).
+    if cfg!(target_os = "linux") {
+        let at = rows.iter().position(|r| r.id == "window-glass").map_or(rows.len(), |i| i + 1);
+        rows.insert(at, switch("own-titlebar", "RyM's own title bar", "Glass with Liquid Glass, in place of the desktop's (after a restart)", c.own_titlebar));
+    }
     if !c.hub_key.is_empty() {
         let at = rows.iter().position(|r| r.id == "hub-code").map_or(rows.len(), |i| i + 1);
         rows.insert(at, button("hub-unlink", "Unlink", t("Songs stop earning XP here; your XP stays"), "Unlink"));
@@ -2052,6 +2126,7 @@ fn set_toggle(st: &Shared, id: &str, on: bool) {
             "normalize" => c.normalize = on,
             "karaoke" => c.karaoke = on,
             "translate" => c.lyrics_translation = on,
+            "own-titlebar" => c.own_titlebar = on,
             "romaji" => c.romaji = on,
             "float" => c.lyrics_overlay = on,
             "desk-widget" => c.desk_widget = on,
@@ -2173,7 +2248,8 @@ fn choose(st: &Shared, id: &str, step: i32) {
         "window-glass" => {
             {
                 let mut s = st.borrow_mut();
-                s.config.window_glass = cycle(s.config.window_glass.min(2) as usize, 3) as u8;
+                // Linux has one kind: off and on.
+                s.config.window_glass = if cfg!(windows) { cycle(s.config.window_glass.min(2) as usize, 3) as u8 } else if s.config.window_glass > 0 { 0 } else { 2 };
                 s.config.save();
             }
             apply_glass(st);
@@ -2578,8 +2654,10 @@ fn window_glass(ui: &AppWindow, kind: u8) {
         });
         ui.global::<App>().set_see_through(SEE_THROUGH.with(|s| s.get()) && kind > 0);
     }
+    // Linux: the backgrounds go see-through and the desktop shows behind the window (with a
+    // compositor: KDE, GNOME and the others draw what's behind it).
     #[cfg(not(windows))]
-    let _ = (ui, kind);
+    ui.global::<App>().set_see_through(kind > 0);
 }
 
 /// One clock for every animation (rain and ash, Liquid Aurora's drift, the record): it moves at
@@ -6977,6 +7055,8 @@ fn render_sample(out: &str, page: i32, theme_index: i32) {
     paint(&ui.global::<Theme>(), preset.as_ref());
     ui.global::<Theme>().set_vinyl(extras.iter().any(|e| e == "vinyl"));
     ui.global::<Theme>().set_aurora(extras.iter().any(|e| e == "aurora"));
+    // "titlebar": Linux's own title bar (glass with Liquid Glass).
+    app.set_own_titlebar(extras.iter().any(|e| e == "titlebar"));
     // "compact": RyM Side's library with icons only.
     app.set_side_compact(extras.iter().any(|e| e == "compact"));
     // "liquid1" / "liquid2": Liquid Glass on the panels / everywhere.

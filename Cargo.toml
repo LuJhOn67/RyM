@@ -43,7 +43,7 @@ discord-rich-presence = "1.1"
 md5 = "0.7"
 tray-icon = { version = "0.26", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-slint = { version = "1.18.1", optional = true, features = ["renderer-skia", "renderer-software", "software-renderer-systemfonts", "unstable-winit-030"] }
+slint = { version = "1.19.1", optional = true, features = ["renderer-skia", "renderer-software", "software-renderer-systemfonts", "unstable-winit-030"] }
 
 # Linux: the tray icon's library (appindicator) is looked for before the tray is made: without
 # it the tray crate stops the whole program.
@@ -89,6 +89,6 @@ required-features = ["slint-ui"]
 # Puts each program's icon inside its .exe (Windows).
 embed-resource = "3"
 # Compiles the Slint app's window (ui/app.slint).
-slint-build = { version = "1.18.1", optional = true }
+slint-build = { version = "1.19.1", optional = true }
 
 [dev-dependencies]

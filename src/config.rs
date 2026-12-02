@@ -202,6 +202,8 @@ pub struct Config {
     /// (what's behind the window, blurred).
     #[serde(default)]
     pub window_glass: u8,
+    /// Linux: RyM's own title bar (glass with Liquid Glass) in place of the desktop's.
+    pub own_titlebar: bool,
     /// "Prefer lossless (FLAC)": the Internet Archive's FLAC first, YouTube when it isn't there.
     #[serde(default)]
     pub prefer_lossless: bool,
@@ -476,6 +478,7 @@ impl Default for Config {
             screen_saver_min: 0,
             autoeq_name: String::new(),
             window_glass: 0,
+            own_titlebar: true,
             prefer_lossless: false,
             fps_cap: fps_cap(),
             perf_badge: false,
