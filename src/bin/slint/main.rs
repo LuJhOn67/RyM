@@ -277,6 +277,8 @@ struct State {
     covers: HashMap<String, Image>,
     cover_order: VecDeque<String>,
     requested: HashSet<String>,
+    /// Covers came in and the rows get them on the next fill (one fill for a batch).
+    fill_due: bool,
     art_for: String,
     toast_id: u64,
     /// Songs taken out of the queue, the last first out (Undo puts them back).
@@ -426,7 +428,9 @@ fn post(task: impl Future<Output = Ev> + Send + 'static) {
 fn send(ev: Ev) {
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(st) = STATE.with(|s| s.borrow().clone()) {
+            let at = Instant::now();
             handle(&st, ev);
+            slow("an answer", at);
         }
     });
 }
@@ -831,6 +835,7 @@ fn build(ui: &AppWindow, config: Config) -> Shared {
         covers: HashMap::new(),
         cover_order: VecDeque::new(),
         requested: HashSet::new(),
+        fill_due: false,
         art_for: String::new(),
         toast_id: 0,
         removed: Vec::new(),
@@ -1491,7 +1496,11 @@ fn start(st: &Shared) {
         slint::Timer::single_shot(Duration::from_millis(400), move || title_bar(&st5));
         let st6 = st.clone();
         let t = slint::Timer::default();
-        t.start(slint::TimerMode::Repeated, Duration::from_secs(3), move || title_bar(&st6));
+        t.start(slint::TimerMode::Repeated, Duration::from_secs(3), move || {
+            let at = Instant::now();
+            title_bar(&st6);
+            slow("title bar", at);
+        });
         std::mem::forget(t);
     }
     let st3 = st.clone();
@@ -1533,11 +1542,28 @@ fn cover(s: &mut State, url: Option<&String>, px: u32) -> Image {
     }
     if s.requested.insert(sized.clone()) {
         post(async move {
-            let px_data = fetch(&sized).await.ok().and_then(|b| decode_square(&b, px));
+            let px_data = fetch_cover(&sized, px).await;
             Ev::Cover(sized, px_data)
         });
     }
     Image::default()
+}
+
+/// A cover downloaded and made square: at most 8 at a time, in the order they were asked for (a
+/// fair queue), so the rows on screen don't wait behind hundreds of others; decoded on a
+/// blocking thread; tried twice.
+async fn fetch_cover(url: &str, px: u32) -> Option<Pixels> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    let _slot = SLOTS.acquire().await.ok()?;
+    for attempt in 0..2 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+        }
+        if let Ok(bytes) = fetch(url).await {
+            return tokio::task::spawn_blocking(move || decode_square(&bytes, px)).await.ok().flatten();
+        }
+    }
+    None
 }
 
 fn covers_http() -> &'static reqwest::Client {
@@ -1565,6 +1591,45 @@ fn to_image((w, h, px): Pixels) -> Image {
 
 fn empty(img: &Image) -> bool {
     img.size().width == 0
+}
+
+/// Covers that came in go into the rows within 60 ms, all of them in one go: one look through
+/// the rows for a batch, not one for each cover (hundreds came in at once and the window froze
+/// in small steps while they did).
+fn fill_soon(st: &Shared) {
+    if std::mem::replace(&mut st.borrow_mut().fill_due, true) {
+        return;
+    }
+    let st = st.clone();
+    slint::Timer::single_shot(Duration::from_millis(60), move || {
+        st.borrow_mut().fill_due = false;
+        let at = Instant::now();
+        fill_covers(&st);
+        slow("fill covers", at);
+    });
+}
+
+/// A step that held the window's thread 6 ms or more goes into the log (at most one line a
+/// second each): the stutters' trail.
+fn slow(what: &'static str, at: Instant) {
+    thread_local! {
+        static LAST: RefCell<HashMap<&'static str, Instant>> = RefCell::new(HashMap::new());
+    }
+    let took = at.elapsed();
+    if took < Duration::from_millis(6) {
+        return;
+    }
+    let due = LAST.with(|l| {
+        let mut l = l.borrow_mut();
+        let due = l.get(what).is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+        if due {
+            l.insert(what, Instant::now());
+        }
+        due
+    });
+    if due {
+        log(&format!("slow: {what} {} ms", took.as_millis()));
+    }
 }
 
 /// Covers that came in go into the rows still waiting for them.
@@ -4352,6 +4417,7 @@ fn save_session(st: &Shared) {
 }
 
 fn tick(st: &Shared) {
+    let started = Instant::now();
     // The sound moved to another output device: its own EQ comes back.
     let moved = {
         let mut s = st.borrow_mut();
@@ -4366,16 +4432,31 @@ fn tick(st: &Shared) {
     if moved {
         fill_settings(st);
     }
-    watch_output(st);
-    screen_saver(st);
-    focus_tick(st);
-    preview_tick(st);
-    media_sync(st);
-    mini_sync(st);
-    desk_sync(st);
-    extras(st);
-    scheduled_reset(st);
-    animations(st);
+    slow("device eq", started);
+    type Step = (&'static str, fn(&Shared));
+    let steps: [Step; 10] = [
+        ("watch output", watch_output),
+        ("screen saver", screen_saver),
+        ("focus", focus_tick),
+        ("preview", preview_tick),
+        ("media", media_sync),
+        ("mini", mini_sync),
+        ("desk", desk_sync),
+        ("extras", extras),
+        ("reset", scheduled_reset),
+        ("animations", animations),
+    ];
+    for (what, step) in steps {
+        let at = Instant::now();
+        step(st);
+        slow(what, at);
+    }
+    let rest = Instant::now();
+    tick_rest(st);
+    slow("tick", rest);
+}
+
+fn tick_rest(st: &Shared) {
     let mut s = st.borrow_mut();
     let Some((pos, dur, loaded, playing, finished)) = s.audio.as_ref().map(|a| (a.position(), a.duration().unwrap_or(0.0), a.is_loaded(), a.is_playing(), a.finished())) else { return };
     // The lyrics' place: the song's second plus this song's own shift (see `lyrics_offset`).
@@ -6444,7 +6525,10 @@ fn handle(st: &Shared, ev: Ev) {
                         }
                     }
                 }
-                fill_covers(st);
+                fill_soon(st);
+            } else {
+                // Failed: asked again the next time a row shows it.
+                st.borrow_mut().requested.remove(&url);
             }
         }
         Ev::Art(vid, art) => {
