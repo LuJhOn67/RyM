@@ -178,6 +178,10 @@ Settings, sign-in data and the song cache live in `%LOCALAPPDATA%\RymPlayer` (Wi
 | `P` | Plugins | `U` | Updates |
 | `,` | Settings | `q` | Quit |
 
+## Known issues
+
+- **RyM Slint (PC): scrolling isn't smooth.** Moving a list up or down, by dragging or with the mouse wheel, stutters. Being worked on.
+
 ## Build
 
 ```sh
@@ -288,6 +292,10 @@ cd android && ./gradlew assembleRelease                                         
 - إغلاق النافذة يُبقي الموسيقى تعمل من شريط المهام بجانب الساعة، أو يغلق البرنامج، بحسب اختيارك.
 - إضافات: مشغّل الفيديو والمحمّل، وتحويل Spotify إلى YouTube Music، وSoundCloud. والتشغيل عبر VLC اختياري.
 - تُحفظ التنزيلات في `Music\RymPlayer`، ويُفحص وجود التحديثات من داخل البرنامج.
+
+### مشاكل معروفة
+
+- **RyM Slint (الحاسوب): التمرير غير سلس.** تحريك القوائم للأعلى أو للأسفل، بالسحب أو بعجلة الماوس، يتقطّع. العمل جارٍ على إصلاحه.
 
 ### التنزيل والتشغيل
 
