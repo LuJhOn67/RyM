@@ -1116,25 +1116,33 @@ component Page inherits Rectangle {
         width: Theme.wide ? 10px * Ui.k : 20px * Ui.k;
         background: Theme.wide ? transparent : Theme.bar;
         visible: flick.content-height > flick.height + 1px;
-        Rectangle {
+        thumb-box := Rectangle {
             y: (root.track - root.thumb) * (-flick.content-y / max(1px, flick.content-height - flick.height));
             height: root.thumb;
             border-radius: (12px * Ui.k) * Theme.round;
             border-width: Theme.wide ? 0 : 2px * Ui.k;
             border-color: Theme.bar;
             background: Theme.wide ? Theme.handle : Theme.bg;
-            TouchArea {
-                property <length> start-view;
-                pointer-event(e) => {
-                    if (e.kind == PointerEventKind.down) {
-                        self.start-view = flick.content-y;
-                    }
-                }
-                moved => {
-                    if (self.pressed) {
+        }
+        // The drag is read on the track, which stays still: read on the thumb, which moves with
+        // the page, the mouse seemed to go back as the thumb followed it, and the page shook up
+        // and down. A press on the track off the thumb brings the thumb's middle there first.
+        TouchArea {
+            property <length> start-view;
+            property <float> per-px: (flick.content-height - flick.height) / max(1px, root.track - root.thumb);
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    if (self.mouse-y < thumb-box.y || self.mouse-y > thumb-box.y + thumb-box.height) {
                         flick.content-y = max(flick.height - flick.content-height, min(0px,
-                            self.start-view - (self.mouse-y - self.pressed-y) * (flick.content-height - flick.height) / max(1px, root.track - root.thumb)));
+                            -(self.mouse-y - root.thumb / 2) * self.per-px));
                     }
+                    self.start-view = flick.content-y;
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    flick.content-y = max(flick.height - flick.content-height, min(0px,
+                        self.start-view - (self.mouse-y - self.pressed-y) * self.per-px));
                 }
             }
         }
