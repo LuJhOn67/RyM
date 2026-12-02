@@ -148,6 +148,8 @@ type Art = (Pixels, Pixels);
 struct Models {
     queue: Rc<VecModel<Song>>,
     similar: Rc<VecModel<Card>>,
+    /// RyM Expressive's Home: the songs played lately, as pills.
+    jump: Rc<VecModel<Card>>,
     same: Rc<VecModel<Card>>,
     home: Rc<VecModel<Shelf>>,
     home_cards: Vec<Rc<VecModel<Card>>>,
@@ -250,6 +252,8 @@ struct State {
     playlists: Vec<Playlist>,
     /// Home: its items (songs, and playlists / albums / mixes to open), grouped into shelves.
     home: Vec<Track>,
+    /// RyM Expressive's "Jump back in" pills: the songs played lately.
+    jump: Vec<Track>,
     home_shelves: Vec<Vec<usize>>,
     home_more: Option<More>,
     home_loading: bool,
@@ -683,6 +687,7 @@ fn models() -> Models {
     Models {
         queue: Rc::new(VecModel::default()),
         similar: Rc::new(VecModel::default()),
+        jump: Rc::new(VecModel::default()),
         same: Rc::new(VecModel::default()),
         home: Rc::new(VecModel::default()),
         home_cards: Vec::new(),
@@ -709,6 +714,7 @@ fn build(ui: &AppWindow, config: Config) -> Shared {
     app.set_similar(ModelRc::from(m.similar.clone()));
     app.set_same_artist(ModelRc::from(m.same.clone()));
     app.set_home(ModelRc::from(m.home.clone()));
+    app.set_jump(ModelRc::from(m.jump.clone()));
     app.set_list(ModelRc::from(m.list.clone()));
     app.set_results(ModelRc::from(m.results.clone()));
     app.set_playlists(ModelRc::from(m.playlists.clone()));
@@ -794,6 +800,7 @@ fn build(ui: &AppWindow, config: Config) -> Shared {
         liked_tracks: Vec::new(),
         playlists: Vec::new(),
         home: Vec::new(),
+        jump: Vec::new(),
         home_shelves: Vec::new(),
         home_more: None,
         home_loading: true,
@@ -1581,6 +1588,9 @@ fn fill_covers(st: &Shared) {
     if let Some(t) = s.liked_tracks.first() {
         fill_card(&s.m.playlists, 0, get(t, CARD_PX));
     }
+    for (i, t) in s.jump.iter().enumerate() {
+        fill_card(&s.m.jump, i, get(t, CARD_PX));
+    }
     for (i, p) in s.playlists.iter().enumerate() {
         let img = p.thumb.as_ref().and_then(|u| covers.get(&rymplayer::api::thumb_sized(u, CARD_PX)).cloned());
         fill_card(&s.m.playlists, i + 2, img);
@@ -1794,6 +1804,43 @@ fn show_home(st: &Shared, home: Vec<Track>) {
     s.home_shelves = groups;
     s.m.home_cards = card_models;
     s.m.home.set_vec(shelves);
+    drop(s);
+    show_jump(st);
+}
+
+/// RyM Expressive's Home top: "Jump back in" (the songs played lately, as pills) and the week's
+/// listening (the time, the plays, the daily average, the top song and a bar for each day).
+fn show_jump(st: &Shared) {
+    {
+        let mut s = st.borrow_mut();
+        s.jump = rymplayer::recent::tracks().into_iter().take(24).collect();
+        let jump = s.jump.clone();
+        let cards: Vec<Card> = jump.iter().enumerate().map(|(i, t)| card_item(&mut s, format!("j:{i}"), t)).collect();
+        s.m.jump.set_vec(cards);
+    }
+    let (days, plays) = rymplayer::stats::week();
+    let top = days.iter().map(|d| d.1).max().unwrap_or(0).max(1);
+    let total: u64 = days.iter().map(|d| d.1).sum();
+    // The day's letter: 1970-01-01 was a Thursday (Sunday = 0).
+    let now = rymplayer::updates::now();
+    let letters = if rymplayer::i18n::is_arabic() { ["ح", "ن", "ث", "ر", "خ", "ج", "س"] } else { ["S", "M", "T", "W", "T", "F", "S"] };
+    let names: Vec<SharedString> = (0..7u64).rev().map(|back| letters[((now.saturating_sub(back * 86_400) / 86_400 + 4) % 7) as usize].into()).collect();
+    let bars: Vec<f32> = days.iter().map(|d| d.1 as f32 / top as f32).collect();
+    let time = |ms: u64| {
+        let m = ms / 60_000;
+        if m >= 60 { format!("{} {} {} {}", m / 60, tr("h"), m % 60, tr("min")) } else { format!("{m} {}", tr("min")) }
+    };
+    let recap = rymplayer::stats::recap();
+    let (top_song, top_sub) = recap.top_songs.first().map_or((String::new(), String::new()), |(t, n)| (t.title.clone(), format!("{} · {}", t.artist, count(*n as usize, "plays"))));
+    with_app(st, |a| {
+        a.set_week_bars(ModelRc::from(Rc::new(VecModel::from(bars))));
+        a.set_week_days(ModelRc::from(Rc::new(VecModel::from(names))));
+        a.set_week_total(time(total).into());
+        a.set_week_plays(plays.to_string().into());
+        a.set_week_avg(time(total / 7).into());
+        a.set_week_top(top_song.into());
+        a.set_week_top_sub(top_sub.into());
+    });
 }
 
 fn shelf_name(name: &str) -> String {
@@ -3508,6 +3555,7 @@ fn track_of(st: &Shared, key: &str) -> Option<Track> {
         "r" => s.results.get(i).cloned(),
         "s" => s.similar.get(i).cloned(),
         "a" => s.same.get(i).cloned(),
+        "j" => s.jump.get(i).cloned(),
         _ => None,
     }
 }
@@ -7196,6 +7244,15 @@ fn render_sample(out: &str, page: i32, theme_index: i32) {
     app.set_query("ta".into());
     let shelf_cards = Rc::new(VecModel::from(vec![card("Afterglow", "Lumen", swatch(30, 30, 30)), card("Skyline", "Orbit 9", swatch(70, 90, 160))]));
     app.set_home(ModelRc::from(Rc::new(VecModel::from(vec![Shelf { title: "For you".into(), cards: ModelRc::from(shelf_cards.clone()) }, Shelf { title: "حسيني لك".into(), cards: ModelRc::from(shelf_cards) }]))));
+    // RyM Expressive's Home top: sample pills and a week.
+    app.set_jump(ModelRc::from(Rc::new(VecModel::from((0..9).map(|i| { let mut c = if i % 2 == 0 { card("Afterglow", "Lumen", swatch(30, 30, 30)) } else { card("Skyline", "Orbit 9", swatch(70, 90, 160)) }; c.key = format!("j:{i}").into(); c }).collect::<Vec<Card>>()))));
+    app.set_week_bars(ModelRc::from(Rc::new(VecModel::from(vec![0.3f32, 0.55, 0.2, 0.8, 0.45, 0.1, 1.0]))));
+    app.set_week_days(ModelRc::from(Rc::new(VecModel::from(["W", "T", "F", "S", "S", "M", "T"].map(SharedString::from).to_vec()))));
+    app.set_week_total("5 h 54 min".into());
+    app.set_week_plays("131".into());
+    app.set_week_avg("50 min".into());
+    app.set_week_top("Golden Hour".into());
+    app.set_week_top_sub("Nora Vale · 12 plays".into());
     app.set_show_lyrics(page == 9);
     app.set_close_ask(page == 7);
     // Page 8: the lyrics stage.
