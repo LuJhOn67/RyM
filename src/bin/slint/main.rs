@@ -2863,6 +2863,38 @@ fn window_glass(ui: &AppWindow, kind: u8) {
     // compositor: KDE, GNOME and the others draw what's behind it).
     #[cfg(not(windows))]
     ui.global::<App>().set_see_through(kind > 0);
+    // KDE blurs what shows behind it: on Wayland through KWin's blur protocol (winit), on X11
+    // through the window's _KDE_NET_WM_BLUR_BEHIND_REGION (set by xprop; elsewhere it's ignored).
+    #[cfg(target_os = "linux")]
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let on = kind > 0;
+        ui.window().with_winit_window(|w| {
+            w.set_blur(on);
+            let id = match w.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::Xlib(h)) => Some(h.window as u64),
+                Ok(RawWindowHandle::Xcb(h)) => Some(h.window.get() as u64),
+                _ => None,
+            };
+            if let Some(id) = id {
+                let prop = "_KDE_NET_WM_BLUR_BEHIND_REGION";
+                let id = format!("{id:#x}");
+                let mut c = std::process::Command::new("xprop");
+                c.args(["-id", &id]);
+                if on {
+                    c.args(["-f", prop, "32c", "-set", prop, "0"]);
+                } else {
+                    c.args(["-remove", prop]);
+                }
+                c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+                // Waited for off the window's thread (no xprop installed: nothing happens).
+                std::thread::spawn(move || {
+                    let _ = c.status();
+                });
+            }
+        });
+    }
 }
 
 /// One clock for every animation (rain and ash, Liquid Aurora's drift, the record): it moves at

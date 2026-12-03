@@ -52,10 +52,12 @@ jobs:
       - name: Clippy (reported; Windows' run fails on warnings)
         run: cargo clippy --lib --bins --no-default-features --features gtk-ui
 
-      - name: RyM (terminal) and RyM Slint
+      # Without WebKitGTK (they open on systems without it); RyM-Login alone has the sign-in window.
+      - name: RyM (terminal), RyM Slint and RyM-Login
         run: |
-          cargo build --release --bin RyM
-          cargo build --release --bin RyM-Slint --features slint-ui
+          cargo build --release --no-default-features --bin RyM
+          cargo build --release --no-default-features --features slint-ui --bin RyM-Slint
+          cargo build --release --bin RyM-Login
 
       - name: RyM GTK
         run: cargo build --release --no-default-features --features gtk-ui --bin RymPlayer-GTK

@@ -1,8 +1,9 @@
 //! Google sign-in through a web view (WebView2 on Windows, WebKitGTK on Linux), run in its own
 //! process (`--login`). Writes the YouTube cookie header to `cookie.txt` and exits.
 //!
-//! Builds without the "webview" feature (the GTK 4 app on Linux: GTK 3, which WebKitGTK uses,
-//! can't share a process with GTK 4) open the window through the `RyM` program beside them.
+//! Builds without the "webview" feature (all the Linux apps, so they open without WebKitGTK; and
+//! GTK 3, which WebKitGTK uses, can't share a process with GTK 4) open the window through the
+//! `RyM-Login` program beside them.
 
 #[cfg(feature = "webview")]
 use std::cell::Cell;
@@ -47,7 +48,7 @@ fn signed_in(names: &[&str]) -> bool {
 
 #[cfg(not(feature = "webview"))]
 pub fn run() -> ! {
-    eprintln!("this build has no sign-in window; it uses RyM's");
+    eprintln!("this build has no sign-in window; it uses RyM-Login's");
     std::process::exit(1)
 }
 
@@ -128,15 +129,18 @@ impl BuildFor for WebViewBuilder<'_> {
     }
 }
 
-/// The program that opens the sign-in window: this one, or `RyM` beside it in builds without one.
+/// The program that opens the sign-in window: this one, else `RyM-Login` beside it (the Linux
+/// builds, without WebKitGTK), else `RyM` (older Linux copies, where it had the web view).
 fn sign_in_program() -> anyhow::Result<std::path::PathBuf> {
     let exe = std::env::current_exe()?;
     if cfg!(feature = "webview") {
         return Ok(exe);
     }
-    let rym = exe.with_file_name(format!("RyM{}", std::env::consts::EXE_SUFFIX));
-    anyhow::ensure!(rym.is_file(), "signing in needs the RyM program in the same folder ({})", rym.display());
-    Ok(rym)
+    ["RyM-Login", "RyM"]
+        .iter()
+        .map(|name| exe.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
+        .find(|p| p.is_file())
+        .ok_or_else(|| anyhow::anyhow!("signing in needs RyM-Login in the same folder, and WebKitGTK 4.1 installed"))
 }
 
 /// Opens the sign-in window and waits; returns the cookie header on success.

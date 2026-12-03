@@ -27,7 +27,7 @@ export APPIMAGE_EXTRACT_AND_RUN=1 DEPLOY_GTK_VERSION=4 NO_STRIP=1
   --desktop-file rym.desktop --icon-file rym.png \
   --plugin gtk >/tmp/linuxdeploy.log 2>&1 || { tail -30 /tmp/linuxdeploy.log; exit 1; }
 # The sign-in program beside it, on the system's GTK 3 and WebKitGTK (not bundled).
-cp ~/RyM/target/release/RyM AppDir/usr/bin/RyM
+cp ~/RyM/target/release/RyM-Login AppDir/usr/bin/RyM-Login
 # A Japanese font goes with it (systems without a CJK font drew Japanese as boxes).
 mkdir -p ~/fonts-cache
 [ -s ~/fonts-cache/NotoSansJP.ttf ] || curl -sSfL -o ~/fonts-cache/NotoSansJP.ttf "https://raw.githubusercontent.com/google/fonts/main/ofl/notosansjp/NotoSansJP%5Bwght%5D.ttf"

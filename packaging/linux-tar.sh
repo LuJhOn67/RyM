@@ -3,10 +3,10 @@
 set -e
 cd ~
 rm -rf RyM-linux && mkdir RyM-linux
-cp ~/RyM/target/release/RymPlayer-GTK ~/RyM/target/release/RyM RyM-linux/
+cp ~/RyM/target/release/RymPlayer-GTK ~/RyM/target/release/RyM ~/RyM/target/release/RyM-Login RyM-linux/
 # RyM Slint (the same window app as on Windows), when it was built.
 [ -f ~/RyM/target/release/RyM-Slint ] && cp ~/RyM/target/release/RyM-Slint RyM-linux/
-strip RyM-linux/RymPlayer-GTK RyM-linux/RyM
+strip RyM-linux/RymPlayer-GTK RyM-linux/RyM RyM-linux/RyM-Login
 [ -f RyM-linux/RyM-Slint ] && strip RyM-linux/RyM-Slint
 cp ~/RyM/assets/icons/rym-gui.png RyM-linux/rym.png
 # A Japanese font goes with it (systems without a CJK font drew Japanese as boxes).
@@ -19,12 +19,12 @@ cat > RyM-linux/README.txt <<'EOF'
 RyM for Linux (x86_64)
 
 RymPlayer-GTK   the window app (run this)
-RyM             the terminal player; the window app also uses it to sign in to Google,
-                so keep the two in the same folder
-
+RyM             the terminal player
 RyM-Slint       the window app, the same as on Windows
+RyM-Login       the Google sign-in window the others open; keep it in the same folder
 
-Needs GTK 3 and 4, and WebKitGTK 4.1 for the Google sign-in window. To install them on any
+Needs GTK 3 and 4. WebKitGTK 4.1 is only for signing in to Google (RyM-Login): without it
+everything else works, as a guest. To install them on any
 distro in one go:   ./install-deps.sh
 Or by hand:
   Arch:           sudo pacman -S gtk4 webkit2gtk-4.1 alsa-lib pipewire-alsa

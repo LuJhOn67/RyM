@@ -26,6 +26,10 @@ contents:
   - src: ./RyM
     dst: /usr/lib/rym/RyM
     file_info: { mode: 0755 }
+  # The sign-in window (the only one on WebKitGTK: the others open without it).
+  - src: ./RyM-Login
+    dst: /usr/lib/rym/RyM-Login
+    file_info: { mode: 0755 }
   - src: ./fonts
     dst: /usr/lib/rym/fonts
     type: tree
@@ -71,14 +75,15 @@ overrides:
     depends:
       - libgtk-4-1
       - libgtk-3-0t64 | libgtk-3-0
-      - libwebkit2gtk-4.1-0
       - libasound2t64 | libasound2
       - libfontconfig1
       - libxkbcommon0
       - libxkbcommon-x11-0
       - libegl1
       - libgl1
+    # WebKitGTK: only for signing in to Google (RyM-Login).
     recommends:
+      - libwebkit2gtk-4.1-0
       - libayatana-appindicator3-1
       - pipewire-alsa | pulseaudio
     suggests:
@@ -88,7 +93,6 @@ overrides:
     depends:
       - gtk4
       - gtk3
-      - webkit2gtk4.1
       - alsa-lib
       - fontconfig
       - libxkbcommon
@@ -96,6 +100,7 @@ overrides:
       - libglvnd-egl
       - libglvnd-glx
     recommends:
+      - webkit2gtk4.1
       - libayatana-appindicator-gtk3
       - pipewire-alsa
     suggests:
@@ -105,7 +110,6 @@ overrides:
     depends:
       - gtk4
       - gtk3
-      - webkit2gtk-4.1
       - alsa-lib
       - fontconfig
       - libxkbcommon
@@ -113,6 +117,7 @@ overrides:
       - libglvnd
     # Optional ones (pacman shows them after installing).
     suggests:
+      - webkit2gtk-4.1
       - libayatana-appindicator
       - pipewire-alsa
       - yt-dlp

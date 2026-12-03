@@ -22,7 +22,8 @@ cd ~/RyM
 git log --oneline -1
 echo "== build"
 export CMAKE=cmake
-cargo build --release --bin RyM 2>&1 | grep -E "^(error|warning: unused)|^  -->|Finished" || true
+cargo build --release --no-default-features --bin RyM 2>&1 | grep -E "^(error|warning: unused)|^  -->|Finished" || true
+cargo build --release --bin RyM-Login 2>&1 | grep -E "^error|^  -->|Finished" || true
 cargo build --release --no-default-features --features gtk-ui --bin RymPlayer-GTK 2>&1 | grep -E "^error|^  -->|Finished" || true
-ls -la target/release/RyM target/release/RymPlayer-GTK 2>&1
+ls -la target/release/RyM target/release/RyM-Login target/release/RymPlayer-GTK 2>&1
 echo "== done"

@@ -85,6 +85,12 @@ name = "RyM-Slint"
 path = "src/bin/slint/main.rs"
 required-features = ["slint-ui"]
 
+# The sign-in window alone: the Linux apps are built without WebKitGTK and run this to sign in.
+[[bin]]
+name = "RyM-Login"
+path = "src/bin/login.rs"
+required-features = ["webview"]
+
 [build-dependencies]
 # Puts each program's icon inside its .exe (Windows).
 embed-resource = "3"

@@ -33,6 +33,8 @@ export APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1
   --library "$(ldconfig -p | awk '/libxcb-xkb.so.1 /{print $NF; exit}')" \
   --exclude-library 'libgtk-3*' --exclude-library 'libgdk-3*' --exclude-library 'libwebkit2gtk*' \
   --exclude-library 'libjavascriptcoregtk*' --exclude-library 'libsoup-3*' >/tmp/linuxdeploy-slint.log 2>&1 || { tail -30 /tmp/linuxdeploy-slint.log; exit 1; }
+# The sign-in window beside it, on the system's WebKitGTK (not bundled; only signing in needs it).
+cp ~/RyM/target/release/RyM-Login AppDirSlint/usr/bin/RyM-Login
 # The fonts (fontconfig is told about this folder at start).
 mkdir -p ~/fonts-cache
 [ -s ~/fonts-cache/NotoSansJP.ttf ] || curl -sSfL -o ~/fonts-cache/NotoSansJP.ttf "https://raw.githubusercontent.com/google/fonts/main/ofl/notosansjp/NotoSansJP%5Bwght%5D.ttf"

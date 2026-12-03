@@ -12,7 +12,7 @@ VERSION="${VERSION:-$(grep -m1 '^version' "$ROOT/Cargo.toml" | cut -d'"' -f2)}"
 export VERSION
 export STAGE=~/rym-pkgstage
 rm -rf "$STAGE" && mkdir -p "$STAGE"
-cp "$TAR/RyM-Slint" "$TAR/RymPlayer-GTK" "$TAR/RyM" "$STAGE/"
+cp "$TAR/RyM-Slint" "$TAR/RymPlayer-GTK" "$TAR/RyM" "$TAR/RyM-Login" "$STAGE/"
 cp -r "$TAR/fonts" "$STAGE/fonts"
 cp "$ROOT/assets/icons/rym-slint.png" "$STAGE/rym.png"
 cp "$ROOT/assets/icons/rym-gui.png" "$STAGE/rym-gtk.png"
