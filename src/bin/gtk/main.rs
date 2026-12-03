@@ -711,6 +711,9 @@ enum Ev {
     LastFmSession(anyhow::Result<(String, String)>),
     /// RyM huB: the member's key for a /link code.
     HubLinked(anyhow::Result<String>),
+    /// RyM Link: a phone took the music (pause here), or its remote asked for something.
+    LinkPause,
+    Remote(String, f32),
     Done,
 }
 
@@ -850,6 +853,8 @@ struct Ui {
     hub_sent: String,
     /// Last.fm: the token waiting for "Finish connecting".
     lastfm_token: Option<String>,
+    /// RyM Link: what this computer plays, told to the phones (see `link::announce`).
+    link: std::sync::Arc<std::sync::Mutex<rymplayer::link::Playing>>,
     loading: bool,
     radio_pending: bool,
     /// Liquid Aurora: the loudest bass lately; the theme extras last shown (vinyl, aurora, colors).
@@ -1722,6 +1727,7 @@ fn build(app: &Application) {
         ai_ordered: HashSet::new(),
         hub_sent: String::new(),
         lastfm_token: None,
+        link: Default::default(),
         loading: false,
         radio_pending: false,
         bass_peak: 0.05,
@@ -1891,6 +1897,25 @@ fn build(app: &Application) {
         rymplayer::link::listen(move |note, ip| {
             let _ = tx.send(Ev::Peer(note, ip));
         });
+    }
+    {
+        // RyM Link the other way: the phones hear what plays here, take it, or control it.
+        let s = ui.borrow();
+        if let Ok(mut p) = s.link.lock() {
+            p.enabled = s.config.link_announce;
+        }
+        let device = std::env::var("HOSTNAME").ok().or_else(|| std::fs::read_to_string("/etc/hostname").ok()).map(|h| h.trim().to_string()).filter(|h| !h.is_empty()).unwrap_or_else(|| "PC".into());
+        let (pause_tx, control_tx) = (s.tx.clone(), s.tx.clone());
+        rymplayer::link::announce(
+            device,
+            s.link.clone(),
+            move || {
+                let _ = pause_tx.send(Ev::LinkPause);
+            },
+            move |what, value| {
+                let _ = control_tx.send(Ev::Remote(what, value));
+            },
+        );
     }
     speed_button.set_popover(Some(&speed_popover(&ui)));
     sleep_button.set_popover(Some(&sleep_popover(&ui)));
@@ -2807,6 +2832,29 @@ fn sound_settings(ui: &Shared, page: &gtk::Box, config: &Config) {
         tr("Music playing on your phone (same Wi-Fi and account) moves here when RyM opens; off: it asks first"),
         &switch(config.link_auto, ui, |c, on| c.link_auto = on),
     ));
+    page.append(&setting_row(tr("Tell the phone what plays here"), tr("Open RyM on your phone and it takes the music from here"), &switch(config.link_announce, ui, |c, on| c.link_announce = on)));
+    page.append(&setting_row(
+        tr("Remote from the phone"),
+        tr("Your phone can play, pause, skip, seek and set the volume here, and play along in step"),
+        &switch(config.remote_control, ui, |c, on| c.remote_control = on),
+    ));
+    let ip = rymplayer::link::lan_ipv4().map(|ip| ip.to_string());
+    let (row, _) = text_button_row(
+        tr("This PC's address"),
+        &ip.as_ref().map_or_else(|| tr("Not on a network").to_string(), |ip| format!("{ip} · {}", tr("Phone on another Wi-Fi or router: type it on the phone, Settings > Devices > PC address"))),
+        tr("Copy"),
+    );
+    {
+        let ui = ui.clone();
+        row.1.connect_clicked(move |b| match &ip {
+            Some(ip) => {
+                b.clipboard().set_text(ip);
+                toast(&ui, tr("Address copied"));
+            }
+            None => toast(&ui, tr("Not on a network")),
+        });
+    }
+    page.append(&row.0);
     page.append(&setting_row(tr("Skip silence"), tr("A quiet start is skipped; a long quiet end finishes the song"), &switch(config.skip_silence, ui, |c, on| c.skip_silence = on)));
     page.append(&setting_row(tr("Even loudness"), tr("Every song at about the same loudness, without sudden loud parts"), &switch(config.normalize, ui, |c, on| c.normalize = on)));
 
@@ -2905,6 +2953,60 @@ fn sound_settings(ui: &Shared, page: &gtk::Box, config: &Config) {
         });
     }
     page.append(&setting_row(tr("Reset negative points only"), tr("Skipped songs come back; your favorites stay"), &reset_neg));
+    // Only this kind (songs, Husseini, Quran...) in For you and Up next; empty: every kind heard.
+    let kinds: Vec<&'static str> = std::iter::once("").chain(rymplayer::ram_points::Kind::ALL.iter().map(|k| k.name())).collect();
+    let shown: Vec<&str> = kinds.iter().map(|k| if k.is_empty() { tr("Every kind heard") } else { tr(k) }).collect();
+    let only = gtk::DropDown::from_strings(&shown);
+    only.set_selected(kinds.iter().position(|k| *k == config.only_kind).unwrap_or(0) as u32);
+    only.set_valign(Align::Center);
+    {
+        let ui = ui.clone();
+        only.connect_selected_notify(move |d| {
+            {
+                let mut s = ui.borrow_mut();
+                s.config.only_kind = kinds[d.selected() as usize % kinds.len()].to_string();
+                s.config.save();
+            }
+            refresh_home(&ui);
+        });
+    }
+    page.append(&setting_row(tr("Only this kind"), "", &only));
+    // The points as a file (Downloads), and a file's points added (the newer play wins).
+    let save = Button::with_label(tr("Save"));
+    save.add_css_class("ghost");
+    {
+        let ui = ui.clone();
+        save.connect_clicked(move |_| {
+            let dir = directories::UserDirs::new().and_then(|u| u.download_dir().map(|d| d.to_path_buf())).unwrap_or_else(rymplayer::data_dir);
+            let file = dir.join(format!("RyM RaM points {}.txt", rymplayer::ram_points::today()));
+            match std::fs::write(&file, rymplayer::ram_points::export_scores()) {
+                Ok(()) => toast(&ui, &format!("{} {}", tr("Points saved to"), file.display())),
+                Err(e) => toast(&ui, &e.to_string()),
+            }
+        });
+    }
+    page.append(&setting_row(tr("Save points to a file"), tr("Your RaM points as a file: keep it, or open it in RyM on another device"), &save));
+    let open = Button::with_label(tr("Open"));
+    open.add_css_class("ghost");
+    {
+        let ui = ui.clone();
+        open.connect_clicked(move |_| {
+            let window = ui.borrow().w.window.clone();
+            let ui = ui.clone();
+            gtk::FileDialog::builder().title(tr("Add points from a file")).modal(true).build().open(Some(&window), None::<&gtk::gio::Cancellable>, move |file| {
+                let Some(path) = file.ok().and_then(|f| f.path()) else { return };
+                match std::fs::read_to_string(&path) {
+                    Ok(text) if text.lines().any(|l| l.starts_with("#reset\t") || l.split('\t').count() >= 3) => {
+                        let n = rymplayer::ram_points::merge_file(&text);
+                        toast(&ui, &format!("{}: {n}", tr("Songs added or updated")));
+                    }
+                    Ok(_) => toast(&ui, tr("Not a RaM points file")),
+                    Err(e) => toast(&ui, &e.to_string()),
+                }
+            });
+        });
+    }
+    page.append(&setting_row(tr("Add points from a file"), tr("A RaM points file from RyM (PC or phone): for each song the newer play wins"), &open));
     // A day the points reset by themselves (empty: none).
     let date = gtk::Entry::new();
     date.set_text(&config.ram_reset_date);
@@ -5033,6 +5135,16 @@ fn share(ui: &Shared, t: &Track) {
 const QUEUE_SHOWN: usize = 40;
 
 fn render_queue(ui: &Shared) {
+    // The phones are told the queue (songs only this PC can play left out).
+    {
+        let s = ui.borrow();
+        if let Ok(mut p) = s.link.lock() {
+            let current = s.q.current.unwrap_or(0);
+            let kept: Vec<(usize, &Track)> = s.q.songs.iter().enumerate().filter(|(_, t)| !rymplayer::local::is_local(&t.video_id)).collect();
+            p.current = kept.iter().position(|(i, _)| *i >= current).unwrap_or(0);
+            p.songs = kept.into_iter().map(|(_, t)| t.clone()).collect();
+        }
+    }
     // Not on screen (the song's page shut, or the lyrics tab showing): built when it shows.
     {
         let mut s = ui.borrow_mut();
@@ -5720,6 +5832,20 @@ fn tick(ui: &Shared) {
     // A long talk keeps where it is (every 10 s).
     if loaded && let Some(t) = s.q.now() {
         rymplayer::talk_place::note(&t.video_id, pos, dur);
+    }
+    // What the phones are told.
+    {
+        let volume = s.audio.as_ref().map_or(0.8, Audio::volume);
+        let (announce, remote) = (s.config.link_announce, s.config.remote_control);
+        if let Ok(mut p) = s.link.lock() {
+            p.enabled = announce;
+            p.playing = playing && loaded;
+            p.position = pos;
+            p.since = Some(Instant::now());
+            p.duration = dur;
+            p.volume = volume;
+            p.remote = remote;
+        }
     }
     // RyM AI: Up next in order once the song played 25 seconds (not while skipping through).
     if s.ai_order_due && playing && pos >= 25.0 && !s.loading {
@@ -6648,7 +6774,13 @@ fn poll_events(ui: &Shared) {
                         Ev::Avatar(url, bytes)
                     });
                 }
-                ui.borrow_mut().account = Some(a);
+                {
+                    let mut s = ui.borrow_mut();
+                    if let Ok(mut p) = s.link.lock() {
+                        p.account = Some(rymplayer::link::account_key(&a.name, &a.handle));
+                    }
+                    s.account = Some(a);
+                }
             }
             // Signed in, but the account menu didn't answer: the picture's place shows a plain icon.
             Ev::Account(Err(e)) => {
@@ -7075,6 +7207,48 @@ fn poll_events(ui: &Shared) {
                 update_batch(ui);
             }
             Ev::Done => {}
+            Ev::LinkPause => {
+                // No taking it back from the phone for a while (until something is played here).
+                ui.borrow_mut().peers.phone_took();
+                if ui.borrow().audio.as_ref().is_some_and(Audio::is_playing) {
+                    toggle_playback(ui);
+                    toast(ui, tr("Your phone took the music"));
+                }
+            }
+            Ev::Remote(what, value) => match what.strip_prefix("like:") {
+                // A like made on the phone (it told the account): the heart here follows.
+                Some(vid) => {
+                    {
+                        let mut s = ui.borrow_mut();
+                        s.liked.set(vid, value > 0.5);
+                        if value <= 0.5 {
+                            s.liked_tracks.retain(|x| x.video_id != vid);
+                        }
+                    }
+                    refresh_hearts(ui);
+                }
+                None if ui.borrow().config.remote_control => {
+                    let playing = ui.borrow().audio.as_ref().is_some_and(Audio::is_playing);
+                    match what.as_str() {
+                        "toggle" => toggle_playback(ui),
+                        "play" if !playing => toggle_playback(ui),
+                        "pause" if playing => toggle_playback(ui),
+                        "next" => skip(ui),
+                        "prev" => previous(ui),
+                        "seek" => {
+                            if let Some(a) = &ui.borrow().audio {
+                                a.seek(value.max(0.0));
+                            }
+                        }
+                        "volume" => {
+                            let slider = ui.borrow().w.volume.clone();
+                            slider.set_value(value.clamp(0.0, 1.0) as f64);
+                        }
+                        _ => {}
+                    }
+                }
+                None => {}
+            },
             Ev::AiOrder(seed, Ok(order)) => {
                 let moved = {
                     let mut s = ui.borrow_mut();
