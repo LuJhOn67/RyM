@@ -37,6 +37,33 @@ pub struct Outcome {
     /// The local hour (0-23) and weekday (0 Sunday ... 6 Saturday) it played at.
     pub hour: u8,
     pub weekday: u8,
+    /// What RaM points knew when the song started (for the lab).
+    #[serde(default)]
+    pub at_start: Features,
+}
+
+/// What RaM points knew about a song when it started: its points and its artist's, how often it
+/// played before, and how many hours ago it last did (-1: never).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+pub struct Features {
+    pub song_points: f32,
+    pub artist_points: f32,
+    pub plays: u32,
+    pub hours_since: f32,
+}
+
+/// Song id -> what was known when it started.
+static STARTED: Mutex<Option<HashMap<String, Features>>> = Mutex::new(None);
+
+/// A song started: what RaM points knew about it then, for its end's record.
+pub fn started(id: &str, f: Features) {
+    if let Ok(mut s) = STARTED.lock() {
+        let map = s.get_or_insert_with(HashMap::new);
+        if map.len() > 500 {
+            map.clear();
+        }
+        map.insert(id.to_string(), f);
+    }
 }
 
 /// Song id -> the source that last suggested it.
@@ -92,6 +119,7 @@ pub fn record(t: &Track, listened: f32, length: f32) {
         good: is_good(listened, length),
         hour,
         weekday,
+        at_start: STARTED.lock().ok().and_then(|s| s.as_ref().and_then(|m| m.get(&t.video_id).copied())).unwrap_or_default(),
     };
     let Ok(line) = serde_json::to_string(&o) else { return };
     let _one = FILE.lock();
@@ -169,7 +197,7 @@ mod tests {
     use super::*;
 
     fn end(source: &str, good: bool) -> Outcome {
-        Outcome { at: 0, id: "x".into(), artist: "a".into(), source: source.into(), listened: if good { 200.0 } else { 5.0 }, length: 200.0, good, hour: 12, weekday: 1 }
+        Outcome { at: 0, id: "x".into(), artist: "a".into(), source: source.into(), listened: if good { 200.0 } else { 5.0 }, length: 200.0, good, hour: 12, weekday: 1, at_start: Features::default() }
     }
 
     #[test]

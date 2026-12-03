@@ -761,6 +761,19 @@ pub fn moved_on(left: Option<(Track, f32, f32)>, next: Track, manual: bool) {
             // What became of the suggestion, for the sources' weights and the lab.
             crate::outcomes::record(&t, listened, length);
         }
+        // What's known about the new song now, before its play counts (the lab compares it with
+        // how the song ends).
+        let artist = first_artist(&next.artist);
+        let prior = notes.tracks.get(&next.video_id);
+        crate::outcomes::started(
+            &next.video_id,
+            crate::outcomes::Features {
+                song_points: notes.track_points(&next.video_id, now),
+                artist_points: notes.artist_points(&artist),
+                plays: prior.map_or(0, |s| s.plays),
+                hours_since: prior.map_or(-1.0, |s| now.saturating_sub(s.last) as f32 / 3600.0),
+            },
+        );
         notes.played(&next, manual, now);
         notes.save();
     });

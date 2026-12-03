@@ -22,6 +22,11 @@ use lyrics::Lyrics;
 fn main() -> anyhow::Result<()> {
     // What the last update put aside goes now.
     rymplayer::updates::clean_old();
+    // RaM points' lab: how well each way of scoring told heard songs from skipped ones.
+    if std::env::args().any(|a| a == "--lab") {
+        print!("{}", rymplayer::lab::report());
+        return Ok(());
+    }
     if std::env::args().any(|a| a == "--login") {
         login::run();
     }
