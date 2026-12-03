@@ -83,6 +83,8 @@ object I18n {
         "Heard with" to "سُمعت مع",
         "A song you like" to "أغنية تحبها",
         "An artist you play a lot" to "فنان تسمعه كثيراً",
+        "You play this artist more at this time of day" to "تسمع هالفنان أكثر بهالوقت من اليوم",
+        "You play this artist more on this kind of day" to "تسمع هالفنان أكثر بهيچ يوم",
         "Songs on this phone" to "أغاني هذا الهاتف",
         "Your own music files" to "ملفات موسيقاك",
         "RyM needs \"Music and audio\" to show the phone's songs" to "يحتاج RyM إذن «الموسيقى والصوت» لعرض أغاني الهاتف",

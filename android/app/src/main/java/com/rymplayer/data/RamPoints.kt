@@ -497,6 +497,7 @@ object RamPoints {
     fun reasons(ctx: Context, songs: List<Track>, seed: Track, liked: Set<String>): List<String> {
         val notes = load(ctx)
         val now = System.currentTimeMillis()
+        val learned = Outcomes.learned(ctx, now)
         val seedArtist = firstArtist(seed.artist)
         val seedName = seed.artist.split(',', '&').first().trim()
         return songs.map { t ->
@@ -507,6 +508,8 @@ object RamPoints {
                 notes.together(seedArtist, artist) >= 2 -> "${com.rymplayer.tr("Heard with")} $seedName"
                 notes.trackPoints(t.videoId, now) >= 15f -> com.rymplayer.tr("A song you like")
                 notes.artistPoints(artist) >= 10f -> com.rymplayer.tr("An artist you play a lot")
+                Outcomes.hourBoost(learned, artist) > 0 -> com.rymplayer.tr("You play this artist more at this time of day")
+                Outcomes.dayBoost(learned, artist) > 0 -> com.rymplayer.tr("You play this artist more on this kind of day")
                 t.videoId !in notes.tracks && notes.artistPoints(artist) == 0f -> com.rymplayer.tr("New for you")
                 else -> ""
             }
@@ -550,7 +553,10 @@ object RamPoints {
     @Synchronized
     fun movedOn(ctx: Context, left: Triple<Track, Float, Float>?, next: Track, manual: Boolean, now: Long = System.currentTimeMillis()) {
         val notes = load(ctx)
-        left?.let { (t, listened, length) -> notes.left(t, listened, length) }
+        left?.let { (t, listened, length) ->
+            notes.left(t, listened, length)
+            Outcomes.record(ctx, t, listened, length, now)
+        }
         notes.played(next, manual, now)
         save(ctx, notes)
     }
@@ -796,6 +802,7 @@ object RamPoints {
         val out = mutableListOf<Track>()
         var last0 = ""
         var last1 = ""
+        var lastAlbum = ""
         var sinceLiked = 0
         val per = HashMap<String, Int>()
         while (out.size < n) {
@@ -809,7 +816,7 @@ object RamPoints {
                     s.artist == last0 -> 20
                     s.artist == last1 -> 8
                     else -> 0
-                }
+                } + if (s.t.album.isNotEmpty() && s.t.album == lastAlbum) 12 else 0  // variety: the same album back to back
                 if (s.points - repeat > bestPoints) {
                     bestPoints = s.points - repeat
                     bestAt = i
@@ -821,6 +828,7 @@ object RamPoints {
             per[s.artist] = (per[s.artist] ?: 0) + 1
             last1 = last0
             last0 = s.artist
+            lastAlbum = s.t.album
             out += s.t
         }
         return out
@@ -835,7 +843,7 @@ object RamPoints {
      * nothing in [skip] (played or queued), no song twice. [heard]: first artists heard this
      * session. [playedAt]: when a song was last played (ms, 0: never). Learns from the radio.
      */
-    fun upNext(notes: Notes, radio: List<Track>, seed: Track, liked: List<Track>, skip: Set<String>, heard: Set<String>, playedAt: (String) -> Long, now: Long = System.currentTimeMillis()): List<Track> {
+    fun upNext(notes: Notes, radio: List<Track>, seed: Track, liked: List<Track>, skip: Set<String>, heard: Set<String>, playedAt: (String) -> Long, now: Long = System.currentTimeMillis(), learned: Outcomes.Learned = Outcomes.Learned(), uniform: () -> Float = { 0.5f }): List<Track> {
         val kind = notes.seedKind(seed, radio)
         notes.learn(kind, seed, radio)
         val seedArtist = firstArtist(seed.artist)
@@ -877,6 +885,14 @@ object RamPoints {
                 if (ago < 12 * HOUR) points -= 50 else if (ago < 3 * DAY) points -= 30
             }
             if (isLiked) points -= 4
+            // A song never heard (not by the playing song's artist): a chance drawn from how its
+            // artist's songs did (Thompson sampling), so new songs get tried, the promising more.
+            if (artist != seedArtist && t.videoId !in notes.tracks) {
+                val (good, all) = Outcomes.artistRecord(learned, artist)
+                points += ((Outcomes.betaDraw(1 + good, 1 + (all - good).coerceAtLeast(0), uniform) - 0.5f) * 16f).toInt()
+            }
+            // This session's skips, and the artists heard more on this kind of day and at this time.
+            points += Outcomes.sessionPenalty(learned, artist) + Outcomes.dayBoost(learned, artist) + Outcomes.hourBoost(learned, artist)
             points += (0..6).random()
             cands += Scored(t, points, artist, isLiked)
         }

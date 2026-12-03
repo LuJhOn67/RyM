@@ -643,7 +643,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
         val heard = queue.take(index + 1).map { com.rymplayer.data.Radio.firstArtist(it.artist) }.filter { it.isNotEmpty() }.toSet()
         val queued = queue.map { it.videoId }.toSet()
         val notes = com.rymplayer.data.RamPoints.load(context)
-        val out = com.rymplayer.data.RamPoints.upNext(notes, radio, seed, likedSongs(), played + queued, heard, { com.rymplayer.data.Recent.playedAt(context, it) })
+        val out = com.rymplayer.data.RamPoints.upNext(notes, radio, seed, likedSongs(), played + queued, heard, { com.rymplayer.data.Recent.playedAt(context, it) }, learned = com.rymplayer.data.Outcomes.learned(context), uniform = { kotlin.random.Random.nextFloat() })
         com.rymplayer.data.RamPoints.save(context, notes)
         // The same song from another upload never comes twice in a row.
         return com.rymplayer.data.Radio.withoutRepeats(queue.toList(), out)

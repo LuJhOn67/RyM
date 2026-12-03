@@ -8,6 +8,14 @@ import org.junit.Test
 
 class LinkTest {
     @Test
+    fun songsFromAfarAreOnlyIds() {
+        org.junit.Assert.assertTrue(Link.idFromAfar("dQw4w9WgXcQ"))
+        org.junit.Assert.assertFalse(Link.idFromAfar(""))
+        org.junit.Assert.assertFalse(Link.idFromAfar("../../x"))
+        org.junit.Assert.assertFalse(Link.idFromAfar("/sdcard/Music/x.mp3"))
+    }
+
+    @Test
     fun theSameKeyAsThePc() {
         // src/link.rs's test gives this for the same account.
         assertEquals("b3827702b3d0f98e", Link.accountKey("Test", "@test"))

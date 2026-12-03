@@ -370,11 +370,15 @@ object Link {
         val text = call(ip, port, "GET", "/top") ?: return null
         return runCatching { Json.parseToJsonElement(text).jsonArray }.getOrNull()?.mapNotNull { e ->
             val o = e as? JsonObject ?: return@mapNotNull null
-            val id = o["video_id"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            val id = o["video_id"]?.jsonPrimitive?.content?.takeIf(::idFromAfar) ?: return@mapNotNull null
             fun str(k: String) = o[k]?.jsonPrimitive?.takeIf { it.isString }?.content.orEmpty()
             Track(id, str("title"), str("artist"), str("album"), str("duration"), str("thumb").ifEmpty { null })
         }
     }
+
+    /** A song another device may hand over: a YouTube or SoundCloud id, never a file (a device faking the note could point at one). */
+    fun idFromAfar(id: String): Boolean = !com.rymplayer.data.LocalSongs.isLocal(id) &&
+        (com.rymplayer.data.SoundCloud.isSoundCloud(id) || (id.isNotEmpty() && id.length <= 64 && id.all { it.isLetterOrDigit() && it.code < 128 || it == '-' || it == '_' }))
 
     /** Mix Tastes: two devices' top songs in turn (one of mine, one of theirs), each song once (another upload counts as the same). */
     fun blend(mine: List<Track>, theirs: List<Track>): List<Track> {
@@ -403,14 +407,17 @@ object Link {
     /** The PC's queue, the song in it and the second, without pausing it ("Play along"). Blocking. */
     fun pcQueue(ip: String, port: Int): Triple<List<Track>, Int, Float>? {
         val state = call(ip, port, "GET", "/state")?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() } ?: return null
-        val songs = state["songs"]?.jsonArray?.mapNotNull { e ->
+        val all = state["songs"]?.jsonArray?.mapNotNull { e ->
             val o = e.jsonObject
             val id = o["video_id"]?.jsonPrimitive?.content ?: return@mapNotNull null
             fun str(k: String) = o[k]?.jsonPrimitive?.takeIf { it.isString }?.content.orEmpty()
             Track(id, str("title"), str("artist"), str("album"), str("duration"), str("thumb").ifEmpty { null })
         }.orEmpty()
-        val current = state["current"]?.jsonPrimitive?.intOrNull ?: 0
-        if (songs.getOrNull(current) == null) return null
+        val at = state["current"]?.jsonPrimitive?.intOrNull ?: 0
+        // Only songs by id; the one playing must be one.
+        if (all.getOrNull(at)?.let { idFromAfar(it.videoId) } != true) return null
+        val current = all.take(at).count { idFromAfar(it.videoId) }
+        val songs = all.filter { idFromAfar(it.videoId) }
         val position = state["position"]?.jsonPrimitive?.floatOrNull ?: 0f
         return Triple(songs, current, position)
     }
