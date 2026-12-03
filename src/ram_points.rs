@@ -758,6 +758,8 @@ pub fn moved_on(left: Option<(Track, f32, f32)>, next: Track, manual: bool) {
         let now = crate::updates::now();
         if let Some((t, listened, length)) = left.filter(|(t, ..)| !t.video_id.is_empty()) {
             notes.left(&t, listened, length);
+            // What became of the suggestion, for the sources' weights and the lab.
+            crate::outcomes::record(&t, listened, length);
         }
         notes.played(&next, manual, now);
         notes.save();
@@ -1445,10 +1447,17 @@ fn rank_up_next(notes: &mut Notes, radio: Vec<Track>, seed: &Track, liked: &[Tra
         if is_liked {
             points -= 4;
         }
+        // How well this source's songs have done for this listener (learned: 0.6 to 1.5).
+        let w = crate::outcomes::source_weight(if is_liked { crate::outcomes::LIKED } else { crate::outcomes::RADIO });
+        points += ((w - 1.0) * 20.0) as i32;
         points += rng.below(7);
         cands.push(Scored { t, points, artist, liked: is_liked });
     }
-    order(cands, usize::MAX, 3, None)
+    let liked_ids: HashSet<String> = cands.iter().filter(|c| c.liked).map(|c| c.t.video_id.clone()).collect();
+    let out = order(cands, usize::MAX, 3, None);
+    crate::outcomes::suggested(out.iter().filter(|t| !liked_ids.contains(&t.video_id)).map(|t| t.video_id.as_str()), crate::outcomes::RADIO);
+    crate::outcomes::suggested(out.iter().filter(|t| liked_ids.contains(&t.video_id)).map(|t| t.video_id.as_str()), crate::outcomes::LIKED);
+    out
 }
 
 /// A song that may go on the home page: the points its source gives, the kind of the radio it

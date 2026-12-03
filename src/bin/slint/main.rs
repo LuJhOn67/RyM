@@ -3751,6 +3751,10 @@ fn open_card(st: &Shared, key: &str) {
         return;
     }
     let Some(t) = track_of(st, key) else { return };
+    // A song from Home (its shelves or the "Jump back in" pills) counts as Home's suggestion.
+    if key.starts_with("h:") || key.starts_with("j:") {
+        rymplayer::outcomes::suggested([t.video_id.as_str()], rymplayer::outcomes::HOME);
+    }
     if t.link.is_some() {
         open_link(st, &t);
     } else {

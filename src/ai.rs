@@ -894,7 +894,10 @@ pub async fn order(s: &Settings, now: &Track, recent: &[Track], candidates: &[Tr
     let list: Vec<String> = candidates.iter().enumerate().map(|(i, t)| format!("{}: {}", i + 1, line(t))).collect();
     let user = format!("Playing: {}\nRecent: {}\nCandidates:\n{}", line(now), recent.join("; "), list.join("\n"));
     let answer = chat(s, Ask { tier: Tier::Light, by_hand: false, max_tokens: 80 }, ORDER_SYSTEM, &user).await?;
-    Ok(parse_order(&answer, candidates))
+    let ids = parse_order(&answer, candidates);
+    // Songs the AI put in order count as its suggestions (their ends tell how well it does).
+    crate::outcomes::suggested(ids.iter().map(String::as_str), crate::outcomes::AI);
+    Ok(ids)
 }
 
 // ---------------------------------------------------------------- AI picks

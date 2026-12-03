@@ -22,6 +22,7 @@ pub mod local;
 pub mod login;
 pub mod lyric_sources;
 pub mod material;
+pub mod outcomes;
 pub mod link;
 pub mod player_core;
 pub mod links;
