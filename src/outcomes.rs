@@ -277,6 +277,22 @@ pub fn source_weight(source: &str) -> f32 {
     learned(|w, _| w.get(source).copied().unwrap_or(1.0)).unwrap_or(1.0)
 }
 
+/// An artist's heard and all ends (every day).
+pub fn artist_record(artist: &str) -> (u32, u32) {
+    learned(|_, d| d.get(artist).map_or((0, 0), |k| (k[0] + k[2], k[1] + k[3]))).unwrap_or((0, 0))
+}
+
+/// A draw from Beta(`a`, `b`) for whole `a` and `b` (the `a`-th smallest of `a + b - 1` uniform
+/// draws), with both scaled down to 30 at most; `uniform` gives draws in 0..1.
+pub fn beta_draw(a: u32, b: u32, mut uniform: impl FnMut() -> f32) -> f32 {
+    let (a, b) = (a.max(1), b.max(1));
+    let k = (a + b).max(1) as f32 / 60.0;
+    let (a, b) = if k > 1.0 { (((a as f32) / k).round().max(1.0) as u32, ((b as f32) / k).round().max(1.0) as u32) } else { (a, b) };
+    let mut u: Vec<f32> = (0..a + b - 1).map(|_| uniform()).collect();
+    u.sort_by(f32::total_cmp);
+    u.get(a as usize - 1).copied().unwrap_or(0.5)
+}
+
 /// An artist's points for today's kind of day (see [`day_boost_from`]).
 pub fn day_boost(artist: &str) -> i32 {
     let (_, weekday) = local_hour_weekday(crate::updates::now());
@@ -352,6 +368,21 @@ mod tests {
         assert_eq!(day_boost_from(&d, "A", 5), 6, "Friday");
         assert_eq!(day_boost_from(&d, "A", 2), -4, "Tuesday");
         assert_eq!(day_boost_from(&d, "nobody", 5), 0);
+    }
+
+    #[test]
+    fn beta_draws_follow_the_record() {
+        let mut seed = 12345u64;
+        let mut uniform = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let good: f32 = (0..400).map(|_| beta_draw(20, 3, &mut uniform)).sum::<f32>() / 400.0;
+        let bad: f32 = (0..400).map(|_| beta_draw(3, 20, &mut uniform)).sum::<f32>() / 400.0;
+        let unknown: Vec<f32> = (0..400).map(|_| beta_draw(1, 1, &mut uniform)).collect();
+        assert!(good > 0.8 && bad < 0.2, "{good} {bad}");
+        let spread = unknown.iter().cloned().fold(0f32, f32::max) - unknown.iter().cloned().fold(1f32, f32::min);
+        assert!(spread > 0.9, "an unknown artist's draws spread wide: {spread}");
     }
 
     #[test]

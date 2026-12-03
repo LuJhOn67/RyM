@@ -1471,6 +1471,15 @@ fn rank_up_next(notes: &mut Notes, radio: Vec<Track>, seed: &Track, liked: &[Tra
         if let (Some(a), Some(b)) = (seed_feel.as_ref(), feel.as_ref()) {
             points += crate::feel::closeness(a, b);
         }
+        // A song never heard: a chance drawn from how its artist's songs have done (Thompson
+        // sampling), so new songs get tried, the promising more often, an unknown artist now and
+        // then, a disliked one rarely.
+        // (Not the playing song's own artist: those keep their place at the front.)
+        if artist != seed_artist && !notes.tracks.contains_key(&t.video_id) {
+            let (good, all) = crate::outcomes::artist_record(&artist);
+            let draw = crate::outcomes::beta_draw(1 + good, 1 + all.saturating_sub(good), || rng.below(1_000_000) as f32 / 1_000_000.0);
+            points += ((draw - 0.5) * 16.0) as i32;
+        }
         // This session's mood: artists and energies skipped lately are kept off for now.
         points += crate::outcomes::session_penalty(&artist, feel.map(|f| f.energy));
         // The artists heard more on this kind of day (the weekend or the others).
