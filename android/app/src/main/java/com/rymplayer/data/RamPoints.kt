@@ -557,6 +557,8 @@ object RamPoints {
             notes.left(t, listened, length)
             Outcomes.record(ctx, t, listened, length, now)
         }
+        // Here, off the screen's thread: the first read of the song-ends log (Up next uses it).
+        Outcomes.learned(ctx, now)
         notes.played(next, manual, now)
         save(ctx, notes)
     }

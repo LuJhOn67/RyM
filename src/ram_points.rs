@@ -1529,8 +1529,9 @@ static WHY: std::sync::Mutex<std::collections::BTreeMap<String, Vec<(&'static st
 
 fn keep_why(id: &str, mut reasons: Vec<(&'static str, i32)>) {
     let Ok(mut m) = WHY.lock() else { return };
-    // Only the latest few Up next lists matter.
-    if m.len() > 500 {
+    // About 100 Up next lists (50 songs each, a few reasons a song: well under 1 MB); at 500 the
+    // songs still waiting lost their reasons after some 10 refills.
+    if m.len() > 5000 {
         m.clear();
     }
     reasons.sort_by_key(|(_, p)| -p);

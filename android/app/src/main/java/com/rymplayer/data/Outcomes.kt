@@ -23,14 +23,14 @@ object Outcomes {
 
     private const val KEPT = 20_000
     private const val SESSION_GAP = 45L * 60 * 1000
-    private const val FRESH_FOR = 10L * 60 * 1000
 
     private fun file(ctx: Context) = File(ctx.filesDir, "outcomes.jsonl")
 
     private val sessionSkips = HashMap<String, Int>()
     private var sessionLast = 0L
     private var written = 0
-    private var cache: Pair<Long, Pair<Map<String, IntArray>, Map<String, IntArray>>>? = null
+    /** The log read once, then each end added as it comes (reading it again took the screen's thread). */
+    private var cache: Pair<HashMap<String, IntArray>, HashMap<String, IntArray>>? = null
 
     /** Heard enough to count as a good suggestion (the PC's is_good). */
     fun isGood(listened: Float, length: Float) = !RamPoints.isSkip(listened, length) && (listened >= 90f || (length > 0f && listened >= length * 0.5f))
@@ -50,11 +50,12 @@ object Outcomes {
         sessionLast = now
         if (RamPoints.isSkip(listened, length)) sessionSkips[artist] = (sessionSkips[artist] ?: 0) + 1
         val (hour, weekday) = hourWeekday(now)
-        val line = JSONObject().put("at", now / 1000).put("id", t.videoId).put("artist", artist).put("good", isGood(listened, length)).put("hour", hour).put("weekday", weekday)
+        val good = isGood(listened, length)
+        val line = JSONObject().put("at", now / 1000).put("id", t.videoId).put("artist", artist).put("good", good).put("hour", hour).put("weekday", weekday)
         runCatching { file(ctx).appendText("$line\n") }
         // Counting the whole log every song is waste: once at start, then every 500 ends.
         if (written++ % 500 == 0) trim(ctx)
-        cache = null
+        cache?.let { (days, hours) -> add(days, hours, artist, good, hour, weekday) }
     }
 
     private fun trim(ctx: Context) {
@@ -68,33 +69,38 @@ object Outcomes {
         }
     }
 
-    /** What the ends taught, now (the log read again every 10 minutes). */
+    /**
+     * What the ends taught, now. The log is read the first time only ([RamPoints.movedOn] does it,
+     * off the screen's thread); the maps are copies, as [record] adds to the kept ones.
+     */
     @Synchronized
     fun learned(ctx: Context, now: Long = System.currentTimeMillis()): Learned {
-        val kinds = cache?.takeIf { now - it.first < FRESH_FOR }?.second ?: kindsOf(runCatching { file(ctx).readLines() }.getOrDefault(emptyList())).also { cache = now to it }
+        val (days, hours) = cache ?: kindsOf(runCatching { file(ctx).readLines() }.getOrDefault(emptyList())).also { cache = it }
         val (hour, weekday) = hourWeekday(now)
         val skips = if (now - sessionLast <= SESSION_GAP) HashMap(sessionSkips) else emptyMap()
-        return Learned(kinds.first, kinds.second, skips, hour, weekday)
+        return Learned(days.mapValues { it.value.clone() }, hours.mapValues { it.value.clone() }, skips, hour, weekday)
     }
 
     /** By artist from the log's lines: heard / all on [weekend, other days], and in each part of the day. */
-    fun kindsOf(lines: List<String>): Pair<Map<String, IntArray>, Map<String, IntArray>> {
+    fun kindsOf(lines: List<String>): Pair<HashMap<String, IntArray>, HashMap<String, IntArray>> {
         val days = HashMap<String, IntArray>()
         val hours = HashMap<String, IntArray>()
         for (line in lines) {
             val o = runCatching { JSONObject(line) }.getOrNull() ?: continue
-            val artist = o.optString("artist")
-            val good = o.optBoolean("good")
-            val d = days.getOrPut(artist) { IntArray(4) }
-            val at = if (weekend(o.optInt("weekday"))) 0 else 2
-            d[at + 1]++
-            if (good) d[at]++
-            val h = hours.getOrPut(artist) { IntArray(8) }
-            val p = partOfDay(o.optInt("hour")) * 2
-            h[p + 1]++
-            if (good) h[p]++
+            add(days, hours, o.optString("artist"), o.optBoolean("good"), o.optInt("hour"), o.optInt("weekday"))
         }
         return days to hours
+    }
+
+    private fun add(days: HashMap<String, IntArray>, hours: HashMap<String, IntArray>, artist: String, good: Boolean, hour: Int, weekday: Int) {
+        val d = days.getOrPut(artist) { IntArray(4) }
+        val at = if (weekend(weekday)) 0 else 2
+        d[at + 1]++
+        if (good) d[at]++
+        val h = hours.getOrPut(artist) { IntArray(8) }
+        val p = partOfDay(hour) * 2
+        h[p + 1]++
+        if (good) h[p]++
     }
 
     /** The weekend in Iraq and much of the Arab world: Friday and Saturday. */
