@@ -123,6 +123,18 @@ pub fn alarm_rings(cfg: &mut Config) -> bool {
 }
 
 /// Songs in a new order (for the alarm's liked songs).
+/// Up next from `radio` for `seed`, the same in every app (RaM points): only the playing song's
+/// kind, its artist and songs like it first, nothing played or queued already, no repeats.
+/// `new_direction`: the coming songs are dropped next, so repeats count against what played only.
+pub fn fresh_up_next(q: &crate::queue::Queue, played: &std::collections::HashSet<String>, liked: &[Track], radio: Vec<Track>, seed: &Track, new_direction: bool) -> Vec<Track> {
+    let upto = q.current.map_or(0, |c| c + 1).min(q.songs.len());
+    let queued: std::collections::HashSet<String> = q.songs.iter().map(|t| t.video_id.clone()).collect();
+    let heard = crate::radio::artists_of(&q.songs[..upto]);
+    let skip: std::collections::HashSet<String> = played.union(&queued).cloned().collect();
+    let fresh = crate::ram_points::up_next(radio, seed, liked, &skip, &heard, crate::updates::now() | 1);
+    crate::queue::without_repeats(if new_direction { &q.songs[..upto] } else { &q.songs }, fresh)
+}
+
 pub fn shuffled(mut songs: Vec<Track>) -> Vec<Track> {
     let n = songs.len();
     for i in (1..n).rev() {
@@ -157,7 +169,7 @@ impl PeerWatch {
     }
 
     fn wants_at(&mut self, note: &crate::link::Announce, key: Option<&str>, idle: bool, on: bool, now: Instant) -> bool {
-        if note.kind != "phone" || key != Some(note.account.as_str()) {
+        if note.kind != "phone" || !key.is_some_and(|k| crate::link::same_account(&note.account, k)) {
             return false;
         }
         if note.playing {

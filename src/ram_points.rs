@@ -839,6 +839,7 @@ pub fn reset_negative() {
 
 /// "Recommend more" in a song's menu: its artist comes up more in Up next and For you.
 pub fn recommend_more(t: &Track) {
+    let _one = FILE.lock();
     let mut notes = Notes::load();
     notes.hidden.remove(&t.video_id);
     let artist = first_artist(&t.artist);
@@ -851,6 +852,7 @@ pub fn recommend_more(t: &Track) {
 
 /// "Don't recommend": the song is never suggested again, and its artist a little less.
 pub fn dont_recommend(t: &Track) {
+    let _one = FILE.lock();
     let mut notes = Notes::load();
     notes.hidden.insert(t.video_id.clone());
     let artist = first_artist(&t.artist);
@@ -930,6 +932,7 @@ pub fn learn_ai_kinds(asked: &[String], found: &HashMap<String, Kind>) {
     if let Ok(mut m) = WHOLE.lock() {
         m.clear();
     }
+    let _one = FILE.lock();
     let mut notes = Notes::load();
     for a in asked {
         let key = first_artist(a);
@@ -984,6 +987,7 @@ pub fn correct(t: &Track, kind: Kind) {
     if let Ok(mut m) = WHOLE.lock() {
         m.clear();
     }
+    let _one = FILE.lock();
     let mut notes = Notes::load();
     let artist = first_artist(&t.artist);
     if artist.is_empty() {
@@ -1036,7 +1040,7 @@ impl Notes {
         }
         if let Ok(json) = serde_json::to_string(self) {
             let _ = std::fs::create_dir_all(crate::data_dir());
-            let _ = std::fs::write(Self::path(), json);
+            let _ = crate::write_atomic(&Self::path(), json);
         }
     }
 
@@ -1397,6 +1401,8 @@ const DAY: u64 = 24 * HOUR;
 /// most, nothing in `skip` (played or queued), no song twice. `heard`: first artists heard this
 /// session. Learns from the radio.
 pub fn up_next(radio: Vec<Track>, seed: &Track, liked: &[Track], skip: &HashSet<String>, heard: &HashSet<String>, random: u64) -> Vec<Track> {
+    // One writer at a time: moved_on's thread saves this file too (else one save loses the other's).
+    let _one = FILE.lock();
     let mut notes = Notes::load();
     let out = rank_up_next(&mut notes, radio, seed, liked, skip, heard, &Lately::load(), random);
     notes.save();

@@ -213,7 +213,11 @@ pub fn record(t: &Track, listened: f32, length: f32) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path()) {
         let _ = writeln!(f, "{line}");
     }
-    trim();
+    // Reading the whole log to count it every song is waste: once at start, then every 500 ends.
+    static WRITTEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(500) {
+        trim();
+    }
     if let Ok(mut c) = CACHE.lock() {
         *c = None;
     }
@@ -227,10 +231,7 @@ fn trim() {
         return;
     }
     let kept = lines[lines.len() - KEPT..].join("\n") + "\n";
-    let tmp = path().with_extension("jsonl.tmp");
-    if std::fs::write(&tmp, kept).is_ok() {
-        let _ = std::fs::rename(&tmp, path());
-    }
+    let _ = crate::write_atomic(&path(), kept);
 }
 
 /// Every end kept, oldest first.

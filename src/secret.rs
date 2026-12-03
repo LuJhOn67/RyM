@@ -35,9 +35,7 @@ pub fn write_cookie(text: &str) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         let sealed = dpapi::protect(text.as_bytes()).ok_or_else(|| std::io::Error::other("DPAPI couldn't encrypt the sign-in"))?;
-        let tmp = sealed_path().with_extension("bin.tmp");
-        std::fs::write(&tmp, sealed)?;
-        std::fs::rename(&tmp, sealed_path())?;
+        crate::write_atomic(&sealed_path(), sealed)?;
         let _ = std::fs::remove_file(crate::cookie_path());
         Ok(())
     }

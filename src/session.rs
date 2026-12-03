@@ -52,10 +52,7 @@ pub fn save(s: &Session) {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let tmp = p.with_extension("json.tmp");
-    if std::fs::write(&tmp, json).is_ok() {
-        let _ = std::fs::rename(&tmp, &p);
-    }
+    let _ = crate::write_atomic(&p, json);
 }
 
 #[cfg(test)]

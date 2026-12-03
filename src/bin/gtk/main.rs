@@ -5888,7 +5888,7 @@ fn media_sync(ui: &Shared) {
 fn heard_peer(ui: &Shared, note: rymplayer::link::Announce, ip: std::net::IpAddr) {
     // RaM points sync with the phone of the same account (at most every half hour).
     let mine = ui.borrow().account.as_ref().map(|a| rymplayer::link::account_key(&a.name, &a.handle));
-    if let Some(key) = mine.filter(|k| note.kind == "phone" && *k == note.account) {
+    if let Some(key) = mine.filter(|k| note.kind == "phone" && rymplayer::link::same_account(&note.account, k)) {
         let port = note.port;
         post(ui, async move {
             let _ = rymplayer::link::sync_points(ip, port, &key).await;
@@ -6512,10 +6512,7 @@ fn poll_events(ui: &Shared) {
             Ev::NewDirection(Ok((seed, radio))) => {
                 let fresh = {
                     let s = ui.borrow();
-                    let queued: HashSet<String> = s.q.songs.iter().map(|t| t.video_id.clone()).collect();
-                    let heard = rymplayer::radio::artists_of(s.q.songs.iter().take(s.q.current.map_or(0, |c| c + 1)));
-                    let skip: HashSet<String> = s.played.union(&queued).cloned().collect();
-                    rymplayer::queue::without_repeats(&s.q.songs, rymplayer::ram_points::up_next(radio, &seed, &s.liked_tracks, &skip, &heard, rymplayer::updates::now() | 1))
+                    rymplayer::player_core::fresh_up_next(&s.q, &s.played, &s.liked_tracks, radio, &seed, true)
                 };
                 if !fresh.is_empty() {
                     {
@@ -6533,15 +6530,8 @@ fn poll_events(ui: &Shared) {
                 ui.borrow_mut().radio_pending = false;
                 if let Ok(tracks) = result {
                     let mut s = ui.borrow_mut();
-                    // RaM points: only the playing song's kind, its artist and songs like it first,
-                    // nothing played or queued already, no repeats.
                     let fresh: Vec<Track> = match s.q.now().cloned() {
-                        Some(seed) => {
-                            let queued: HashSet<String> = s.q.songs.iter().map(|t| t.video_id.clone()).collect();
-                            let heard = rymplayer::radio::artists_of(s.q.songs.iter().take(s.q.current.map_or(0, |c| c + 1)));
-                            let skip: HashSet<String> = s.played.union(&queued).cloned().collect();
-                            rymplayer::queue::without_repeats(&s.q.songs, rymplayer::ram_points::up_next(tracks, &seed, &s.liked_tracks, &skip, &heard, rymplayer::updates::now() | 1))
-                        }
+                        Some(seed) => rymplayer::player_core::fresh_up_next(&s.q, &s.played, &s.liked_tracks, tracks, &seed, false),
                         None => tracks,
                     };
                     let at_end = s.q.current.is_some_and(|i| i + 1 >= s.q.songs.len()) && !s.loading && s.audio.as_ref().is_some_and(|a| !a.is_loaded());

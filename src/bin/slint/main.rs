@@ -1921,10 +1921,10 @@ fn show_jump(st: &Shared) {
     let (days, plays) = rymplayer::stats::week();
     let top = days.iter().map(|d| d.1).max().unwrap_or(0).max(1);
     let total: u64 = days.iter().map(|d| d.1).sum();
-    // The day's letter: 1970-01-01 was a Thursday (Sunday = 0).
+    // The day's letter, in this computer's time zone (Sunday = 0), as the bars' days.
     let now = rymplayer::updates::now();
     let letters = if rymplayer::i18n::is_arabic() { ["ح", "ن", "ث", "ر", "خ", "ج", "س"] } else { ["S", "M", "T", "W", "T", "F", "S"] };
-    let names: Vec<SharedString> = (0..7u64).rev().map(|back| letters[((now.saturating_sub(back * 86_400) / 86_400 + 4) % 7) as usize].into()).collect();
+    let names: Vec<SharedString> = (0..7u64).rev().map(|back| letters[rymplayer::outcomes::local_hour_weekday(now.saturating_sub(back * 86_400)).1 as usize % 7].into()).collect();
     let bars: Vec<f32> = days.iter().map(|d| d.1 as f32 / top as f32).collect();
     let time = |ms: u64| {
         let m = ms / 60_000;
@@ -6309,7 +6309,7 @@ fn check_updates(st: &Shared, asked: bool) {
 fn heard_peer(st: &Shared, note: rymplayer::link::Announce, ip: std::net::IpAddr) {
     // RaM points sync with the phone of the same account (at most every half hour).
     let mine = st.borrow().account.as_ref().map(|a| rymplayer::link::account_key(&a.name, &a.handle));
-    if let Some(key) = mine.filter(|k| note.kind == "phone" && *k == note.account) {
+    if let Some(key) = mine.filter(|k| note.kind == "phone" && rymplayer::link::same_account(&note.account, k)) {
         let port = note.port;
         // The phone heard last, for Mix Tastes.
         st.borrow_mut().last_phone = Some((ip, port, key.clone()));
@@ -6810,12 +6810,7 @@ fn handle(st: &Shared, ev: Ev) {
             let (fresh, at_end) = {
                 let s = st.borrow();
                 let Some(seed) = s.q.now().cloned() else { return };
-                let queued: HashSet<String> = s.q.songs.iter().map(|t| t.video_id.clone()).collect();
-                let heard = rymplayer::radio::artists_of(s.q.songs.iter().take(s.q.current.map_or(0, |c| c + 1)));
-                let skip: HashSet<String> = s.played.union(&queued).cloned().collect();
-                // RaM points: only the playing song's kind, its artist and songs like it first.
-                let fresh = rymplayer::ram_points::up_next(tracks, &seed, &s.liked_tracks, &skip, &heard, rymplayer::updates::now() | 1);
-                let fresh = rymplayer::queue::without_repeats(&s.q.songs, fresh);
+                let fresh = rymplayer::player_core::fresh_up_next(&s.q, &s.played, &s.liked_tracks, tracks, &seed, false);
                 let at_end = s.q.current.is_some_and(|i| i + 1 >= s.q.songs.len()) && !s.loading && s.audio.as_ref().is_some_and(|a| !a.is_loaded());
                 (fresh, at_end)
             };
@@ -6833,12 +6828,7 @@ fn handle(st: &Shared, ev: Ev) {
         Ev::NewDirection(Ok((seed, radio))) => {
             let fresh = {
                 let s = st.borrow();
-                let queued: HashSet<String> = s.q.songs.iter().map(|t| t.video_id.clone()).collect();
-                let heard = rymplayer::radio::artists_of(s.q.songs.iter().take(s.q.current.map_or(0, |c| c + 1)));
-                let skip: HashSet<String> = s.played.union(&queued).cloned().collect();
-                let fresh = rymplayer::ram_points::up_next(radio, &seed, &s.liked_tracks, &skip, &heard, rymplayer::updates::now() | 1);
-                // Against what was played (the coming songs are dropped for the new direction).
-                rymplayer::queue::without_repeats(&s.q.songs[..s.q.current.map_or(0, |c| c + 1).min(s.q.songs.len())], fresh)
+                rymplayer::player_core::fresh_up_next(&s.q, &s.played, &s.liked_tracks, radio, &seed, true)
             };
             if fresh.is_empty() {
                 return;

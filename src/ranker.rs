@@ -121,12 +121,23 @@ pub fn model() -> Model {
     m.get_or_insert_with(|| std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()).clone()
 }
 
-/// Trains again when 100 or more ends came in since the last time (off the UI thread).
+/// Due to train again: 100 or more ends came in since, or the log was trimmed to fewer ends than
+/// the model saw (else, once the log is full, it would never be due again).
+fn due(usable: usize, trained_on: usize) -> bool {
+    usable < trained_on || usable >= trained_on + 100
+}
+
+/// Trains again when it's [`due`] (off the UI thread). The log is read on the first end and then
+/// every 25th, not on each one.
 pub fn retrain_if_due() {
+    static ENDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if !ENDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(25) {
+        return;
+    }
     std::thread::spawn(|| {
         let outcomes = crate::outcomes::load();
         let usable = outcomes.iter().filter(|o| o.at_start != Features::default()).count();
-        if usable < model().trained_on + 100 {
+        if !due(usable, model().trained_on) {
             return;
         }
         let m = fit(&outcomes);
@@ -176,6 +187,15 @@ mod tests {
         let new = inputs(&Features { song_points: 5.0, artist_points: 1.0, plays: 0, hours_since: -1.0 }, 1.0);
         let known = inputs(&Features { song_points: 20.0, artist_points: 1.0, plays: 4, hours_since: 100.0 }, 1.0);
         assert!(m.chance(&known) > m.chance(&new) + 0.3, "{m:?}");
+    }
+
+    #[test]
+    fn due_every_100_and_after_the_log_was_trimmed() {
+        assert!(!due(0, 0));
+        assert!(due(100, 0));
+        assert!(!due(24_999, 24_950));
+        // The log full (25,000) was cut to 20,000: train again, or never again.
+        assert!(due(20_000, 24_950));
     }
 
     #[test]

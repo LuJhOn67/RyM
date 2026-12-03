@@ -780,7 +780,7 @@ impl Config {
     pub fn save(&self) {
         if let Ok(s) = serde_json::to_string_pretty(self) {
             let _ = std::fs::create_dir_all(crate::data_dir());
-            let _ = std::fs::write(path(), s);
+            let _ = crate::write_atomic(&path(), s);
         }
     }
 

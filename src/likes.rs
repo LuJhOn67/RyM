@@ -155,7 +155,7 @@ fn kept_path() -> std::path::PathBuf {
 pub fn save(tracks: &[crate::api::Track], likes: &Likes) {
     let kept = serde_json::json!({ "tracks": tracks, "pending": likes.pending() });
     let _ = std::fs::create_dir_all(crate::data_dir());
-    let _ = std::fs::write(kept_path(), kept.to_string());
+    let _ = crate::write_atomic(&kept_path(), kept.to_string());
 }
 
 /// What [`save`] kept: the liked songs and the changes not shown yet.

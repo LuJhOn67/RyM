@@ -105,6 +105,16 @@ object Link {
     fun accountKey(name: String, handle: String): String =
         MessageDigest.getInstance("SHA-256").digest("rym-link|$name|$handle".toByteArray()).take(8).joinToString("") { "%02x".format(it) }
 
+    /**
+     * What the notes carry in place of the key: a hash of it (the same as the PC's `link::tag`).
+     * Anyone on the Wi-Fi hears the notes; with the key itself they could pause or control the music.
+     */
+    fun tag(key: String): String =
+        MessageDigest.getInstance("SHA-256").digest("rym-tag|$key".toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+
+    /** A note's account is this one's: its tag, or the key itself from a PC of 7.6.2 or older. */
+    fun sameAccount(noteAccount: String?, key: String): Boolean = key.isNotEmpty() && (noteAccount == tag(key) || noteAccount == key)
+
     private fun trackJson(t: Track) = buildJsonObject {
         put("video_id", t.videoId)
         put("title", t.title)
@@ -124,7 +134,7 @@ object Link {
             put("rym", 1)
             put("kind", "phone")
             put("device", device)
-            put("account", key)
+            put("account", tag(key))
             put("port", port)
             put("playing", s?.playing == true && t != null)
             if (t != null) {
@@ -286,7 +296,7 @@ object Link {
     /** A PC's note (by broadcast or asked for) as what it plays; null when it isn't one of this account's. */
     private fun pcState(note: JsonObject, ip: String): PcState? {
         val key = account ?: return null
-        if (!enabled || note["kind"]?.jsonPrimitive?.content != "pc" || note["account"]?.jsonPrimitive?.content != key) return null
+        if (!enabled || note["kind"]?.jsonPrimitive?.content != "pc" || !sameAccount(note["account"]?.jsonPrimitive?.content, key)) return null
         val port = note["port"]?.jsonPrimitive?.intOrNull ?: return null
         fun str(k: String) = note[k]?.jsonPrimitive?.takeIf { it.isString }?.content.orEmpty()
         fun num(k: String) = note[k]?.jsonPrimitive?.floatOrNull ?: 0f

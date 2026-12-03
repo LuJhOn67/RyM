@@ -38,9 +38,16 @@ fn load() -> Stats {
     std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
-/// "2026-11-30" for a time (seconds since 1970, UTC).
+/// The same time moved by this computer's time zone, so days and months begin at local midnight
+/// (in Baghdad, a song at 01:00 is today's, not yesterday's as in UTC).
+fn local(secs: u64) -> u64 {
+    let offset = chrono::DateTime::from_timestamp(secs as i64, 0).map_or(0, |d| d.with_timezone(&chrono::Local).offset().local_minus_utc());
+    secs.saturating_add_signed(offset as i64)
+}
+
+/// "2026-11-30" for a time (seconds since 1970), the day in this computer's time zone.
 pub fn day_of(secs: u64) -> String {
-    let (y, m, d) = civil(secs);
+    let (y, m, d) = civil(local(secs));
     format!("{y}-{m:02}-{d:02}")
 }
 
@@ -68,9 +75,9 @@ pub fn week() -> (Vec<(String, u64)>, u32) {
     (days, plays)
 }
 
-/// "2026-11" for a time (seconds since 1970, UTC).
+/// "2026-11" for a time (seconds since 1970), the month in this computer's time zone.
 pub fn month_of(secs: u64) -> String {
-    let (y, m, _) = civil(secs);
+    let (y, m, _) = civil(local(secs));
     format!("{y}-{m:02}")
 }
 
@@ -110,10 +117,7 @@ pub fn flush() {
     }
     if let Ok(json) = serde_json::to_string(&s) {
         let _ = std::fs::create_dir_all(crate::data_dir());
-        let tmp = path().with_extension("json.tmp");
-        if std::fs::write(&tmp, json).is_ok() {
-            let _ = std::fs::rename(&tmp, path());
-        }
+        let _ = crate::write_atomic(&path(), json);
     }
 }
 
@@ -191,9 +195,18 @@ pub fn recap() -> Recap {
 mod tests {
     #[test]
     fn months() {
-        assert_eq!(super::month_of(0), "1970-01");
-        assert_eq!(super::month_of(1_793_000_000), "2026-10");
-        assert_eq!(super::month_of(1_793_600_000), "2026-11");
+        assert_eq!(super::civil(0), (1970, 1, 1));
+        assert_eq!(super::civil(1_793_000_000).1, 10);
+        assert_eq!(super::civil(1_793_600_000).1, 11);
+    }
+
+    #[test]
+    fn days_follow_the_local_clock() {
+        use chrono::{Local, TimeZone};
+        // 00:30 local time on 2026-12-03 is that day here, whatever the time zone.
+        let t = Local.with_ymd_and_hms(2026, 12, 3, 0, 30, 0).single().unwrap().timestamp() as u64;
+        assert_eq!(super::day_of(t), "2026-12-03");
+        assert_eq!(super::month_of(t), "2026-12");
     }
 }
 

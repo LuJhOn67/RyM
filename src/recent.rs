@@ -28,12 +28,8 @@ pub fn load() -> Vec<Played> {
 
 fn save(list: &[Played]) {
     if let Ok(json) = serde_json::to_string(list) {
-        let p = path();
         let _ = std::fs::create_dir_all(crate::data_dir());
-        let tmp = p.with_extension("json.tmp");
-        if std::fs::write(&tmp, json).is_ok() {
-            let _ = std::fs::rename(&tmp, &p);
-        }
+        let _ = crate::write_atomic(&path(), json);
     }
 }
 

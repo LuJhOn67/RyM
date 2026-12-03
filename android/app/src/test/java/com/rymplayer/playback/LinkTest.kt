@@ -11,6 +11,18 @@ class LinkTest {
     fun theSameKeyAsThePc() {
         // src/link.rs's test gives this for the same account.
         assertEquals("b3827702b3d0f98e", Link.accountKey("Test", "@test"))
+        assertEquals("the PC's link::tag for this key", "7db69811bf06c5c0", Link.tag("b3827702b3d0f98e"))
+    }
+
+    @Test
+    fun theNoteCarriesTheTagNeverTheKey() {
+        Link.account = "b3827702b3d0f98e"
+        Link.snapshot = null
+        val note = Link.note("Pixel", 5000).toString()
+        assertTrue(note, "b3827702b3d0f98e" !in note && Link.tag("b3827702b3d0f98e") in note)
+        assertTrue(Link.sameAccount(Link.tag("k"), "k"))
+        assertTrue("a 7.6.2 PC's note", Link.sameAccount("k", "k"))
+        assertTrue(!Link.sameAccount(Link.tag("k"), "other"))
     }
 
     @Test

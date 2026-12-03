@@ -71,6 +71,15 @@ pub fn data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Writes `data` to `path` through `<path>.tmp` and a rename: a crash or a power cut in the middle
+/// never leaves half a file (which would load as nothing and be saved over).
+pub fn write_atomic(path: &std::path::Path, data: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path)
+}
+
 /// A YouTube (Music) song: not a file on this device, not a SoundCloud song. Likes, radio,
 /// artist pages and videos are for these.
 pub fn is_youtube(id: &str) -> bool {

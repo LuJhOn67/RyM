@@ -106,10 +106,7 @@ pub fn learn(id: &str, feel: Feel) {
     .flatten();
     if let Some(json) = json {
         let _ = std::fs::create_dir_all(crate::data_dir());
-        let tmp = path().with_extension("json.tmp");
-        if std::fs::write(&tmp, json).is_ok() {
-            let _ = std::fs::rename(&tmp, path());
-        }
+        let _ = crate::write_atomic(&path(), json);
     }
 }
 

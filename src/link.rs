@@ -6,7 +6,8 @@
 //! `POST /pause` on the TCP port the note gives. A computer sends the same notes, and also
 //! answers `POST /control?do=…&value=…` (play, pause, toggle, next, prev, seek, volume) when
 //! remote control is on: the phone's remote, and its "Play along" (the same song in step). Only devices signed in to the same Google
-//! account take part: the note carries [`account_key`], and the phone checks it on each request.
+//! account take part: each request carries [`account_key`], checked by the device asked. The note,
+//! which every device on the Wi-Fi hears, carries only its [`tag`], never the key itself.
 //! The same as the phone app's `playback/Link.kt`.
 
 use std::net::{IpAddr, UdpSocket};
@@ -88,6 +89,23 @@ pub fn account_key(name: &str, handle: &str) -> String {
     use sha2::Digest;
     let hash = sha2::Sha256::digest(format!("rym-link|{name}|{handle}").as_bytes());
     hash.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// What the notes carry in place of the key: a hash of it. Anyone on the Wi-Fi hears the notes; with
+/// the key itself they could pause or control the music, with this they can't.
+pub fn tag(key: &str) -> String {
+    use sha2::Digest;
+    let hash = sha2::Sha256::digest(format!("rym-tag|{key}").as_bytes());
+    hash.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// A note's `account` is this account's (`key`): its tag, or the key itself from a phone of 7.6.2
+/// or older.
+// shortcut: the old phones' bare key is still taken, drop that branch once their app updated.
+// shortcut: the key comes from the account's name and handle, which are public; a pairing code
+// shown on the PC if Link is used on networks shared with strangers.
+pub fn same_account(note_account: &str, key: &str) -> bool {
+    !key.is_empty() && (note_account == tag(key) || note_account == key)
 }
 
 /// Reads a note (anything else is ignored).
@@ -178,7 +196,7 @@ impl Playing {
     pub fn note(&self, device: &str, port: u16) -> Option<String> {
         let key = self.account.as_ref().filter(|_| self.enabled)?;
         let t = self.songs.get(self.current);
-        let mut n = serde_json::json!({ "rym": 1, "kind": "pc", "device": device, "account": key, "port": port, "playing": self.playing && t.is_some(), "remote": self.remote, "volume": self.volume, "duration": self.duration });
+        let mut n = serde_json::json!({ "rym": 1, "kind": "pc", "device": device, "account": tag(key), "port": port, "playing": self.playing && t.is_some(), "remote": self.remote, "volume": self.volume, "duration": self.duration });
         if let Some(t) = t {
             n["video_id"] = t.video_id.clone().into();
             n["title"] = t.title.clone().into();
@@ -265,6 +283,50 @@ pub async fn sync_talks(ip: IpAddr, port: u16, account: &str) -> Result<usize> {
     Ok(tokio::task::spawn_blocking(move || crate::talk_place::merge(&text)).await?)
 }
 
+/// The answer to one request from a phone (`method`, `target` as in its first line): 403 without
+/// this account's key, or for `/control` with the remote off; 400 for what isn't understood.
+fn answer(method: &str, target: &str, p: &Playing, name: &str, port: u16, pause: &dyn Fn(), control: &dyn Fn(String, f32)) -> (u16, String) {
+    let asked = target.split_once('?').map_or("", |(_, q)| q).split('&').find_map(|kv| kv.strip_prefix("account=")).unwrap_or_default();
+    let ok = p.enabled && p.account.as_deref().is_some_and(|k| !k.is_empty() && k == asked);
+    match (ok, method) {
+        (false, _) => (403, "{}".to_string()),
+        (true, "GET") if target.starts_with("/state") => p.state().map_or((404, "{}".to_string()), |s| (200, s)),
+        // The note, asked for: a phone on another network (the address typed on it).
+        (true, "GET") if target.starts_with("/note") => p.note(name, port).map_or((404, "{}".to_string()), |s| (200, s)),
+        // RaM points sync: this computer's song points.
+        (true, "GET") if target.starts_with("/points") => (200, crate::ram_points::export_scores()),
+        // Long talks: where each was stopped, to go on there on the phone.
+        (true, "GET") if target.starts_with("/talks") => (200, crate::talk_place::export()),
+        // Mix Tastes: this computer's top songs by RaM points.
+        (true, "GET") if target.starts_with("/top") => (200, crate::ram_points::top_json(25)),
+        // A like made on the phone: the heart here follows at once (the phone told the account).
+        (true, "POST") if target.starts_with("/like") => {
+            let q = target.split_once('?').map_or("", |(_, q)| q);
+            let get = |k: &str| q.split('&').find_map(|kv| kv.strip_prefix(k)).unwrap_or_default();
+            let vid = get("video=");
+            if vid.is_empty() || !vid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                (400, "{}".to_string())
+            } else {
+                control(format!("like:{vid}"), if get("on=") == "1" { 1.0 } else { 0.0 });
+                (200, "{}".to_string())
+            }
+        }
+        (true, "POST") if target.starts_with("/pause") => {
+            pause();
+            (200, "{}".to_string())
+        }
+        (true, "POST") if target.starts_with("/control") => match (p.remote, control_of(target.split_once('?').map_or("", |(_, q)| q))) {
+            (false, _) => (403, "{}".to_string()),
+            (true, Some((what, value))) => {
+                control(what, value);
+                (200, "{}".to_string())
+            }
+            (true, None) => (400, "{}".to_string()),
+        },
+        _ => (404, "{}".to_string()),
+    }
+}
+
 /// Tells the phones what this computer plays (a note every 3 seconds; every second while it
 /// plays, so "Play along" keeps in step) and answers their `/state`, `/pause` and `/control`
 /// (with the account's key); `pause` runs when a phone took the music, `control` for the remote.
@@ -283,48 +345,8 @@ pub fn announce(device: String, playing: std::sync::Arc<std::sync::Mutex<Playing
             }
             let mut parts = line.split_whitespace();
             let (method, target) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
-            let asked = target.split_once('?').map_or("", |(_, q)| q).split('&').find_map(|kv| kv.strip_prefix("account=")).unwrap_or_default();
-            let (code, body) = {
-                let p = answers.lock().map(|p| p.clone()).unwrap_or_default();
-                let ok = p.enabled && p.account.as_deref().is_some_and(|k| k == asked);
-                match (ok, method) {
-                    (false, _) => (403, "{}".to_string()),
-                    (true, "GET") if target.starts_with("/state") => p.state().map_or((404, "{}".to_string()), |s| (200, s)),
-                    // The note, asked for: a phone on another network (the address typed on it).
-                    (true, "GET") if target.starts_with("/note") => p.note(&name, port).map_or((404, "{}".to_string()), |s| (200, s)),
-                    // RaM points sync: this computer's song points.
-                    (true, "GET") if target.starts_with("/points") => (200, crate::ram_points::export_scores()),
-                    // Long talks: where each was stopped, to go on there on the phone.
-                    (true, "GET") if target.starts_with("/talks") => (200, crate::talk_place::export()),
-                    // Mix Tastes: this computer's top songs by RaM points.
-                    (true, "GET") if target.starts_with("/top") => (200, crate::ram_points::top_json(25)),
-                    // A like made on the phone: the heart here follows at once (the phone told the account).
-                    (true, "POST") if target.starts_with("/like") => {
-                        let q = target.split_once('?').map_or("", |(_, q)| q);
-                        let get = |k: &str| q.split('&').find_map(|kv| kv.strip_prefix(k)).unwrap_or_default();
-                        let vid = get("video=");
-                        if vid.is_empty() || !vid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-                            (400, "{}".to_string())
-                        } else {
-                            control(format!("like:{vid}"), if get("on=") == "1" { 1.0 } else { 0.0 });
-                            (200, "{}".to_string())
-                        }
-                    }
-                    (true, "POST") if target.starts_with("/pause") => {
-                        pause();
-                        (200, "{}".to_string())
-                    }
-                    (true, "POST") if target.starts_with("/control") => match (p.remote, control_of(target.split_once('?').map_or("", |(_, q)| q))) {
-                        (false, _) => (403, "{}".to_string()),
-                        (true, Some((what, value))) => {
-                            control(what, value);
-                            (200, "{}".to_string())
-                        }
-                        (true, None) => (400, "{}".to_string()),
-                    },
-                    _ => (404, "{}".to_string()),
-                }
-            };
+            let p = answers.lock().map(|p| p.clone()).unwrap_or_default();
+            let (code, body) = answer(method, target, &p, &name, port, &pause, &control);
             let mut c = &client;
             let _ = write!(c, "HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         }
@@ -506,6 +528,36 @@ mod pc_tests {
         p.enabled = false;
         assert!(p.note("PC", 5000).is_none());
     }
+
+    #[test]
+    fn the_note_carries_the_tag_never_the_key() {
+        let p = Playing { account: Some("k".into()), enabled: true, ..Default::default() };
+        let note: Announce = parse(p.note("PC", 5000).unwrap().as_bytes()).unwrap();
+        assert_ne!(note.account, "k");
+        assert!(same_account(&note.account, "k"));
+        assert!(same_account("k", "k"), "a 7.6.2 phone's note");
+        assert!(!same_account(&note.account, "other"));
+        assert!(!same_account("", ""));
+    }
+
+    #[test]
+    fn requests_need_the_key_and_the_remote() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let control = |w: String, v: f32| calls.borrow_mut().push((w, v));
+        let mut p = Playing { account: Some("k".into()), enabled: true, remote: true, ..Default::default() };
+        let ask = |p: &Playing, m: &str, t: &str| answer(m, t, p, "PC", 1, &|| {}, &control).0;
+        assert_eq!(ask(&p, "POST", "/control?do=pause"), 403, "no key");
+        assert_eq!(ask(&p, "POST", "/control?account=tagnotkey&do=pause"), 403, "a wrong key");
+        assert_eq!(ask(&p, "POST", "/control?account=k&do=pause"), 200);
+        assert_eq!(ask(&p, "POST", "/control?account=k&do=format"), 400);
+        assert_eq!(ask(&p, "POST", "/like?account=k&video=../x"), 400);
+        assert_eq!(ask(&p, "POST", "/like?account=k&video=dQw4w9WgXcQ&on=1"), 200);
+        p.remote = false;
+        assert_eq!(ask(&p, "POST", "/control?account=k&do=pause"), 403, "remote control off");
+        p.enabled = false;
+        assert_eq!(ask(&p, "POST", "/pause?account=k"), 403, "Link off");
+        assert_eq!(*calls.borrow(), vec![("pause".to_string(), 0.0), ("like:dQw4w9WgXcQ".to_string(), 1.0)]);
+    }
 }
 
 #[cfg(test)]
@@ -523,6 +575,8 @@ mod tests {
         assert_eq!(account_key("Willy", "@willy"), account_key("Willy", "@willy"));
         assert_ne!(account_key("Willy", "@willy"), account_key("Willy", "@other"));
         assert_eq!(account_key("Test", "@test").len(), 16);
+        // The phone's LinkTest gives the same tag for this key.
+        assert_eq!(tag("b3827702b3d0f98e"), "7db69811bf06c5c0");
         println!("{}", account_key("Test", "@test"));
         let state: State = serde_json::from_str(r#"{"songs":[{"video_id":"a","title":"A"},{"video_id":"b"}],"current":1,"position":12.0,"playing":true}"#).unwrap();
         let t: Track = state.songs[1].clone().into();
