@@ -108,7 +108,7 @@ fn session_saw(o: &Outcome) {
     }
     s.last = o.at;
     if crate::ram_points::is_skip(o.listened, o.length) {
-        *s.artist_skips.entry(o.artist.clone()).or_default() += 1;
+        *s.artist_skips.entry(crate::radio::first_artist(&o.artist)).or_default() += 1;
         if let Some(f) = crate::feel::get(&o.id) {
             s.skip_energies.push(f.energy);
             if s.skip_energies.len() > 6 {
@@ -145,7 +145,8 @@ fn weekend(weekday: u8) -> bool {
 pub fn day_kinds_of(outcomes: &[Outcome]) -> HashMap<String, [u32; 4]> {
     let mut out: HashMap<String, [u32; 4]> = HashMap::new();
     for o in outcomes {
-        let e = out.entry(o.artist.clone()).or_default();
+        // first_artist: ends written before 7.7 kept the name as shown.
+        let e = out.entry(crate::radio::first_artist(&o.artist)).or_default();
         let at = if weekend(o.weekday) { 0 } else { 2 };
         e[at + 1] += 1;
         if o.good {
@@ -197,7 +198,8 @@ pub fn record(t: &Track, listened: f32, length: f32) {
     let o = Outcome {
         at: now,
         id: t.video_id.clone(),
-        artist: t.artist.split([',', '&']).next().unwrap_or_default().trim().to_string(),
+        // The same key Up next looks artists up by.
+        artist: crate::radio::first_artist(&t.artist),
         source: source_of(&t.video_id).to_string(),
         listened,
         length,
@@ -318,7 +320,8 @@ pub fn part_of_day(hour: u8) -> usize {
 pub fn hour_kinds_of(outcomes: &[Outcome]) -> HashMap<String, [u32; 8]> {
     let mut out: HashMap<String, [u32; 8]> = HashMap::new();
     for o in outcomes {
-        let e = out.entry(o.artist.clone()).or_default();
+        // first_artist: ends written before 7.7 kept the name as shown.
+        let e = out.entry(crate::radio::first_artist(&o.artist)).or_default();
         let at = part_of_day(o.hour) * 2;
         e[at + 1] += 1;
         if o.good {
@@ -388,6 +391,10 @@ mod tests {
         assert_eq!(hour_boost_from(&k, "b", 2), 0, "nothing known");
         // Too few ends in the afternoon: nothing yet.
         assert_eq!(hour_boost_from(&k, "a", 14), 0);
+        // Kept by the key Up next looks up (the name as shown, in older logs, too).
+        let shown = Outcome { artist: "Adele, Someone".into(), ..end("radio", true) };
+        assert!(hour_kinds_of(&[shown.clone()]).contains_key(&crate::radio::first_artist("Adele")));
+        assert!(day_kinds_of(&[shown]).contains_key(&crate::radio::first_artist("Adele")));
     }
 
     #[test]
@@ -440,8 +447,9 @@ mod tests {
             o.push(wd);
         }
         let d = day_kinds_of(&o);
-        assert_eq!(day_boost_from(&d, "A", 5), 6, "Friday");
-        assert_eq!(day_boost_from(&d, "A", 2), -4, "Tuesday");
+        // Looked up as Up next does: by the artist's key.
+        assert_eq!(day_boost_from(&d, "a", 5), 6, "Friday");
+        assert_eq!(day_boost_from(&d, "a", 2), -4, "Tuesday");
         assert_eq!(day_boost_from(&d, "nobody", 5), 0);
     }
 
