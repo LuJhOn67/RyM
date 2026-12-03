@@ -3914,6 +3914,7 @@ fn song_menu(st: &Shared, action: &str, key: &str) {
             rymplayer::ram_points::recommend_more(&t);
             toast(st, &format!("{}: {}", tr("More like this"), t.artist));
         }
+        "why" => toast(st, &rymplayer::ram_points::why_text(&t)),
         "less" => {
             rymplayer::ram_points::dont_recommend(&t);
             // Out of Up next too, if it's waiting there.

@@ -1449,20 +1449,28 @@ fn rank_up_next(notes: &mut Notes, radio: Vec<Track>, seed: &Track, liked: &[Tra
             continue;
         }
         let artist = first_artist(&t.artist);
-        let mut points = base + fit + notes.bias.get(&artist).copied().unwrap_or(0) + notes.liking(&t, &artist, lately.now);
+        // Each part of the points with its reason, for "Why this song?".
+        let mut why: Vec<(&'static str, i32)> = Vec::new();
+        let mut add = |reason: &'static str, p: i32| {
+            if p != 0 {
+                why.push((reason, p));
+            }
+            p
+        };
+        let mut points = add("YouTube's radio for this song", base) + fit + add("Your points for this song and artist", notes.bias.get(&artist).copied().unwrap_or(0) + notes.liking(&t, &artist, lately.now));
         if !artist.is_empty() && artist == seed_artist {
-            points += 35;
+            points += add("Same artist as the song playing", 35);
         } else if heard.contains(&artist) {
-            points += 10;
+            points += add("An artist heard this session", 10);
         }
         // Heard together with the seed's artist in earlier sessions.
-        points += notes.together(&seed_artist, &artist).min(6) as i32 * 2;
+        points += add("Often heard with this artist", notes.together(&seed_artist, &artist).min(6) as i32 * 2);
         // Familiar or new (the setting).
-        points += discovery_points(notes.tracks.contains_key(&t.video_id), notes.track_points(&t.video_id, lately.now));
-        points += liked_artist_points(liked_artists.get(&artist).copied().unwrap_or(0));
+        points += add("Familiar or new (your setting)", discovery_points(notes.tracks.contains_key(&t.video_id), notes.track_points(&t.video_id, lately.now)));
+        points += add("An artist you like", liked_artist_points(liked_artists.get(&artist).copied().unwrap_or(0)));
         let s = script(&t);
         if s == seed_script {
-            points += 12;
+            points += add("Same language as the song playing", 12);
         } else if s != Script::Other && seed_script != Script::Other {
             points -= 25;
         }
@@ -1477,7 +1485,7 @@ fn rank_up_next(notes: &mut Notes, radio: Vec<Track>, seed: &Track, liked: &[Tra
         // A close feel to the playing song (a calm one after a calm one), when both are known.
         let feel = crate::feel::get(&t.video_id);
         if let (Some(a), Some(b)) = (seed_feel.as_ref(), feel.as_ref()) {
-            points += crate::feel::closeness(a, b);
+            points += add("Feels like the song playing", crate::feel::closeness(a, b));
         }
         // A song never heard: a chance drawn from how its artist's songs have done (Thompson
         // sampling), so new songs get tried, the promising more often, an unknown artist now and
@@ -1486,15 +1494,16 @@ fn rank_up_next(notes: &mut Notes, radio: Vec<Track>, seed: &Track, liked: &[Tra
         if artist != seed_artist && !notes.tracks.contains_key(&t.video_id) {
             let (good, all) = crate::outcomes::artist_record(&artist);
             let draw = crate::outcomes::beta_draw(1 + good, 1 + all.saturating_sub(good), || rng.below(1_000_000) as f32 / 1_000_000.0);
-            points += ((draw - 0.5) * 16.0) as i32;
+            points += add("New to you, worth a try", ((draw - 0.5) * 16.0) as i32);
         }
         // This session's mood: artists and energies skipped lately are kept off for now.
         points += crate::outcomes::session_penalty(&artist, feel.map(|f| f.energy));
-        // The artists heard more on this kind of day (the weekend or the others).
-        points += crate::outcomes::day_boost(&artist);
+        // The artists heard more on this kind of day (the weekend or the others), and at this time of day.
+        points += add("You play this artist more on this kind of day", crate::outcomes::day_boost(&artist));
+        points += add("You play this artist more at this time of day", crate::outcomes::hour_boost(&artist));
         // How well this source's songs have done for this listener (learned: 0.6 to 1.5).
         let w = crate::outcomes::source_weight(if is_liked { crate::outcomes::LIKED } else { crate::outcomes::RADIO });
-        points += ((w - 1.0) * 20.0) as i32;
+        points += add(if is_liked { "Your liked songs work well in Up next" } else { "The radio's picks work well for you" }, ((w - 1.0) * 20.0) as i32);
         // The learned ranker's say (-10 to 10), once it beat today's scoring on this listener's ends.
         let prior = notes.tracks.get(&t.video_id);
         let known = crate::outcomes::Features {
@@ -1503,14 +1512,74 @@ fn rank_up_next(notes: &mut Notes, radio: Vec<Track>, seed: &Track, liked: &[Tra
             plays: prior.map_or(0, |s| s.plays),
             hours_since: prior.map_or(-1.0, |s| lately.now.saturating_sub(s.last) as f32 / 3600.0),
         };
-        points += crate::ranker::points(&known, w);
+        points += add("Learned from what you finish and skip", crate::ranker::points(&known, w));
         points += rng.below(7);
+        keep_why(&t.video_id, why);
         cands.push(Scored { t, points, artist, liked: is_liked });
     }
     let liked_ids: HashSet<String> = cands.iter().filter(|c| c.liked).map(|c| c.t.video_id.clone()).collect();
     let out = order(cands, usize::MAX, 3, None);
     crate::outcomes::suggested(out.iter().filter(|t| !liked_ids.contains(&t.video_id)).map(|t| t.video_id.as_str()), crate::outcomes::RADIO);
     crate::outcomes::suggested(out.iter().filter(|t| liked_ids.contains(&t.video_id)).map(|t| t.video_id.as_str()), crate::outcomes::LIKED);
+    out
+}
+
+/// The reasons behind the latest Up next picks, by song (see [`why`]).
+static WHY: std::sync::Mutex<std::collections::BTreeMap<String, Vec<(&'static str, i32)>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn keep_why(id: &str, mut reasons: Vec<(&'static str, i32)>) {
+    let Ok(mut m) = WHY.lock() else { return };
+    // Only the latest few Up next lists matter.
+    if m.len() > 500 {
+        m.clear();
+    }
+    reasons.sort_by_key(|(_, p)| -p);
+    m.insert(id.to_string(), reasons);
+}
+
+/// "Why this song?": the biggest reasons (in English, for `i18n::tr`) RaM points put a song in
+/// Up next, at most 3; empty when it didn't pick it (you or YouTube did).
+pub fn why(id: &str) -> Vec<&'static str> {
+    WHY.lock().ok().and_then(|m| m.get(id).map(|r| r.iter().filter(|(_, p)| *p >= 3).take(3).map(|(w, _)| *w).collect())).unwrap_or_default()
+}
+
+/// "Why this song?" as one line in the app's language: the reasons, then the song's tags.
+pub fn why_text(t: &Track) -> String {
+    use crate::i18n::tr;
+    let why: Vec<&str> = why(&t.video_id).into_iter().map(tr).collect();
+    let mut text = if why.is_empty() { tr("Not picked by RaM points: you or YouTube chose it").to_string() } else { why.join(" · ") };
+    let tags: Vec<&str> = tags(t).into_iter().map(tr).collect();
+    if !tags.is_empty() {
+        text = format!("{text} ({})", tags.join(", "));
+    }
+    text
+}
+
+/// A song's tags (in English, for `i18n::tr`): its language from the title's writing, its mood
+/// from its measured feel, and the time of day you play its artist most, each when known.
+pub fn tags(t: &Track) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    match script(t) {
+        Script::Arabic => out.push("Arabic"),
+        Script::Japanese => out.push("Japanese"),
+        Script::Korean => out.push("Korean"),
+        Script::Chinese => out.push("Chinese"),
+        Script::Cyrillic => out.push("Russian"),
+        Script::Latin | Script::Other => {}
+    }
+    if let Some(f) = crate::feel::get(&t.video_id) {
+        if f.energy < 0.35 {
+            out.push("Calm");
+        } else if f.energy > 0.65 {
+            out.push("Upbeat");
+        }
+        if f.bpm >= 125.0 {
+            out.push("Fast");
+        }
+    }
+    if let Some(p) = crate::outcomes::best_part(&first_artist(&t.artist)) {
+        out.push(crate::outcomes::PARTS[p]);
+    }
     out
 }
 
@@ -1740,6 +1809,18 @@ mod tests {
         assert_eq!(ids[0], "b", "{ids:?}");
         assert_ne!(ids[1], "d", "{ids:?}");
         assert_eq!(ids.len(), 4);
+    }
+
+    #[test]
+    fn why_names_the_biggest_reasons() {
+        let mut notes = Notes::default();
+        let seed = t("why-seed", "Seed", "Z");
+        let radio = vec![t("why-same", "Same", "Z"), t("why-other", "Other", "Q")];
+        rank_up_next(&mut notes, radio, &seed, &[], &HashSet::new(), &HashSet::new(), &quiet(), 7);
+        let why = why("why-same");
+        assert_eq!(why.first(), Some(&"Same artist as the song playing"), "{why:?}");
+        assert!(why.len() <= 3);
+        assert!(super::why("never-suggested").is_empty());
     }
 
     #[test]

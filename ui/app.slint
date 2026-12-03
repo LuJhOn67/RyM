@@ -734,6 +734,7 @@ component SongRow inherits Rectangle {
             MenuItem { title: App.tr("Watch video"); enabled: App.has-video; activated => { App.menu("video", root.song.key); } }
             MenuItem { title: App.tr("Recommend more"); activated => { App.menu("more", root.song.key); } }
             MenuItem { title: App.tr("Don't recommend"); activated => { App.menu("less", root.song.key); } }
+            MenuItem { title: App.tr("Why this song?"); activated => { App.menu("why", root.song.key); } }
             MenuItem { title: root.song.liked ? App.tr("Remove from liked songs") : App.tr("Add to liked songs"); activated => { App.menu("like", root.song.key); } }
             MenuItem { title: App.tr("Go to artist"); activated => { App.menu("artist", root.song.key); } }
             Menu {
@@ -850,6 +851,7 @@ component NowMenu inherits ContextMenuArea {
         MenuItem { title: App.tr("Watch video"); enabled: App.has-video; activated => { App.menu("video", "now"); } }
         MenuItem { title: App.tr("Recommend more"); activated => { App.menu("more", "now"); } }
         MenuItem { title: App.tr("Don't recommend"); activated => { App.menu("less", "now"); } }
+        MenuItem { title: App.tr("Why this song?"); activated => { App.menu("why", "now"); } }
         MenuItem { title: App.liked ? App.tr("Remove from liked songs") : App.tr("Add to liked songs"); activated => { App.menu("like", "now"); } }
         MenuItem { title: App.tr("Go to artist"); activated => { App.menu("artist", "now"); } }
         Menu {

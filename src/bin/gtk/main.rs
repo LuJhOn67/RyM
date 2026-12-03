@@ -4952,6 +4952,17 @@ fn song_menu(ui: &Shared, anchor: &gtk::Widget, x: f64, y: f64, t: &Track) {
     if !t.artist.is_empty() && rymplayer::is_youtube(&t.video_id) {
         items.push((tr("Go to artist"), Box::new(|ui: &Shared, t: &Track| go_artist(ui, t))));
     }
+    if t.link.is_none() && !t.video_id.is_empty() {
+        items.push((tr("Why this song?"), Box::new(|ui: &Shared, t: &Track| toast(ui, &rymplayer::ram_points::why_text(t)))));
+        items.push((tr("Recommend more"), Box::new(|ui: &Shared, t: &Track| {
+            rymplayer::ram_points::recommend_more(t);
+            toast(ui, &format!("{}: {}", tr("More like this"), t.artist));
+        })));
+        items.push((tr("Don't recommend"), Box::new(|ui: &Shared, t: &Track| {
+            rymplayer::ram_points::dont_recommend(t);
+            toast(ui, &format!("{}: {}", tr("Won't be suggested"), t.title));
+        })));
+    }
     if has_video(ui) && rymplayer::is_youtube(&t.video_id) {
         items.push((tr("Watch video"), Box::new(|ui: &Shared, t: &Track| watch_video(ui, t))));
         items.push((tr("Download video"), Box::new(|ui: &Shared, t: &Track| download_link(ui, rymplayer::video::watch_url(&t.video_id), true))));

@@ -261,26 +261,32 @@ pub fn weights_of(outcomes: &[Outcome]) -> HashMap<String, f32> {
 
 /// The weights, worked out again at most every 10 minutes (and after each new end).
 /// The sources' weights and the artists' day kinds, worked out again at most every 10 minutes.
-type Learned = (Instant, HashMap<String, f32>, HashMap<String, [u32; 4]>);
+/// What the ends taught, read again every 10 minutes.
+struct Learned {
+    at: Instant,
+    weights: HashMap<String, f32>,
+    days: HashMap<String, [u32; 4]>,
+    hours: HashMap<String, [u32; 8]>,
+}
 static CACHE: Mutex<Option<Learned>> = Mutex::new(None);
 
-fn learned<T>(f: impl FnOnce(&HashMap<String, f32>, &HashMap<String, [u32; 4]>) -> T) -> Option<T> {
+fn learned<T>(f: impl FnOnce(&Learned) -> T) -> Option<T> {
     let mut c = CACHE.lock().ok()?;
-    if c.as_ref().is_none_or(|(at, ..)| at.elapsed() > Duration::from_secs(600)) {
+    if c.as_ref().is_none_or(|l| l.at.elapsed() > Duration::from_secs(600)) {
         let all = load();
-        *c = Some((Instant::now(), weights_of(&all), day_kinds_of(&all)));
+        *c = Some(Learned { at: Instant::now(), weights: weights_of(&all), days: day_kinds_of(&all), hours: hour_kinds_of(&all) });
     }
-    c.as_ref().map(|(_, w, d)| f(w, d))
+    c.as_ref().map(f)
 }
 
 /// A source's weight (see [`weights_of`]).
 pub fn source_weight(source: &str) -> f32 {
-    learned(|w, _| w.get(source).copied().unwrap_or(1.0)).unwrap_or(1.0)
+    learned(|l| l.weights.get(source).copied().unwrap_or(1.0)).unwrap_or(1.0)
 }
 
 /// An artist's heard and all ends (every day).
 pub fn artist_record(artist: &str) -> (u32, u32) {
-    learned(|_, d| d.get(artist).map_or((0, 0), |k| (k[0] + k[2], k[1] + k[3]))).unwrap_or((0, 0))
+    learned(|l| l.days.get(artist).map_or((0, 0), |k| (k[0] + k[2], k[1] + k[3]))).unwrap_or((0, 0))
 }
 
 /// A draw from Beta(`a`, `b`) for whole `a` and `b` (the `a`-th smallest of `a + b - 1` uniform
@@ -297,7 +303,60 @@ pub fn beta_draw(a: u32, b: u32, mut uniform: impl FnMut() -> f32) -> f32 {
 /// An artist's points for today's kind of day (see [`day_boost_from`]).
 pub fn day_boost(artist: &str) -> i32 {
     let (_, weekday) = local_hour_weekday(crate::updates::now());
-    learned(|_, d| day_boost_from(d, artist, weekday)).unwrap_or(0)
+    learned(|l| day_boost_from(&l.days, artist, weekday)).unwrap_or(0)
+}
+
+/// The parts of the day, by [`part_of_day`].
+pub const PARTS: [&str; 4] = ["Night", "Morning", "Afternoon", "Evening"];
+
+/// The part of the day an hour is in: 0 night (0-5), 1 morning, 2 afternoon, 3 evening.
+pub fn part_of_day(hour: u8) -> usize {
+    (hour as usize / 6).min(3)
+}
+
+/// Each artist's heard / all ends in each part of the day.
+pub fn hour_kinds_of(outcomes: &[Outcome]) -> HashMap<String, [u32; 8]> {
+    let mut out: HashMap<String, [u32; 8]> = HashMap::new();
+    for o in outcomes {
+        let e = out.entry(o.artist.clone()).or_default();
+        let at = part_of_day(o.hour) * 2;
+        e[at + 1] += 1;
+        if o.good {
+            e[at] += 1;
+        }
+    }
+    out
+}
+
+/// Points for an artist in this part of the day: heard clearly more in it than at other times
+/// (+6), or clearly less (-4); nothing until there are 4 ends in it and 4 at other times.
+pub fn hour_boost_from(kinds: &HashMap<String, [u32; 8]>, artist: &str, hour: u8) -> i32 {
+    let Some(k) = kinds.get(artist) else { return 0 };
+    let p = part_of_day(hour);
+    let (good, all) = (k[p * 2], k[p * 2 + 1]);
+    let (good_rest, all_rest) = (0..4).filter(|&q| q != p).fold((0, 0), |(g, a), q| (g + k[q * 2], a + k[q * 2 + 1]));
+    if all < 4 || all_rest < 4 {
+        return 0;
+    }
+    let (here, rest) = (good as f32 / all as f32, good_rest as f32 / all_rest as f32);
+    if here > rest + 0.2 {
+        6
+    } else if here + 0.2 < rest {
+        -4
+    } else {
+        0
+    }
+}
+
+/// An artist's points for this part of the day (see [`hour_boost_from`]).
+pub fn hour_boost(artist: &str) -> i32 {
+    let (hour, _) = local_hour_weekday(crate::updates::now());
+    learned(|l| hour_boost_from(&l.hours, artist, hour)).unwrap_or(0)
+}
+
+/// The part of the day an artist is heard best in, when one stands out (for its tags).
+pub fn best_part(artist: &str) -> Option<usize> {
+    learned(|l| (0..4).find(|&p| hour_boost_from(&l.hours, artist, p as u8 * 6) > 0)).flatten()
 }
 
 /// The local hour and weekday (0 Sunday) of a time, in the system's time zone.
@@ -314,6 +373,21 @@ mod tests {
 
     fn end(source: &str, good: bool) -> Outcome {
         Outcome { at: 0, id: "x".into(), artist: "a".into(), source: source.into(), listened: if good { 200.0 } else { 5.0 }, length: 200.0, good, hour: 12, weekday: 1, at_start: Features::default() }
+    }
+
+    #[test]
+    fn an_artist_heard_at_night_comes_up_at_night() {
+        let at = |hour: u8, good: bool| Outcome { hour, ..end("radio", good) };
+        let mut o: Vec<Outcome> = (0..5).map(|_| at(23, true)).collect();
+        o.extend((0..5).map(|_| at(1, true)));
+        o.extend((0..6).map(|_| at(9, false)));
+        let k = hour_kinds_of(&o);
+        assert_eq!(part_of_day(23), 3);
+        assert_eq!(hour_boost_from(&k, "a", 2), 6, "night: all heard");
+        assert_eq!(hour_boost_from(&k, "a", 10), -4, "morning: all skipped");
+        assert_eq!(hour_boost_from(&k, "b", 2), 0, "nothing known");
+        // Too few ends in the afternoon: nothing yet.
+        assert_eq!(hour_boost_from(&k, "a", 14), 0);
     }
 
     #[test]
