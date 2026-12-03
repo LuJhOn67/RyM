@@ -187,7 +187,13 @@ fn http() -> &'static reqwest::Client {
 /// Takes the phone's music over: its queue and second, then it's told to pause.
 pub async fn take_over(ip: IpAddr, port: u16, account: &str) -> Result<State> {
     let base = format!("http://{ip}:{port}");
-    let state: State = http().get(format!("{base}{}", signed(account, "/state", ""))).send().await?.error_for_status()?.json().await?;
+    let mut state: State = http().get(format!("{base}{}", signed(account, "/state", ""))).send().await?.error_for_status()?.json().await?;
+    // Only songs by id; the one playing must be one.
+    if !state.songs.get(state.current).is_some_and(|t| id_from_afar(&t.video_id)) {
+        return Err(anyhow!("nothing playing on the phone"));
+    }
+    state.current = state.songs[..state.current].iter().filter(|t| id_from_afar(&t.video_id)).count();
+    state.songs.retain(|t| id_from_afar(&t.video_id));
     if state.songs.get(state.current).is_none() {
         return Err(anyhow!("nothing playing on the phone"));
     }
@@ -504,7 +510,19 @@ pub fn register_rym_links() {}
 /// Mix Tastes: the other device's top songs by RaM points (its `/top`).
 pub async fn fetch_top(ip: std::net::IpAddr, port: u16, account: &str) -> anyhow::Result<Vec<crate::api::Track>> {
     let text = http().get(format!("http://{ip}:{port}{}", signed(account, "/top", ""))).send().await?.error_for_status()?.text().await?;
-    Ok(serde_json::from_str(&text)?)
+    let mut songs: Vec<crate::api::Track> = serde_json::from_str(&text)?;
+    songs.retain(from_afar);
+    Ok(songs)
+}
+
+/// A song another device may hand over: a YouTube or SoundCloud id, never a file or a link (a
+/// device on the Wi-Fi faking the note could otherwise point RyM at a path).
+fn from_afar(t: &crate::api::Track) -> bool {
+    t.link.is_none() && id_from_afar(&t.video_id)
+}
+
+fn id_from_afar(id: &str) -> bool {
+    !crate::local::is_local(id) && (crate::soundcloud::is_soundcloud(id) || (!id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')))
 }
 
 /// Mix Tastes: two devices' top songs taken in turn (one of mine, one of theirs), each song once
@@ -621,6 +639,16 @@ mod pc_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn songs_from_afar_are_only_ids() {
+        let song = |id: &str| crate::api::Track { video_id: id.into(), title: String::new(), artist: String::new(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None };
+        assert!(from_afar(&song("dQw4w9WgXcQ")));
+        assert!(!from_afar(&song("")));
+        assert!(!from_afar(&song("../../etc/passwd")));
+        assert!(!from_afar(&song(r"\\host\share\x.mp3")));
+        assert!(!from_afar(&crate::api::Track { link: Some(crate::api::Link::Playlist("PL1".into())), ..song("dQw4w9WgXcQ") }));
+    }
 
     #[test]
     fn notes_and_keys() {
