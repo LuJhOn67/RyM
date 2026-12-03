@@ -102,6 +102,13 @@ pub fn report() -> String {
     for (name, a) in compare(&usable) {
         s += &format!("  {a:.3}  {name}\n");
     }
+    let m = crate::ranker::fit(&all);
+    s += &format!(
+        "\nLearned ranker (on this computer, tested on the newest fifth it never saw): AUC {:.3} vs today's {:.3} -> {}\n",
+        m.auc,
+        m.auc_now,
+        if m.trusted() { "it counts in Up next" } else { "not trusted yet" }
+    );
     s += "\nEach source's weight in Up next:\n";
     let mut w: Vec<(String, f32)> = weights_of(&all).into_iter().collect();
     w.sort_by(|a, b| a.0.cmp(&b.0));

@@ -758,8 +758,10 @@ pub fn moved_on(left: Option<(Track, f32, f32)>, next: Track, manual: bool) {
         let now = crate::updates::now();
         if let Some((t, listened, length)) = left.filter(|(t, ..)| !t.video_id.is_empty()) {
             notes.left(&t, listened, length);
-            // What became of the suggestion, for the sources' weights and the lab.
+            // What became of the suggestion, for the sources' weights and the lab; the learned
+            // ranker trains again once enough new ends came in.
             crate::outcomes::record(&t, listened, length);
+            crate::ranker::retrain_if_due();
         }
         // What's known about the new song now, before its play counts (the lab compares it with
         // how the song ends).
@@ -1487,6 +1489,15 @@ fn rank_up_next(notes: &mut Notes, radio: Vec<Track>, seed: &Track, liked: &[Tra
         // How well this source's songs have done for this listener (learned: 0.6 to 1.5).
         let w = crate::outcomes::source_weight(if is_liked { crate::outcomes::LIKED } else { crate::outcomes::RADIO });
         points += ((w - 1.0) * 20.0) as i32;
+        // The learned ranker's say (-10 to 10), once it beat today's scoring on this listener's ends.
+        let prior = notes.tracks.get(&t.video_id);
+        let known = crate::outcomes::Features {
+            song_points: notes.track_points(&t.video_id, lately.now),
+            artist_points: notes.artist_points(&artist),
+            plays: prior.map_or(0, |s| s.plays),
+            hours_since: prior.map_or(-1.0, |s| lately.now.saturating_sub(s.last) as f32 / 3600.0),
+        };
+        points += crate::ranker::points(&known, w);
         points += rng.below(7);
         cands.push(Scored { t, points, artist, liked: is_liked });
     }

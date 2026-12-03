@@ -25,6 +25,7 @@ pub mod material;
 pub mod outcomes;
 pub mod lab;
 pub mod feel;
+pub mod ranker;
 pub mod link;
 pub mod player_core;
 pub mod links;
