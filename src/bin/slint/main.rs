@@ -3505,6 +3505,11 @@ fn sign_out(st: &Shared) {
     {
         let mut s = st.borrow_mut();
         s.account = None;
+        // Signed out: RyM Link stops answering for that account.
+        if let Ok(mut p) = s.link.lock() {
+            p.account = None;
+        }
+        s.last_phone = None;
         s.liked = Likes::default();
         s.liked_tracks.clear();
         s.playlists.clear();

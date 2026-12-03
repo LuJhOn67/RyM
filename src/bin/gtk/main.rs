@@ -475,6 +475,26 @@ thread_local! {
     static LYRICS_FONT: std::cell::OnceCell<CssProvider> = const { std::cell::OnceCell::new() };
 }
 
+thread_local! {
+    static BUTTON_SIZE: std::cell::OnceCell<CssProvider> = const { std::cell::OnceCell::new() };
+}
+
+/// Settings > Button size: the buttons and their icons bigger (1, 1.2 or 1.4).
+fn apply_button_size(k: f32) {
+    BUTTON_SIZE.with(|cell| {
+        let provider = cell.get_or_init(|| {
+            let p = CssProvider::new();
+            if let Some(display) = gdk::Display::default() {
+                gtk::style_context_add_provider_for_display(&display, &p, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 3);
+            }
+            p
+        });
+        let k = k.clamp(1.0, 1.4);
+        let css = if k <= 1.01 { String::new() } else { format!("button {{ min-height: {}px; min-width: {}px; }} button image {{ -gtk-icon-size: {}px; }}", (34.0 * k) as u32, (34.0 * k) as u32, (16.0 * k) as u32) };
+        provider.load_from_string(&css);
+    });
+}
+
 /// The lyrics' size (Settings), on its own style layer so it changes at once.
 fn apply_lyrics_font(px: u8) {
     LYRICS_FONT.with(|cell| {
@@ -714,6 +734,10 @@ enum Ev {
     /// RyM Link: a phone took the music (pause here), or its remote asked for something.
     LinkPause,
     Remote(String, f32),
+    /// Mix Tastes: the phone's top songs (RaM points).
+    Blended(anyhow::Result<Vec<Track>>),
+    /// The focus timer's calm music.
+    FocusSongs(anyhow::Result<Vec<Track>>),
     Done,
 }
 
@@ -855,6 +879,10 @@ struct Ui {
     lastfm_token: Option<String>,
     /// RyM Link: what this computer plays, told to the phones (see `link::announce`).
     link: std::sync::Arc<std::sync::Mutex<rymplayer::link::Playing>>,
+    /// The phone heard last (its address, port and the account's key), for Mix Tastes.
+    last_phone: Option<(std::net::IpAddr, u16, String)>,
+    /// The focus timer (25 minutes of calm music, a 5-minute break softer).
+    focus: core::Focus,
     loading: bool,
     radio_pending: bool,
     /// Liquid Aurora: the loudest bass lately; the theme extras last shown (vinyl, aurora, colors).
@@ -1209,6 +1237,7 @@ fn build(app: &Application) {
     }
     lyrics_provider.load_from_string(&lyrics_css(rymplayer::colors::PLAIN, ytm_layout(config.gui_theme)));
     apply_lyrics_font(config.lyrics_font);
+    apply_button_size(config.button_size);
 
     let window = ApplicationWindow::builder().application(app).title("RyM").default_width(1240).default_height(800).build();
     window.add_css_class("rym");
@@ -1728,6 +1757,8 @@ fn build(app: &Application) {
         hub_sent: String::new(),
         lastfm_token: None,
         link: Default::default(),
+        last_phone: None,
+        focus: Default::default(),
         loading: false,
         radio_pending: false,
         bass_peak: 0.05,
@@ -2814,6 +2845,21 @@ fn sound_settings(ui: &Shared, page: &gtk::Box, config: &Config) {
             });
         }
         page.append(&setting_row(tr("Lyrics size"), tr("How big the lyrics are on the song's page"), &size));
+        const SIZES: [f32; 3] = [1.0, 1.2, 1.4];
+        let names = [tr("Normal"), tr("Bigger"), tr("Biggest")];
+        let buttons = gtk::DropDown::from_strings(&names);
+        buttons.set_selected(SIZES.iter().position(|v| (*v - config.button_size).abs() < 0.01).unwrap_or(0) as u32);
+        {
+            let ui = page_ui.clone();
+            buttons.connect_selected_notify(move |d| {
+                let k = SIZES.get(d.selected() as usize).copied().unwrap_or(1.0);
+                apply_button_size(k);
+                let mut s = ui.borrow_mut();
+                s.config.button_size = k;
+                s.config.save();
+            });
+        }
+        page.append(&setting_row(tr("Button size"), tr("Bigger buttons and icons, easier to hit"), &buttons));
         // In Arabic every song not in Arabic gets Arabic under its lines; in English, Japanese songs get English.
         let about = if config.arabic {
             tr("Arabic in small letters under each line of songs in other languages (also the Translation button above the lyrics)")
@@ -2852,6 +2898,32 @@ fn sound_settings(ui: &Shared, page: &gtk::Box, config: &Config) {
                 toast(&ui, tr("Address copied"));
             }
             None => toast(&ui, tr("Not on a network")),
+        });
+    }
+    page.append(&row.0);
+    let (row, _) = text_button_row(tr("Mix Tastes"), tr("Your top songs and the phone's (RaM points), mixed into one queue · same Wi-Fi and account"), tr("Mix"));
+    {
+        let ui = ui.clone();
+        row.1.connect_clicked(move |_| {
+            let phone = ui.borrow().last_phone.clone();
+            match phone {
+                Some((ip, port, key)) => {
+                    toast(&ui, tr("Mixing your tastes…"));
+                    post(&ui, async move { Ev::Blended(rymplayer::link::fetch_top(ip, port, &key).await) });
+                }
+                None => toast(&ui, tr("No phone heard yet (same Wi-Fi and account, RyM open on it)")),
+            }
+        });
+    }
+    page.append(&row.0);
+    let on = ui.borrow().focus.on();
+    let (row, about) = text_button_row(tr("Focus timer"), &focus_text(ui), tr(if on { "Stop" } else { "Start" }));
+    keep_setting_text("focus", &about);
+    {
+        let ui = ui.clone();
+        row.1.connect_clicked(move |b| {
+            toggle_focus(&ui);
+            b.set_label(tr(if ui.borrow().focus.on() { "Stop" } else { "Start" }));
         });
     }
     page.append(&row.0);
@@ -5808,8 +5880,74 @@ fn watch_output(ui: &Shared) {
     });
 }
 
+/// The focus timer's line in Settings: the part and the time left, or what it does.
+fn focus_text(ui: &Shared) -> String {
+    match ui.borrow().focus.left(Instant::now()) {
+        Some((p, left)) => format!("{} · {} {}", tr(if p == core::FocusPart::Work { "Focus" } else { "Break" }), core::mm_ss(left), tr("left")),
+        None => tr("25 minutes of calm music, then a 5-minute break with the music softer").to_string(),
+    }
+}
+
+/// The focus timer on or off: on, calm Lo-Fi plays in place of the queue.
+fn toggle_focus(ui: &Shared) {
+    let part = ui.borrow_mut().focus.toggle(Instant::now());
+    focus_level(ui);
+    if part.is_some() {
+        toast(ui, tr("Focus: 25 minutes of calm music, then a 5-minute break"));
+        focus_music(ui);
+    } else {
+        toast(ui, tr("Focus timer stopped"));
+    }
+    let text = focus_text(ui);
+    post(ui, async move { Ev::SettingText("focus", text) });
+}
+
+fn focus_music(ui: &Shared) {
+    let Some(api) = ui.borrow().api.clone() else { return };
+    post(ui, async move { Ev::FocusSongs(api.search(core::FOCUS_SEARCH.to_string()).await) });
+}
+
+/// The music's volume for the focus part (softer on a break); the sleep timer's fade comes first.
+fn focus_level(ui: &Shared) {
+    let s = ui.borrow();
+    if s.sleep.is_none()
+        && let Some(a) = &s.audio
+    {
+        a.set_fade(s.focus.level());
+    }
+}
+
+fn focus_tick(ui: &Shared) {
+    if !ui.borrow().focus.on() {
+        return;
+    }
+    let moved = ui.borrow_mut().focus.tick(Instant::now());
+    if let Some(part) = moved {
+        focus_level(ui);
+        let idle = !ui.borrow().audio.as_ref().is_some_and(|a| a.is_playing());
+        match part {
+            core::FocusPart::Break => toast(ui, tr("Break: 5 minutes, the music softer")),
+            core::FocusPart::Work => {
+                toast(ui, tr("Back to focus: 25 minutes"));
+                if idle {
+                    focus_music(ui);
+                }
+            }
+        }
+    }
+    let text = focus_text(ui);
+    SETTING_TEXT.with(|t| {
+        if let Some(l) = t.borrow().iter().find(|(k, _)| *k == "focus").and_then(|(_, w)| w.upgrade())
+            && l.text() != text
+        {
+            l.set_text(&text);
+        }
+    });
+}
+
 fn tick(ui: &Shared) {
     scheduled_reset(ui);
+    focus_tick(ui);
     // The sound moved to another output device: its own EQ comes back.
     {
         let mut s = ui.borrow_mut();
@@ -6463,6 +6601,7 @@ fn heard_peer(ui: &Shared, note: rymplayer::link::Announce, ip: std::net::IpAddr
     let mine = ui.borrow().account.as_ref().map(|a| rymplayer::link::account_key(&a.name, &a.handle));
     if let Some(key) = mine.filter(|k| note.kind == "phone" && rymplayer::link::same_account(&note.account, k)) {
         let port = note.port;
+        ui.borrow_mut().last_phone = Some((ip, port, key.clone()));
         post(ui, async move {
             let _ = rymplayer::link::sync_points(ip, port, &key).await;
             let _ = rymplayer::link::sync_talks(ip, port, &key).await;
@@ -6696,6 +6835,11 @@ fn sign_in_or_out(ui: &Shared) {
             s.home.clear();
             s.home_loading = true;
             s.account = None;
+            // Signed out: RyM Link stops answering for that account.
+            if let Ok(mut p) = s.link.lock() {
+                p.account = None;
+            }
+            s.last_phone = None;
         }
         show_account(ui, None, None, true);
         post(ui, async { Ev::Auth(AuthMode::Guest, Api::guest().await) });
@@ -7294,6 +7438,22 @@ fn poll_events(ui: &Shared) {
                 toast(ui, tr("Linked to RyM huB"));
             }
             Ev::HubLinked(Err(e)) => toast(ui, &format!("{} ({e})", tr("That code didn't work (codes last 15 minutes)"))),
+            Ev::Blended(Ok(theirs)) => {
+                let mixed = rymplayer::link::blend(rymplayer::ram_points::top_tracks(25), theirs);
+                if mixed.is_empty() {
+                    toast(ui, tr("No top songs yet on either device"));
+                } else {
+                    toast(ui, &format!("{}: {}", tr("Mix Tastes"), mixed.len()));
+                    play_list(ui, &mixed, 0);
+                }
+            }
+            Ev::Blended(Err(e)) => toast(ui, &format!("{}: {e}", tr("Mix Tastes"))),
+            Ev::FocusSongs(found) => {
+                let songs: Vec<Track> = found.unwrap_or_default().into_iter().filter(|t| t.link.is_none() && !t.video_id.is_empty()).collect();
+                if ui.borrow().focus.on() && !songs.is_empty() {
+                    play_list(ui, &songs, 0);
+                }
+            }
             Ev::SettingText(key, text) => SETTING_TEXT.with(|t| {
                 if let Some(l) = t.borrow().iter().find(|(k, _)| *k == key).and_then(|(_, w)| w.upgrade()) {
                     l.set_text(&text);

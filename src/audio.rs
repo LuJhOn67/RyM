@@ -457,7 +457,9 @@ impl Audio {
     }
 
     pub fn seek(&self, secs: f32) {
-        let _ = self.player.try_seek(Duration::from_secs_f32(secs.max(0.0)));
+        // try_: a huge value (from the network, say) would panic in from_secs_f32.
+        let Ok(at) = Duration::try_from_secs_f32(secs.max(0.0)) else { return };
+        let _ = self.player.try_seek(at);
         self.seeked.store(true, Ordering::Relaxed);
     }
 
