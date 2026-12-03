@@ -118,17 +118,20 @@ fn proof(key: &str, part: &str) -> String {
     hash.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
-/// `path` with `query` (`a=1&b=2` or empty), the time and the proof: what a request asks for.
+/// `path` with `query` (`a=1&b=2` or empty), the time, a number never used twice and the proof:
+/// what a request asks for.
 pub fn signed(key: &str, path: &str, query: &str) -> String {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let t = crate::updates::now();
-    let part = if query.is_empty() { format!("{path}?t={t}") } else { format!("{path}?t={t}&{query}") };
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    let n = nanos.wrapping_add(COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let part = if query.is_empty() { format!("{path}?t={t}&n={n}") } else { format!("{path}?t={t}&n={n}&{query}") };
     let sig = proof(key, &part);
     format!("{part}&account={sig}")
 }
 
-/// The request (`target`, as in its first line) was [`signed`] with `key` in the last two minutes.
-// shortcut: the very same request can be sent again within those two minutes; a nonce per device
-// if that ever matters.
+/// The request (`target`, as in its first line) was [`signed`] with `key` in the last two minutes
+/// (whether it came before is [`first_time`]'s).
 pub fn verified(key: &str, target: &str, now: u64) -> bool {
     let Some((part, sig)) = target.rsplit_once("&account=") else { return false };
     let t = part.split_once('?').map_or("", |(_, q)| q).split('&').find_map(|kv| kv.strip_prefix("t=")).and_then(|v| v.parse::<u64>().ok());
@@ -313,10 +316,21 @@ pub async fn sync_talks(ip: IpAddr, port: u16, account: &str) -> Result<usize> {
     Ok(tokio::task::spawn_blocking(move || crate::talk_place::merge(&text)).await?)
 }
 
+/// A verified request not seen before: one copied off the Wi-Fi and sent again is refused. Each
+/// proof is kept as long as its request could still pass (its time two minutes either way).
+fn first_time(target: &str, now: u64) -> bool {
+    static SEEN: std::sync::Mutex<std::collections::BTreeMap<String, u64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let Some((_, sig)) = target.rsplit_once("&account=") else { return false };
+    let Ok(mut seen) = SEEN.lock() else { return false };
+    seen.retain(|_, at| now.saturating_sub(*at) <= 2 * SIGNED_FOR);
+    seen.insert(sig.to_string(), now).is_none()
+}
+
 /// The answer to one request from a phone (`method`, `target` as in its first line): 403 unless
 /// [`verified`] with this account's key, or for `/control` with the remote off; 400 for what isn't understood.
 fn answer(method: &str, target: &str, p: &Playing, name: &str, port: u16, pause: &dyn Fn(), control: &dyn Fn(String, f32)) -> (u16, String) {
-    let ok = p.enabled && p.account.as_deref().is_some_and(|k| verified(k, target, crate::updates::now()));
+    let now = crate::updates::now();
+    let ok = p.enabled && p.account.as_deref().is_some_and(|k| verified(k, target, now)) && first_time(target, now);
     match (ok, method) {
         (false, _) => (403, "{}".to_string()),
         (true, "GET") if target.starts_with("/state") => p.state().map_or((404, "{}".to_string()), |s| (200, s)),
@@ -589,7 +603,9 @@ mod pc_tests {
         assert_eq!(ask(&p, "POST", "/control?do=pause"), 403, "not signed");
         assert_eq!(ask(&p, "POST", "/control?account=k&do=pause"), 403, "the bare key");
         assert_eq!(ask(&p, "POST", &signed("other", "/control", "do=pause")), 403, "another account");
-        assert_eq!(ask(&p, "POST", &signed("k", "/control", "do=pause")), 200);
+        let once = signed("k", "/control", "do=pause");
+        assert_eq!(ask(&p, "POST", &once), 200);
+        assert_eq!(ask(&p, "POST", &once), 403, "the same request sent again");
         assert_eq!(ask(&p, "POST", &signed("k", "/control", "do=pause").replace("do=pause", "do=next")), 403, "changed after signing");
         assert_eq!(ask(&p, "POST", &signed("k", "/control", "do=format")), 400);
         assert_eq!(ask(&p, "POST", &signed("k", "/like", "video=../x")), 400);

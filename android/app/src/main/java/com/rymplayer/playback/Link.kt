@@ -132,6 +132,18 @@ object Link {
         return MessageDigest.isEqual(sig.toByteArray(), proof(key, part).toByteArray()) && kotlin.math.abs(nowSecs - t) <= 120
     }
 
+    private val seen = HashMap<String, Long>()
+
+    /** A verified request not seen before: one copied off the Wi-Fi and sent again is refused (the PC's `link::first_time`). */
+    @Synchronized fun firstTime(target: String, nowSecs: Long = System.currentTimeMillis() / 1000): Boolean {
+        val at = target.lastIndexOf("&account=")
+        if (at < 0) return false
+        seen.entries.removeAll { nowSecs - it.value > 240 }
+        return seen.put(target.substring(at + "&account=".length), nowSecs) == null
+    }
+
+    private val count = java.util.concurrent.atomic.AtomicLong()
+
     private fun trackJson(t: Track) = buildJsonObject {
         put("video_id", t.videoId)
         put("title", t.title)
@@ -196,7 +208,7 @@ object Link {
                         val query = target.substringAfter('?', "").split('&').associate {
                             it.substringBefore('=') to URLDecoder.decode(it.substringAfter('=', ""), "UTF-8")
                         }
-                        val ok = enabled && account?.let { verified(it, target) } == true
+                        val ok = enabled && account?.let { verified(it, target) } == true && firstTime(target)
                         val (code, body) = when {
                             !ok -> 403 to "{}"
                             method == "GET" && target.startsWith("/state") -> (state()?.let { 200 to it.toString() } ?: (404 to "{}"))
@@ -329,7 +341,8 @@ object Link {
     private fun call(ip: String, port: Int, method: String, path: String, query: String = ""): String? {
         val key = account ?: return null
         return runCatching {
-            val part = "$path?t=${System.currentTimeMillis() / 1000}$query"
+            // n: a number never used twice, so each request is told apart from a copy sent again.
+            val part = "$path?t=${System.currentTimeMillis() / 1000}&n=${System.nanoTime() + count.incrementAndGet()}$query"
             val c = java.net.URL("http://$ip:$port$part&account=${proof(key, part)}").openConnection() as java.net.HttpURLConnection
             c.requestMethod = method
             c.connectTimeout = 4000

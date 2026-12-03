@@ -33,6 +33,8 @@ class LinkTest {
         assertTrue("too old", !Link.verified("k", "/state?t=1000&account=950aa0d5647b3d22", 1200))
         assertTrue("another account", !Link.verified("other", "/state?t=1000&account=950aa0d5647b3d22", 1000))
         assertTrue("the bare key", !Link.verified("k", "/state?account=k", 1000))
+        assertTrue(Link.firstTime("/state?t=1000&n=7&account=abc", 1000))
+        assertTrue("the same request sent again", !Link.firstTime("/state?t=1000&n=7&account=abc", 1010))
     }
 
     @Test
