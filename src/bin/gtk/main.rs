@@ -675,6 +675,8 @@ struct Ui {
     sleep: Option<Sleep>,
     /// The next song starts while this one fades out (set for its play_at).
     crossfade_next: bool,
+    /// Gapless: the next song (already downloaded) starts the instant this one ends.
+    gapless_next: bool,
     /// The song (request) whose crossfade already started.
     crossfade_for: u64,
     /// Listening stats: when time was last added, and last written.
@@ -748,6 +750,8 @@ struct Ui {
     peers: core::PeerWatch,
     streak: core::SkipStreak,
     device_eq: core::DeviceEq,
+    /// Headphones or Bluetooth connected with nothing playing: ask what to play.
+    output_watch: core::OutputWatch,
     loading: bool,
     radio_pending: bool,
     /// Liquid Aurora: the loudest bass lately; the theme extras last shown (vinyl, aurora, colors).
@@ -1573,6 +1577,7 @@ fn build(app: &Application) {
         side_closed: false,
         sleep: None,
         crossfade_next: false,
+        gapless_next: false,
         crossfade_for: 0,
         listened_at: Instant::now(),
         stats_written: Instant::now(),
@@ -1614,6 +1619,7 @@ fn build(app: &Application) {
         peers: Default::default(),
         streak: Default::default(),
         device_eq: Default::default(),
+        output_watch: Default::default(),
         loading: false,
         radio_pending: false,
         bass_peak: 0.05,
@@ -1760,6 +1766,16 @@ fn build(app: &Application) {
             if key == gdk::Key::f && mods.contains(gdk::ModifierType::CONTROL_MASK) {
                 search.grab_focus();
                 return glib::Propagation::Stop;
+            }
+            // The arrow keys skip "Arrow keys skip" seconds (not while typing in a box).
+            let typing = search.root().and_then(|r| r.focus()).is_some_and(|w| w.is::<gtk::Text>() || w.is::<gtk::TextView>());
+            if (key == gdk::Key::Left || key == gdk::Key::Right) && !typing {
+                let s = ui.borrow();
+                if let Some(a) = &s.audio {
+                    let step = s.config.seek_step as f32 * if key == gdk::Key::Right { 1.0 } else { -1.0 };
+                    a.seek((a.position() + step).clamp(0.0, a.duration().unwrap_or(f32::MAX)));
+                    return glib::Propagation::Stop;
+                }
             }
             glib::Propagation::Proceed
         });
@@ -2304,9 +2320,83 @@ fn switch(on: bool, ui: &Shared, set: impl Fn(&mut Config, bool) + 'static) -> g
     w
 }
 
+/// Settings > Sound, the playing: gapless, the arrow keys' step, long talks' speed, headphones,
+/// and the songs kept on this computer (how much, and clearing them).
+fn playback_settings(ui: &Shared, page: &gtk::Box, config: &Config) {
+    page.append(&setting_row(tr("Gapless"), tr("With no crossfade, the next song starts the instant this one ends"), &switch(config.gapless, ui, |c, on| c.gapless = on)));
+    page.append(&setting_row(
+        tr("Ask when headphones connect"),
+        tr("Headphones or Bluetooth with nothing playing: go on with your last songs, or a Road Radio mix"),
+        &switch(config.headphones_prompt, ui, |c, on| c.headphones_prompt = on),
+    ));
+    // A dropdown of `values` (shown by `show`), `pick` the saved one, `set` on a change.
+    fn choice<T: Copy + PartialEq + 'static>(ui: &Shared, values: &'static [T], now: T, show: impl Fn(T) -> String, set: impl Fn(&mut Config, T) + 'static) -> gtk::DropDown {
+        let names: Vec<String> = values.iter().map(|v| show(*v)).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let d = gtk::DropDown::from_strings(&refs);
+        d.set_selected(values.iter().position(|v| *v == now).unwrap_or(0) as u32);
+        d.set_valign(Align::Center);
+        let ui = ui.clone();
+        d.connect_selected_notify(move |d| {
+            let mut s = ui.borrow_mut();
+            set(&mut s.config, values[d.selected() as usize % values.len()]);
+            s.config.save();
+        });
+        d
+    }
+    const SEEK: [u32; 4] = [5, 10, 15, 30];
+    page.append(&setting_row(tr("Arrow keys skip"), tr("How far the left and right arrow keys move in the song"), &choice(ui, &SEEK, config.seek_step, |v| format!("{v} s"), |c, v| c.seek_step = v)));
+    let talk = choice(ui, &rymplayer::talk_place::SPEEDS, config.talk_speed, |v| format!("{v}×"), |c, v| c.talk_speed = v);
+    {
+        // A long talk playing now takes the new speed at once.
+        let ui = ui.clone();
+        talk.connect_selected_notify(move |_| {
+            let s = ui.borrow();
+            if let Some(a) = s.audio.as_ref().filter(|a| a.duration().is_some_and(rymplayer::talk_place::is_long)) {
+                a.set_speed(s.config.talk_speed);
+            }
+        });
+    }
+    page.append(&setting_row(tr("Long talks' speed"), tr("Podcasts and talks over 20 minutes play at this speed, and go on where you stopped"), &talk));
+    const CACHE: [u32; 7] = [0, 1, 2, 5, 10, 20, 50];
+    let limit = choice(ui, &CACHE, config.cache_limit_gb, |v| if v == 0 { tr("No limit").to_string() } else { format!("{v} GB") }, |c, v| c.cache_limit_gb = v);
+    {
+        let ui = ui.clone();
+        limit.connect_selected_notify(move |_| {
+            let (gb, keep) = {
+                let s = ui.borrow();
+                (s.config.cache_limit_gb, s.q.now().map(|t| t.video_id.clone()).unwrap_or_default())
+            };
+            if gb > 0 {
+                post(&ui, async move {
+                    let _ = tokio::task::spawn_blocking(move || stream::trim_cache(gb, &keep)).await;
+                    Ev::Done
+                });
+            }
+        });
+    }
+    page.append(&setting_row(tr("Played songs kept"), tr("The oldest go once there are more"), &limit));
+    let clear = Button::with_label(tr("Clear"));
+    clear.set_valign(Align::Center);
+    {
+        let ui = ui.clone();
+        clear.connect_clicked(move |b| {
+            let keep = ui.borrow().q.now().map(|t| t.video_id.clone()).unwrap_or_default();
+            b.set_sensitive(false);
+            b.set_label(tr("Cleared"));
+            post(&ui, async move {
+                let _ = tokio::task::spawn_blocking(move || stream::clear_cache(&keep)).await;
+                Ev::Done
+            });
+        });
+    }
+    page.append(&setting_row(tr("Clear cache"), &format!("{}: {}", tr("Played songs kept on this PC"), stream::size_text(stream::cache_size())), &clear));
+}
+
 /// Settings > Sound: crossfade, skip silence, equalizer, even loudness; Discord; floating lyrics.
 fn sound_settings(ui: &Shared, page: &gtk::Box, config: &Config) {
     page.append(&label(tr("Sound"), &["shelf"]));
+    playback_settings(ui, page, config);
     let fade = Scale::with_range(Orientation::Horizontal, 0.0, 10.0, 1.0);
     fade.set_direction(gtk::TextDirection::Ltr);
     fade.set_value(config.crossfade as f64);
@@ -5277,6 +5367,42 @@ fn glide(scroll: &gtk::ScrolledWindow, target: f64) {
     });
 }
 
+/// Headphones or Bluetooth just connected with nothing playing: go on with the last songs, or a
+/// Road Radio mix (from a top song by RaM points).
+fn watch_output(ui: &Shared) {
+    let (ask, last, window) = {
+        let mut s = ui.borrow_mut();
+        let s = &mut *s;
+        let playing = s.audio.as_ref().is_some_and(Audio::is_playing);
+        let device = s.device_eq.device().map(str::to_string);
+        let ask = s.output_watch.moved(device.as_deref(), playing, Instant::now()) && s.config.headphones_prompt;
+        (ask, s.q.now().map(|t| format!("{} · {}", t.title, t.artist)), s.w.window.clone())
+    };
+    if !ask {
+        return;
+    }
+    let text = match last {
+        Some(song) => format!("{} ({song}), {}", tr("Go on with your last songs"), tr("or a Road Radio mix?")),
+        None => tr("Go on with your last songs, or a Road Radio mix?").to_string(),
+    };
+    let dialog = gtk::AlertDialog::builder().modal(true).message(text).buttons([tr("Not now"), tr("Road Radio"), tr("Go on")]).cancel_button(0).default_button(2).build();
+    let ui = ui.clone();
+    dialog.choose(Some(&window), None::<&gtk::gio::Cancellable>, move |answer| match answer {
+        Ok(2) => toggle_playback(&ui),
+        Ok(1) => {
+            let top = rymplayer::ram_points::top_tracks(10);
+            match top.get(rymplayer::updates::now() as usize % top.len().max(1)) {
+                Some(t) => {
+                    toast(&ui, &format!("{}: {}", tr("Road Radio"), t.title));
+                    play_with_radio(&ui, t.clone());
+                }
+                None => toggle_playback(&ui),
+            }
+        }
+        _ => {}
+    });
+}
+
 fn tick(ui: &Shared) {
     scheduled_reset(ui);
     // The sound moved to another output device: its own EQ comes back.
@@ -5288,6 +5414,7 @@ fn tick(ui: &Shared) {
             s.config.save();
         }
     }
+    watch_output(ui);
     let mut s = ui.borrow_mut();
     let Some((pos, dur, loaded, playing, finished)) =
         s.audio.as_ref().map(|a| (a.position(), a.duration().unwrap_or(0.0), a.is_loaded(), a.is_playing(), a.finished()))
@@ -5296,6 +5423,10 @@ fn tick(ui: &Shared) {
     };
     if let Some(a) = &mut s.audio {
         a.tick();
+    }
+    // A long talk keeps where it is (every 10 s).
+    if loaded && let Some(t) = s.q.now() {
+        rymplayer::talk_place::note(&t.video_id, pos, dur);
     }
     // Theme extras: the record turns, Liquid Aurora pulses with the bass, the needles follow.
     {
@@ -5414,6 +5545,23 @@ fn tick(ui: &Shared) {
     {
         s.crossfade_for = s.request_id;
         s.crossfade_next = true;
+        drop(s);
+        play_at(ui, n);
+        return;
+    }
+    // Gapless (no crossfade): the next song, already downloaded, starts on the very frame this
+    // one ends.
+    if fade_secs == 0.0
+        && s.config.gapless
+        && playing
+        && dur > 10.0
+        && pos >= dur - 1.5
+        && s.crossfade_for != s.request_id
+        && let Some(n) = next_index
+        && s.q.songs.get(n).is_some_and(|t| stream::cached(&t.video_id).is_some())
+    {
+        s.crossfade_for = s.request_id;
+        s.gapless_next = true;
         drop(s);
         play_at(ui, n);
         return;
@@ -6336,16 +6484,23 @@ fn poll_events(ui: &Shared) {
                 let Some(t) = s.q.current.and_then(|i| s.q.songs.get(i).cloned()) else { continue };
                 let known = parse_duration(&t.duration).or_else(|| stream::cached_duration(&t.video_id));
                 let resume = s.resume_at.take().filter(|(id, at)| *id == t.video_id && *at > 1.0).map(|(_, at)| at);
+                // A long talk: where it was stopped, and its own speed (songs keep theirs).
+                let long = known.is_some_and(rymplayer::talk_place::is_long);
+                let resume = resume.or_else(|| known.and_then(|k| rymplayer::talk_place::place(&t.video_id, k)));
+                let speed = if long { s.config.talk_speed } else { s.config.speed };
                 let crossfade = std::mem::take(&mut s.crossfade_next);
+                let gapless = std::mem::take(&mut s.gapless_next);
                 let automix = s.config.automix;
                 let secs = if automix { rymplayer::automix::mix_secs(s.config.crossfade) } else { s.config.crossfade as f32 };
                 let started = match (result, &mut s.audio) {
+                    (Ok(song), Some(a)) if gapless => a.gapless_to(&song, known).map_err(|e| e.to_string()),
                     (Ok(song), Some(a)) if crossfade && automix => a.automix_to(&song, known, secs).map_err(|e| e.to_string()),
                     (Ok(song), Some(a)) if crossfade => a.crossfade_to(&song, known, secs).map_err(|e| e.to_string()),
                     (Ok(song), Some(a)) => a.play(&song, known).map_err(|e| e.to_string()).map(|()| {
                         if let Some(at) = resume {
                             a.seek(at);
                         }
+                        a.set_speed(speed);
                     }),
                     (Ok(_), None) => Err("no audio device".into()),
                     (Err(e), _) => Err(e.to_string()),
