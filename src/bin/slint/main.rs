@@ -371,11 +371,11 @@ enum Sleep {
 const THEMES: [(&str, usize); 6] = [("RyM Dusk", 0), ("RyM Noir", 3), ("RyM Flow", 4), ("RyM Top", 5), ("RyM Side", 6), ("RyM Expressive", 7)];
 
 /// RyM Expressive: its Material colors made from `seed` (the playing cover's color).
-fn expressive_colors<'a>(theme: &Theme<'a>, seed: slint::Color) {
+fn expressive_colors<'a>(theme: &Theme<'a>, seed: slint::Color, light: bool) {
     let rgb = (seed.red() as u32) << 16 | (seed.green() as u32) << 8 | seed.blue() as u32;
-    let r = rymplayer::material::scheme(rgb, true);
+    let r = rymplayer::material::scheme(rgb, !light);
     let c = |v: u32| slint::Color::from_rgb_u8((v >> 16) as u8, (v >> 8) as u8, v as u8);
-    theme.set_m_dark(true);
+    theme.set_m_dark(!light);
     theme.set_m_primary(c(r.primary));
     theme.set_m_on_primary(c(r.on_primary));
     theme.set_m_primary_container(c(r.primary_container));
@@ -2110,6 +2110,7 @@ fn fill_settings(st: &Shared) {
         button("theme-import", "Import colors", t("A .json theme file (its path), or the JSON itself"), "Import"),
         choice("zoom", "App size", format!("{}%", (c.ui_zoom * 100.0).round())),
         switch("accent", "Accent from the cover", "The playing song's colors on the buttons and the wave", c.accent_from_cover),
+        switch("expressive-light", "Light mode", "RyM Expressive in light colors, still from the cover", c.expressive_light),
         switch("visualizer", "Moving wave", "The wave under the song moves with the music", c.visualizer),
         switch("arabic", "العربية", "Arabic words, and the layout turned around (after a restart)", c.arabic),
         head("Sound"),
@@ -2306,6 +2307,7 @@ fn set_toggle(st: &Shared, id: &str, on: bool) {
         let c = &mut s.config;
         match id {
             "accent" => c.accent_from_cover = on,
+            "expressive-light" => c.expressive_light = on,
             "aurora" => c.aurora = on,
             "perf" => c.perf_badge = on,
             "low-ram" => c.low_ram = on,
@@ -2370,6 +2372,10 @@ fn set_toggle(st: &Shared, id: &str, on: bool) {
             ui.global::<App>().set_karaoke(s.config.karaoke);
             if id == "accent" && !on {
                 ui.global::<Theme>().set_cover_accent(false);
+            }
+            if id == "expressive-light" {
+                let theme = ui.global::<Theme>();
+                expressive_colors(&theme, theme.get_cover_color(), on);
             }
         }
     }
@@ -6623,7 +6629,7 @@ fn handle(st: &Shared, ev: Ev) {
                     theme.set_cover_accent(accent.is_some());
                     if let Some(c) = from_cover {
                         theme.set_cover_color(c);
-                        expressive_colors(&theme, c);
+                        expressive_colors(&theme, c, st.borrow().config.expressive_light);
                     }
                     let color = |c: (u8, u8, u8)| slint::Color::from_rgb_u8(c.0, c.1, c.2);
                     if let [a, b, c, d] = lights[..] {
@@ -7275,9 +7281,9 @@ fn render_sample(out: &str, page: i32, theme_index: i32) {
     let app = ui.global::<App>();
     ui.global::<Theme>().set_index(theme_index);
     // RyM Expressive: the sample cover's purple as its seed.
-    expressive_colors(&ui.global::<Theme>(), slint::Color::from_rgb_u8(0x8e, 0x44, 0xad));
-    // Extra words after the page: a color theme's name, "vinyl", "aurora".
+    // Extra words after the page: a color theme's name, "vinyl", "aurora", "light".
     let extras: Vec<String> = std::env::args().skip_while(|a| a != "--render").skip(4).collect();
+    expressive_colors(&ui.global::<Theme>(), slint::Color::from_rgb_u8(0x8e, 0x44, 0xad), extras.iter().any(|e| e == "light"));
     // "arabic": the Arabic words and the layout turned around.
     let arabic = extras.iter().any(|e| e == "arabic");
     if arabic {

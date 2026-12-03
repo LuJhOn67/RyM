@@ -176,6 +176,8 @@ pub struct Config {
     pub eq_by_device: std::collections::HashMap<String, (usize, [f32; 5])>,
     /// The accent color from the playing song's cover (Slint app).
     pub accent_from_cover: bool,
+    /// RyM Expressive in light colors (from the cover all the same).
+    pub expressive_light: bool,
     /// The colors: a built-in theme's name, "Custom" (`custom_theme`), or empty (the layout's own).
     #[serde(default)]
     pub palette: String,
@@ -478,6 +480,7 @@ impl Default for Config {
             vocals_off: false,
             eq_by_device: Default::default(),
             accent_from_cover: false,
+            expressive_light: false,
             seek_step: seek_step(),
             screen_saver_min: 0,
             autoeq_name: String::new(),

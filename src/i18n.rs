@@ -596,6 +596,8 @@ fn arabic(en: &str) -> Option<&'static str> {
         "More like this" => "المزيد من هذا",
         "Won't be suggested" => "لن تُقترح",
         "Accent from the cover" => "اللون من الغلاف",
+        "Light mode" => "الوضع الفاتح",
+        "RyM Expressive in light colors, still from the cover" => "RyM Expressive بألوان فاتحة، تبقى من الغلاف",
         "The playing song's colors on the buttons and the wave" => "ألوان الأغنية الحالية على الأزرار والموجة",
         "Moving wave" => "موجة متحركة",
         "The wave under the song moves with the music" => "تتحرك الموجة تحت الأغنية مع الموسيقى",

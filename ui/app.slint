@@ -953,6 +953,8 @@ component Header inherits Rectangle {
     in property <string> title;
     in property <string> action;
     in property <string> action2;
+    // A page's own title (Home, Search...): bigger in RyM Expressive.
+    in property <bool> page;
     callback acted();
     callback acted2();
     height: max(heading.preferred-height, 40px * Ui.k);
@@ -960,8 +962,8 @@ component Header inherits Rectangle {
         x: Ui.rtl ? parent.width - self.width - 12px * Ui.k : 12px * Ui.k;
         width: parent.width - 12px * Ui.k - acts.preferred-width - 12px;
         text: root.title;
-        font-size: Theme.wide ? 30px * Ui.k : 36px * Ui.k;
-        font-weight: 700;
+        font-size: Theme.expressive && root.page ? 52px * Ui.k : (Theme.wide ? 30px * Ui.k : 36px * Ui.k);
+        font-weight: Theme.expressive && root.page ? 800 : 700;
         color: Theme.text;
         horizontal-alignment: Ui.start;
         vertical-alignment: center;
@@ -998,9 +1000,14 @@ component CardRow inherits Rectangle {
         changed content-width => {
             self.content-x = Ui.rtl ? self.width - self.content-width : 0;
         }
-        for c[i] in root.cards: CardItem {
-            x: Ui.rtl ? flick.content-width - (i + 1) * root.cell : i * root.cell;
-            card: c;
+        for c[i] in root.cards: Rectangle {
+            x: (Ui.rtl ? flick.content-width - (i + 1) * root.cell : i * root.cell) + 4px * Ui.k;
+            width: root.cell - 8px * Ui.k;
+            height: root.height - 8px * Ui.k;
+            // RyM Expressive: each card on a tinted, rounded tile.
+            background: Theme.expressive ? Theme.m-surface-container-high : transparent;
+            border-radius: Theme.expressive ? 24px * Ui.k : 0px;
+            CardItem { x: -4px * Ui.k; y: 0; card: c; }
         }
     }
     if root.cards.length > 3: Icon {
@@ -1995,7 +2002,7 @@ component SearchPage inherits Page {
         padding-right: Ui.rtl ? 0 : 30px * Ui.k;
         padding-bottom: 40px * Ui.k;
         spacing: 14px * Ui.k;
-        Header { title: App.tr("Search"); }
+        Header { title: App.tr("Search"); page: true; }
         if !Theme.wide: SearchBox { }
         if App.has-soundcloud: HorizontalLayout {
             spacing: 8px * Ui.k;
@@ -2102,7 +2109,7 @@ component LibraryPage inherits Page {
         padding-right: Ui.rtl ? 0 : 30px * Ui.k;
         padding-bottom: 40px * Ui.k;
         spacing: 14px * Ui.k;
-        Header { title: App.tr("Library"); }
+        Header { title: App.tr("Library"); page: true; }
         if !App.signed-in: VerticalLayout {
             spacing: 18px * Ui.k;
             padding-left: 12px * Ui.k;
@@ -2289,6 +2296,7 @@ component HomePage inherits Page {
         padding-bottom: 40px * Ui.k;
         spacing: 10px * Ui.k;
         Header {
+            page: true;
             title: App.tr("Home");
             action: App.home-loading ? App.tr("Refreshing…") : App.tr("Refresh");
             acted => { App.refresh-home(); }
@@ -2341,6 +2349,7 @@ component ListPage inherits Page {
         padding-bottom: 40px * Ui.k;
         spacing: 14px * Ui.k;
         Header {
+            page: true;
             title: App.list-title;
             action: App.list.length > 0 ? App.tr("Play all") : "";
             action2: App.list.length > 0 ? App.tr("Download all") : "";
@@ -2410,7 +2419,7 @@ component StatsPage inherits Page {
         padding-right: Ui.rtl ? 12px * Ui.k : 30px * Ui.k;
         padding-bottom: 40px * Ui.k;
         spacing: 18px * Ui.k;
-        Header { title: App.tr("Your stats"); }
+        Header { title: App.tr("Your stats"); page: true; }
         Text { text: App.stats-text; font-size: 20px * Ui.t; color: Theme.dim; wrap: word-wrap; horizontal-alignment: Ui.start; }
         // RyM Wrapped: the year so far.
         if App.wrapped-title != "": Rectangle {
@@ -2450,7 +2459,7 @@ component SettingsPage inherits Page {
         padding-right: Ui.rtl ? 0 : 30px * Ui.k;
         padding-bottom: 40px * Ui.k;
         spacing: 16px * Ui.k;
-        Header { title: App.tr("Settings"); }
+        Header { title: App.tr("Settings"); page: true; }
         for s in App.settings: Rectangle {
             height: row.preferred-height;
             row := HorizontalLayout {
@@ -3203,15 +3212,17 @@ component ShellSideItem inherits Rectangle {
     in property <bool> on;
     callback clicked();
     height: 44px * Ui.k;
-    border-radius: 6px * Ui.k;
-    background: ta.has-hover ? #ffffff10 : transparent;
+    // RyM Expressive: the chosen page in a pill of its own color (a rail of pills when compact).
+    border-radius: Theme.expressive ? self.height / 2 : 6px * Ui.k;
+    background: Theme.expressive && root.on ? Theme.m-secondary-container : (ta.has-hover ? Theme.hover : transparent);
+    animate background { duration: 150ms; }
     HorizontalLayout {
         padding-left: App.side-compact ? 0px : 14px * Ui.k;
         padding-right: App.side-compact ? 0px : 14px * Ui.k;
         spacing: 16px * Ui.k;
         alignment: App.side-compact ? LayoutAlignment.center : LayoutAlignment.stretch;
-        VerticalLayout { alignment: center; Image { width: 24px * Ui.k; height: 24px * Ui.k; source: root.icon; colorize: root.on ? Theme.text : Theme.dim; } }
-        if !App.side-compact: Text { text: root.text; font-size: 15px * Ui.t; font-weight: 700; color: root.on ? Theme.text : Theme.dim; vertical-alignment: center; overflow: elide; horizontal-alignment: Ui.start; }
+        VerticalLayout { alignment: center; Image { width: 24px * Ui.k; height: 24px * Ui.k; source: root.icon; colorize: Theme.expressive && root.on ? Theme.m-on-secondary-container : (root.on ? Theme.text : Theme.dim); } }
+        if !App.side-compact: Text { text: root.text; font-size: 15px * Ui.t; font-weight: 700; color: Theme.expressive && root.on ? Theme.m-on-secondary-container : (root.on ? Theme.text : Theme.dim); vertical-alignment: center; overflow: elide; horizontal-alignment: Ui.start; }
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
@@ -3272,7 +3283,7 @@ component ShellSide inherits Rectangle {
                         for p in App.playlists: Rectangle {
                             height: 60px * Ui.k;
                             border-radius: 6px * Ui.k;
-                            background: pa.has-hover ? #ffffff10 : transparent;
+                            background: pa.has-hover ? Theme.hover : transparent;
                             HorizontalLayout {
                                 padding: 8px * Ui.k;
                                 spacing: 12px * Ui.k;
@@ -3398,12 +3409,12 @@ component ShellBar inherits Rectangle {
                 Rectangle {
                     height: 4px * Ui.k;
                     border-radius: 2px * Ui.k;
-                    background: #4d4d4d;
+                    background: Theme.expressive ? Theme.m-surface-container-highest : #4d4d4d;
                     Rectangle {
                         x: 0; // time runs left to right in Arabic too
                         width: parent.width * root.done;
                         border-radius: 2px * Ui.k;
-                        background: seek.has-hover ? Theme.accent : #ffffff;
+                        background: seek.has-hover || Theme.expressive ? Theme.accent : #ffffff;
                     }
                 }
                 seek := TouchArea {
