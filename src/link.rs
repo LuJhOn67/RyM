@@ -6,8 +6,9 @@
 //! `POST /pause` on the TCP port the note gives. A computer sends the same notes, and also
 //! answers `POST /control?do=…&value=…` (play, pause, toggle, next, prev, seek, volume) when
 //! remote control is on: the phone's remote, and its "Play along" (the same song in step). Only devices signed in to the same Google
-//! account take part: each request carries [`account_key`], checked by the device asked. The note,
-//! which every device on the Wi-Fi hears, carries only its [`tag`], never the key itself.
+//! account take part. The key itself never goes on the Wi-Fi: the note carries its [`tag`], and each
+//! request is [`signed`] with it (a hash of the key, the request and the time), checked by the
+//! device asked ([`verified`]). A device that copies the tag into a note of its own learns nothing.
 //! The same as the phone app's `playback/Link.kt`.
 
 use std::net::{IpAddr, UdpSocket};
@@ -99,13 +100,42 @@ pub fn tag(key: &str) -> String {
     hash.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
-/// A note's `account` is this account's (`key`): its tag, or the key itself from a phone of 7.6.2
-/// or older.
-// shortcut: the old phones' bare key is still taken, drop that branch once their app updated.
+/// A note's `account` is this account's (`key`).
 // shortcut: the key comes from the account's name and handle, which are public; a pairing code
 // shown on the PC if Link is used on networks shared with strangers.
 pub fn same_account(note_account: &str, key: &str) -> bool {
-    !key.is_empty() && (note_account == tag(key) || note_account == key)
+    !key.is_empty() && note_account == tag(key)
+}
+
+/// How long a signed request is good for, either way (the two clocks may differ a little).
+const SIGNED_FOR: u64 = 120;
+
+/// The request's proof: a hash of the key and the request (cut to 8 bytes, so it can't be
+/// extended into another request's).
+fn proof(key: &str, part: &str) -> String {
+    use sha2::Digest;
+    let hash = sha2::Sha256::digest(format!("rym-req|{key}|{part}").as_bytes());
+    hash.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// `path` with `query` (`a=1&b=2` or empty), the time and the proof: what a request asks for.
+pub fn signed(key: &str, path: &str, query: &str) -> String {
+    let t = crate::updates::now();
+    let part = if query.is_empty() { format!("{path}?t={t}") } else { format!("{path}?t={t}&{query}") };
+    let sig = proof(key, &part);
+    format!("{part}&account={sig}")
+}
+
+/// The request (`target`, as in its first line) was [`signed`] with `key` in the last two minutes.
+// shortcut: the very same request can be sent again within those two minutes; a nonce per device
+// if that ever matters.
+pub fn verified(key: &str, target: &str, now: u64) -> bool {
+    let Some((part, sig)) = target.rsplit_once("&account=") else { return false };
+    let t = part.split_once('?').map_or("", |(_, q)| q).split('&').find_map(|kv| kv.strip_prefix("t=")).and_then(|v| v.parse::<u64>().ok());
+    let want = proof(key, part);
+    // Compared in full, not stopping at the first wrong byte.
+    let same = sig.len() == want.len() && sig.bytes().zip(want.bytes()).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0;
+    !key.is_empty() && same && t.is_some_and(|t| t.abs_diff(now) <= SIGNED_FOR)
 }
 
 /// Reads a note (anything else is ignored).
@@ -154,11 +184,11 @@ fn http() -> &'static reqwest::Client {
 /// Takes the phone's music over: its queue and second, then it's told to pause.
 pub async fn take_over(ip: IpAddr, port: u16, account: &str) -> Result<State> {
     let base = format!("http://{ip}:{port}");
-    let state: State = http().get(format!("{base}/state")).query(&[("account", account)]).send().await?.error_for_status()?.json().await?;
+    let state: State = http().get(format!("{base}{}", signed(account, "/state", ""))).send().await?.error_for_status()?.json().await?;
     if state.songs.get(state.current).is_none() {
         return Err(anyhow!("nothing playing on the phone"));
     }
-    http().post(format!("{base}/pause")).query(&[("account", account)]).send().await?.error_for_status()?;
+    http().post(format!("{base}{}", signed(account, "/pause", ""))).send().await?.error_for_status()?;
     Ok(state)
 }
 
@@ -247,7 +277,7 @@ pub fn lan_ipv4() -> Option<std::net::Ipv4Addr> {
 /// A like (or unlike) made here, told to the phone of the same account so its heart follows at
 /// once (the account's own list catches up later).
 pub async fn send_like(ip: IpAddr, port: u16, account: &str, video_id: &str, on: bool) -> Result<()> {
-    let url = format!("http://{}/like?account={account}&video={video_id}&on={}", std::net::SocketAddr::new(ip, port), on as u8);
+    let url = format!("http://{}{}", std::net::SocketAddr::new(ip, port), signed(account, "/like", &format!("video={video_id}&on={}", on as u8)));
     http().post(url).send().await?.error_for_status()?;
     Ok(())
 }
@@ -263,7 +293,7 @@ pub async fn sync_points(ip: IpAddr, port: u16, account: &str) -> Result<usize> 
         }
         *last = Some(std::time::Instant::now());
     }
-    let text = http().get(format!("http://{ip}:{port}/points")).query(&[("account", account)]).send().await?.error_for_status()?.text().await?;
+    let text = http().get(format!("http://{ip}:{port}{}", signed(account, "/points", ""))).send().await?.error_for_status()?.text().await?;
     Ok(tokio::task::spawn_blocking(move || crate::ram_points::merge_scores(&text)).await?)
 }
 
@@ -279,15 +309,14 @@ pub async fn sync_talks(ip: IpAddr, port: u16, account: &str) -> Result<usize> {
         }
         *last = Some(std::time::Instant::now());
     }
-    let text = http().get(format!("http://{ip}:{port}/talks")).query(&[("account", account)]).send().await?.error_for_status()?.text().await?;
+    let text = http().get(format!("http://{ip}:{port}{}", signed(account, "/talks", ""))).send().await?.error_for_status()?.text().await?;
     Ok(tokio::task::spawn_blocking(move || crate::talk_place::merge(&text)).await?)
 }
 
-/// The answer to one request from a phone (`method`, `target` as in its first line): 403 without
-/// this account's key, or for `/control` with the remote off; 400 for what isn't understood.
+/// The answer to one request from a phone (`method`, `target` as in its first line): 403 unless
+/// [`verified`] with this account's key, or for `/control` with the remote off; 400 for what isn't understood.
 fn answer(method: &str, target: &str, p: &Playing, name: &str, port: u16, pause: &dyn Fn(), control: &dyn Fn(String, f32)) -> (u16, String) {
-    let asked = target.split_once('?').map_or("", |(_, q)| q).split('&').find_map(|kv| kv.strip_prefix("account=")).unwrap_or_default();
-    let ok = p.enabled && p.account.as_deref().is_some_and(|k| !k.is_empty() && k == asked);
+    let ok = p.enabled && p.account.as_deref().is_some_and(|k| verified(k, target, crate::updates::now()));
     match (ok, method) {
         (false, _) => (403, "{}".to_string()),
         (true, "GET") if target.starts_with("/state") => p.state().map_or((404, "{}".to_string()), |s| (200, s)),
@@ -460,7 +489,7 @@ pub fn register_rym_links() {}
 
 /// Mix Tastes: the other device's top songs by RaM points (its `/top`).
 pub async fn fetch_top(ip: std::net::IpAddr, port: u16, account: &str) -> anyhow::Result<Vec<crate::api::Track>> {
-    let text = http().get(format!("http://{ip}:{port}/top")).query(&[("account", account)]).send().await?.error_for_status()?.text().await?;
+    let text = http().get(format!("http://{ip}:{port}{}", signed(account, "/top", ""))).send().await?.error_for_status()?.text().await?;
     Ok(serde_json::from_str(&text)?)
 }
 
@@ -535,9 +564,20 @@ mod pc_tests {
         let note: Announce = parse(p.note("PC", 5000).unwrap().as_bytes()).unwrap();
         assert_ne!(note.account, "k");
         assert!(same_account(&note.account, "k"));
-        assert!(same_account("k", "k"), "a 7.6.2 phone's note");
+        assert!(!same_account("k", "k"), "the bare key is never taken");
         assert!(!same_account(&note.account, "other"));
         assert!(!same_account("", ""));
+    }
+
+    #[test]
+    fn signed_requests_expire() {
+        let now = crate::updates::now();
+        let s = signed("k", "/state", "");
+        assert!(verified("k", &s, now));
+        assert!(!verified("k", &s, now + SIGNED_FOR + 5), "too old");
+        assert!(!verified("", &s, now));
+        // The phone's LinkTest checks the same proof for this request.
+        assert!(verified("k", "/state?t=1000&account=950aa0d5647b3d22", 1000));
     }
 
     #[test]
@@ -546,16 +586,18 @@ mod pc_tests {
         let control = |w: String, v: f32| calls.borrow_mut().push((w, v));
         let mut p = Playing { account: Some("k".into()), enabled: true, remote: true, ..Default::default() };
         let ask = |p: &Playing, m: &str, t: &str| answer(m, t, p, "PC", 1, &|| {}, &control).0;
-        assert_eq!(ask(&p, "POST", "/control?do=pause"), 403, "no key");
-        assert_eq!(ask(&p, "POST", "/control?account=tagnotkey&do=pause"), 403, "a wrong key");
-        assert_eq!(ask(&p, "POST", "/control?account=k&do=pause"), 200);
-        assert_eq!(ask(&p, "POST", "/control?account=k&do=format"), 400);
-        assert_eq!(ask(&p, "POST", "/like?account=k&video=../x"), 400);
-        assert_eq!(ask(&p, "POST", "/like?account=k&video=dQw4w9WgXcQ&on=1"), 200);
+        assert_eq!(ask(&p, "POST", "/control?do=pause"), 403, "not signed");
+        assert_eq!(ask(&p, "POST", "/control?account=k&do=pause"), 403, "the bare key");
+        assert_eq!(ask(&p, "POST", &signed("other", "/control", "do=pause")), 403, "another account");
+        assert_eq!(ask(&p, "POST", &signed("k", "/control", "do=pause")), 200);
+        assert_eq!(ask(&p, "POST", &signed("k", "/control", "do=pause").replace("do=pause", "do=next")), 403, "changed after signing");
+        assert_eq!(ask(&p, "POST", &signed("k", "/control", "do=format")), 400);
+        assert_eq!(ask(&p, "POST", &signed("k", "/like", "video=../x")), 400);
+        assert_eq!(ask(&p, "POST", &signed("k", "/like", "video=dQw4w9WgXcQ&on=1")), 200);
         p.remote = false;
-        assert_eq!(ask(&p, "POST", "/control?account=k&do=pause"), 403, "remote control off");
+        assert_eq!(ask(&p, "POST", &signed("k", "/control", "do=pause")), 403, "remote control off");
         p.enabled = false;
-        assert_eq!(ask(&p, "POST", "/pause?account=k"), 403, "Link off");
+        assert_eq!(ask(&p, "POST", &signed("k", "/pause", "")), 403, "Link off");
         assert_eq!(*calls.borrow(), vec![("pause".to_string(), 0.0), ("like:dQw4w9WgXcQ".to_string(), 1.0)]);
     }
 }
@@ -606,7 +648,8 @@ mod network_tests {
             for conn in server.incoming().flatten() {
                 let mut line = String::new();
                 BufReader::new(conn.try_clone().unwrap()).read_line(&mut line).unwrap();
-                let ok = line.contains("account=k1");
+                let target = line.split_whitespace().nth(1).unwrap_or_default();
+                let ok = verified("k1", target, crate::updates::now());
                 let body = if !ok {
                     "{}".to_string()
                 } else if line.starts_with("GET /state") {
@@ -621,7 +664,7 @@ mod network_tests {
             }
         });
         if listening {
-            let note = format!(r#"{{"rym":1,"kind":"phone","device":"Fake","account":"k1","port":{port},"playing":true,"video_id":"bbbbbbbbbbb","title":"B","artist":"Y","position":40.0}}"#);
+            let note = format!(r#"{{"rym":1,"kind":"phone","device":"Fake","account":"{}","port":{port},"playing":true,"video_id":"bbbbbbbbbbb","title":"B","artist":"Y","position":40.0}}"#, tag("k1"));
             UdpSocket::bind("127.0.0.1:0").unwrap().send_to(note.as_bytes(), ("127.0.0.1", PORT)).unwrap();
             for _ in 0..50 {
                 if !heard.lock().unwrap().is_empty() {

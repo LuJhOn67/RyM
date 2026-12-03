@@ -112,8 +112,25 @@ object Link {
     fun tag(key: String): String =
         MessageDigest.getInstance("SHA-256").digest("rym-tag|$key".toByteArray()).take(8).joinToString("") { "%02x".format(it) }
 
-    /** A note's account is this one's: its tag, or the key itself from a PC of 7.6.2 or older. */
-    fun sameAccount(noteAccount: String?, key: String): Boolean = key.isNotEmpty() && (noteAccount == tag(key) || noteAccount == key)
+    /** A note's account is this one's (the PC's `link::same_account`). */
+    fun sameAccount(noteAccount: String?, key: String): Boolean = key.isNotEmpty() && noteAccount == tag(key)
+
+    /** A request's proof: a hash of the key and the request, cut to 8 bytes (the PC's `link::proof`). */
+    fun proof(key: String, part: String): String =
+        MessageDigest.getInstance("SHA-256").digest("rym-req|$key|$part".toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+
+    /**
+     * The request ([target], as in its first line) was signed with [key] in the last two minutes (the
+     * PC's `link::verified`). The key itself never goes on the Wi-Fi, only this proof.
+     */
+    fun verified(key: String, target: String, nowSecs: Long = System.currentTimeMillis() / 1000): Boolean {
+        val at = target.lastIndexOf("&account=")
+        if (key.isEmpty() || at < 0) return false
+        val part = target.substring(0, at)
+        val sig = target.substring(at + "&account=".length)
+        val t = part.substringAfter('?', "").split('&').firstOrNull { it.startsWith("t=") }?.removePrefix("t=")?.toLongOrNull() ?: return false
+        return MessageDigest.isEqual(sig.toByteArray(), proof(key, part).toByteArray()) && kotlin.math.abs(nowSecs - t) <= 120
+    }
 
     private fun trackJson(t: Track) = buildJsonObject {
         put("video_id", t.videoId)
@@ -179,7 +196,7 @@ object Link {
                         val query = target.substringAfter('?', "").split('&').associate {
                             it.substringBefore('=') to URLDecoder.decode(it.substringAfter('=', ""), "UTF-8")
                         }
-                        val ok = enabled && account != null && query["account"] == account
+                        val ok = enabled && account?.let { verified(it, target) } == true
                         val (code, body) = when {
                             !ok -> 403 to "{}"
                             method == "GET" && target.startsWith("/state") -> (state()?.let { 200 to it.toString() } ?: (404 to "{}"))
@@ -308,11 +325,12 @@ object Link {
         )
     }
 
-    /** One request to a PC, with the account's key (and [query] after it). Blocking. */
+    /** One request to a PC, signed with the account's key ([query] after it, `&a=1&b=2`). Blocking. */
     private fun call(ip: String, port: Int, method: String, path: String, query: String = ""): String? {
         val key = account ?: return null
         return runCatching {
-            val c = java.net.URL("http://$ip:$port$path?account=$key$query").openConnection() as java.net.HttpURLConnection
+            val part = "$path?t=${System.currentTimeMillis() / 1000}$query"
+            val c = java.net.URL("http://$ip:$port$part&account=${proof(key, part)}").openConnection() as java.net.HttpURLConnection
             c.requestMethod = method
             c.connectTimeout = 4000
             c.readTimeout = 4000

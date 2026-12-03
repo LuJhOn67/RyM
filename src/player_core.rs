@@ -308,7 +308,7 @@ mod tests {
     use super::*;
 
     fn note(device: &str, vid: &str, account: &str, playing: bool) -> crate::link::Announce {
-        crate::link::Announce { rym: 1, kind: "phone".into(), device: device.into(), account: account.into(), port: 1, playing, video_id: vid.into(), title: String::new(), artist: String::new(), thumb: None, position: 0.0 }
+        crate::link::Announce { rym: 1, kind: "phone".into(), device: device.into(), account: crate::link::tag(account), port: 1, playing, video_id: vid.into(), title: String::new(), artist: String::new(), thumb: None, position: 0.0 }
     }
 
     #[test]

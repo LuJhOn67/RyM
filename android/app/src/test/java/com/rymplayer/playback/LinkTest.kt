@@ -21,8 +21,18 @@ class LinkTest {
         val note = Link.note("Pixel", 5000).toString()
         assertTrue(note, "b3827702b3d0f98e" !in note && Link.tag("b3827702b3d0f98e") in note)
         assertTrue(Link.sameAccount(Link.tag("k"), "k"))
-        assertTrue("a 7.6.2 PC's note", Link.sameAccount("k", "k"))
+        assertTrue("the bare key is never taken", !Link.sameAccount("k", "k"))
         assertTrue(!Link.sameAccount(Link.tag("k"), "other"))
+    }
+
+    @Test
+    fun signedRequests() {
+        // src/link.rs's signed_requests_expire checks the same proof.
+        assertEquals("950aa0d5647b3d22", Link.proof("k", "/state?t=1000"))
+        assertTrue(Link.verified("k", "/state?t=1000&account=950aa0d5647b3d22", 1000))
+        assertTrue("too old", !Link.verified("k", "/state?t=1000&account=950aa0d5647b3d22", 1200))
+        assertTrue("another account", !Link.verified("other", "/state?t=1000&account=950aa0d5647b3d22", 1000))
+        assertTrue("the bare key", !Link.verified("k", "/state?account=k", 1000))
     }
 
     @Test
