@@ -344,6 +344,8 @@ fn lyrics_css(bg: (u8, u8, u8), ytm: bool) -> String {
 thread_local! {
     /// The "Update parsers" row's status line, while the settings page shows.
     static PARSERS_LABEL: RefCell<Option<glib::WeakRef<Label>>> = const { RefCell::new(None) };
+    /// Settings rows whose text a background job sets (`Ev::SettingText`): yt-dlp, bgutil.
+    static SETTING_TEXT: RefCell<Vec<(&'static str, glib::WeakRef<Label>)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Settings > Network & Parsers: which engine finds songs (with the rollback to the built-in
@@ -387,6 +389,86 @@ fn network_settings(ui: &Shared, page: &gtk::Box, config: &Config) {
     row.append(&text);
     row.append(&update);
     page.append(&row);
+
+    // YouTube's ways: how each way of asking YouTube did.
+    let ways = |r: String| if r.is_empty() { tr("How each way of asking YouTube did (after a few songs)").to_string() } else { r };
+    let (row, about) = text_button_row(tr("YouTube's ways"), &ways(rymplayer::innertube::report()), tr("Refresh"));
+    row.1.connect_clicked(move |_| about.set_text(&ways(rymplayer::innertube::report())));
+    page.append(&row.0);
+    // The PO Token helper (bgutil): installed with git and npm.
+    let (row, about) = text_button_row(tr("PO Token helper (bgutil)"), &rymplayer::bgutil::status(), if rymplayer::bgutil::installed() { tr("Update") } else { tr("Install") });
+    keep_setting_text("bgutil", &about);
+    {
+        let ui = ui.clone();
+        row.1.connect_clicked(move |_| {
+            about.set_text(tr("Installing… (git, npm; a minute or two)"));
+            post(&ui, async { Ev::SettingText("bgutil", rymplayer::bgutil::install().await.unwrap_or_else(|e| e.to_string())) });
+        });
+    }
+    page.append(&row.0);
+
+    page.append(&label("yt-dlp", &["shelf"]));
+    page.append(&setting_row(tr("Update by itself"), tr("Once a week, when RyM opens"), &switch(config.ytdlp_auto_update, ui, |c, on| c.ytdlp_auto_update = on)));
+    page.append(&setting_row(tr("Nightly builds"), tr("The newest yt-dlp every day (fixes come sooner)"), &switch(config.ytdlp_nightly, ui, |c, on| c.ytdlp_nightly = on)));
+    let (row, about) = text_button_row(tr("Update yt-dlp"), "…", tr("Update"));
+    keep_setting_text("ytdlp", &about);
+    post(ui, async { Ev::SettingText("ytdlp", rymplayer::ytdlp::status().await) });
+    {
+        let ui = ui.clone();
+        row.1.connect_clicked(move |_| {
+            about.set_text(tr("Updating…"));
+            let nightly = ui.borrow().config.ytdlp_nightly;
+            post(&ui, async move {
+                let r = rymplayer::ytdlp::update(nightly).await.unwrap_or_else(|e| e.to_string());
+                Ev::SettingText("ytdlp", format!("{r} · {}", rymplayer::ytdlp::status().await))
+            });
+        });
+    }
+    page.append(&row.0);
+}
+
+/// A settings row with its title, a line of text under it and a button: (the row, the button), and the text.
+fn text_button_row(title: &str, text: &str, button: &str) -> ((gtk::Box, Button), Label) {
+    let about = label(text, &["dim", "small"]);
+    about.set_wrap(true);
+    let b = Button::with_label(button);
+    b.add_css_class("pill");
+    b.set_valign(Align::Center);
+    let row = gtk::Box::new(Orientation::Horizontal, 12);
+    let words = gtk::Box::new(Orientation::Vertical, 2);
+    words.set_hexpand(true);
+    words.append(&label(title, &["title"]));
+    words.append(&about);
+    row.append(&words);
+    row.append(&b);
+    ((row, b), about)
+}
+
+fn keep_setting_text(key: &'static str, l: &Label) {
+    SETTING_TEXT.with(|t| {
+        let mut t = t.borrow_mut();
+        t.retain(|(k, _)| *k != key);
+        t.push((key, l.downgrade()));
+    });
+}
+
+/// yt-dlp updated once a week when RyM opens (when "Update by itself" is on).
+fn ytdlp_upkeep(ui: &Shared) {
+    let now = rymplayer::updates::now();
+    let nightly = {
+        let mut s = ui.borrow_mut();
+        if !s.config.ytdlp_auto_update || !rymplayer::ytdlp::update_due(s.config.ytdlp_updated_at, now) {
+            return;
+        }
+        s.config.ytdlp_updated_at = now;
+        s.config.save();
+        s.config.ytdlp_nightly
+    };
+    post(ui, async move {
+        let r = rymplayer::ytdlp::update(nightly).await;
+        log(&format!("yt-dlp weekly update: {}", r.as_ref().map_or_else(|e| e.to_string(), |t| t.clone())));
+        Ev::Done
+    });
 }
 
 thread_local! {
@@ -620,6 +702,8 @@ enum Ev {
     TookOver(String, anyhow::Result<rymplayer::link::State>),
     /// "Update parsers" finished: what happened.
     Parsers(String),
+    /// A settings row's text, by its key (see `SETTING_TEXT`): what a button's work came to.
+    SettingText(&'static str, String),
     Done,
 }
 
@@ -1782,6 +1866,7 @@ fn build(app: &Application) {
         window.add_controller(keys);
     }
     fill_pills(&ui);
+    ytdlp_upkeep(&ui);
     {
         // RyM Link: the phones on this Wi-Fi say what they play.
         let tx = ui.borrow().tx.clone();
@@ -6765,6 +6850,11 @@ fn poll_events(ui: &Shared) {
                 update_batch(ui);
             }
             Ev::Done => {}
+            Ev::SettingText(key, text) => SETTING_TEXT.with(|t| {
+                if let Some(l) = t.borrow().iter().find(|(k, _)| *k == key).and_then(|(_, w)| w.upgrade()) {
+                    l.set_text(&text);
+                }
+            }),
             Ev::Parsers(text) => {
                 toast(ui, &format!("{}: {text}", tr("Parsers")));
                 PARSERS_LABEL.with(|l| {
