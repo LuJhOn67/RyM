@@ -88,6 +88,91 @@ pub fn source_of(id: &str) -> &'static str {
     SUGGESTED.lock().ok().and_then(|s| s.as_ref().and_then(|m| m.get(id).copied())).unwrap_or(MANUAL)
 }
 
+/// This listening session (ends until a 45-minute break): artists skipped, and the energies of
+/// the songs skipped, so Up next steers away from them for now (their points stay as they are).
+#[derive(Default)]
+struct Session {
+    last: u64,
+    artist_skips: HashMap<String, u32>,
+    skip_energies: Vec<f32>,
+}
+
+static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+const SESSION_GAP: u64 = 45 * 60;
+
+fn session_saw(o: &Outcome) {
+    let Ok(mut g) = SESSION.lock() else { return };
+    let s = g.get_or_insert_with(Session::default);
+    if o.at.saturating_sub(s.last) > SESSION_GAP {
+        *s = Session::default();
+    }
+    s.last = o.at;
+    if crate::ram_points::is_skip(o.listened, o.length) {
+        *s.artist_skips.entry(o.artist.clone()).or_default() += 1;
+        if let Some(f) = crate::feel::get(&o.id) {
+            s.skip_energies.push(f.energy);
+            if s.skip_energies.len() > 6 {
+                s.skip_energies.remove(0);
+            }
+        }
+    }
+}
+
+/// Points this session takes from a song: its artist skipped once (-8) or twice and more (-25),
+/// and its energy close to two or more of the songs skipped (-10).
+pub fn session_penalty(artist: &str, energy: Option<f32>) -> i32 {
+    let Ok(g) = SESSION.lock() else { return 0 };
+    let Some(s) = g.as_ref().filter(|s| crate::updates::now().saturating_sub(s.last) <= SESSION_GAP) else { return 0 };
+    let mut p = match s.artist_skips.get(artist).copied().unwrap_or(0) {
+        0 => 0,
+        1 => -8,
+        _ => -25,
+    };
+    if let Some(e) = energy
+        && s.skip_energies.iter().filter(|x| (*x - e).abs() < 0.12).count() >= 2
+    {
+        p -= 10;
+    }
+    p
+}
+
+/// The weekend in Iraq and much of the Arab world: Friday and Saturday.
+fn weekend(weekday: u8) -> bool {
+    weekday == 5 || weekday == 6
+}
+
+/// Each artist's heard / all ends on weekend days and on the other days.
+pub fn day_kinds_of(outcomes: &[Outcome]) -> HashMap<String, [u32; 4]> {
+    let mut out: HashMap<String, [u32; 4]> = HashMap::new();
+    for o in outcomes {
+        let e = out.entry(o.artist.clone()).or_default();
+        let at = if weekend(o.weekday) { 0 } else { 2 };
+        e[at + 1] += 1;
+        if o.good {
+            e[at] += 1;
+        }
+    }
+    out
+}
+
+/// Points for an artist on this kind of day: heard clearly more on it than on the other kind
+/// (+6), or clearly less (-4); nothing until there are 4 ends of each kind.
+pub fn day_boost_from(kinds: &HashMap<String, [u32; 4]>, artist: &str, weekday: u8) -> i32 {
+    let Some(&[gw, aw, gd, ad]) = kinds.get(artist) else { return 0 };
+    if aw < 4 || ad < 4 {
+        return 0;
+    }
+    let (rate_we, rate_wd) = (gw as f32 / aw as f32, gd as f32 / ad as f32);
+    let (mine, other) = if weekend(weekday) { (rate_we, rate_wd) } else { (rate_wd, rate_we) };
+    if mine > other + 0.2 {
+        6
+    } else if mine + 0.2 < other {
+        -4
+    } else {
+        0
+    }
+}
+
 /// Heard enough to count as a good suggestion.
 pub fn is_good(listened: f32, length: f32) -> bool {
     !crate::ram_points::is_skip(listened, length) && (listened >= 90.0 || (length > 0.0 && listened >= length * 0.5))
@@ -121,6 +206,7 @@ pub fn record(t: &Track, listened: f32, length: f32) {
         weekday,
         at_start: STARTED.lock().ok().and_then(|s| s.as_ref().and_then(|m| m.get(&t.video_id).copied())).unwrap_or_default(),
     };
+    session_saw(&o);
     let Ok(line) = serde_json::to_string(&o) else { return };
     let _one = FILE.lock();
     let _ = std::fs::create_dir_all(crate::data_dir());
@@ -173,15 +259,28 @@ pub fn weights_of(outcomes: &[Outcome]) -> HashMap<String, f32> {
 }
 
 /// The weights, worked out again at most every 10 minutes (and after each new end).
-static CACHE: Mutex<Option<(Instant, HashMap<String, f32>)>> = Mutex::new(None);
+/// The sources' weights and the artists' day kinds, worked out again at most every 10 minutes.
+type Learned = (Instant, HashMap<String, f32>, HashMap<String, [u32; 4]>);
+static CACHE: Mutex<Option<Learned>> = Mutex::new(None);
+
+fn learned<T>(f: impl FnOnce(&HashMap<String, f32>, &HashMap<String, [u32; 4]>) -> T) -> Option<T> {
+    let mut c = CACHE.lock().ok()?;
+    if c.as_ref().is_none_or(|(at, ..)| at.elapsed() > Duration::from_secs(600)) {
+        let all = load();
+        *c = Some((Instant::now(), weights_of(&all), day_kinds_of(&all)));
+    }
+    c.as_ref().map(|(_, w, d)| f(w, d))
+}
 
 /// A source's weight (see [`weights_of`]).
 pub fn source_weight(source: &str) -> f32 {
-    let Ok(mut c) = CACHE.lock() else { return 1.0 };
-    if c.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(600)) {
-        *c = Some((Instant::now(), weights_of(&load())));
-    }
-    c.as_ref().and_then(|(_, w)| w.get(source).copied()).unwrap_or(1.0)
+    learned(|w, _| w.get(source).copied().unwrap_or(1.0)).unwrap_or(1.0)
+}
+
+/// An artist's points for today's kind of day (see [`day_boost_from`]).
+pub fn day_boost(artist: &str) -> i32 {
+    let (_, weekday) = local_hour_weekday(crate::updates::now());
+    learned(|_, d| day_boost_from(d, artist, weekday)).unwrap_or(0)
 }
 
 /// The local hour and weekday (0 Sunday) of a time, in the system's time zone.
@@ -234,6 +333,25 @@ mod tests {
         assert_eq!(source_of("s1"), RADIO);
         assert_eq!(source_of("s2"), AI);
         assert_eq!(source_of("never"), MANUAL);
+    }
+
+    #[test]
+    fn an_artist_heard_more_on_weekends_is_lifted_then() {
+        let mut o = Vec::new();
+        for i in 0..8 {
+            let mut we = end(RADIO, true);
+            we.artist = "A".into();
+            we.weekday = 5;
+            o.push(we);
+            let mut wd = end(RADIO, i % 4 == 0);
+            wd.artist = "A".into();
+            wd.weekday = 2;
+            o.push(wd);
+        }
+        let d = day_kinds_of(&o);
+        assert_eq!(day_boost_from(&d, "A", 5), 6, "Friday");
+        assert_eq!(day_boost_from(&d, "A", 2), -4, "Tuesday");
+        assert_eq!(day_boost_from(&d, "nobody", 5), 0);
     }
 
     #[test]

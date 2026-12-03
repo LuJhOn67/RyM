@@ -1335,6 +1335,7 @@ struct Scored {
 fn order(mut cands: Vec<Scored>, n: usize, liked_every: usize, per_artist: Option<usize>) -> Vec<Track> {
     let mut out = Vec::new();
     let mut last: [String; 2] = Default::default();
+    let mut last_album = String::new();
     let mut since_liked = 0usize;
     let mut per: HashMap<String, usize> = HashMap::new();
     while out.len() < n {
@@ -1353,7 +1354,9 @@ fn order(mut cands: Vec<Scored>, n: usize, liked_every: usize, per_artist: Optio
                 } else {
                     0
                 };
-                -(s.points - repeat)
+                // Variety: two songs of the same album back to back lose points too.
+                let same_album = if !s.t.album.is_empty() && s.t.album == last_album { 12 } else { 0 };
+                -(s.points - repeat - same_album)
             })
             .map(|(i, _)| i);
         let Some(i) = best else { break };
@@ -1361,6 +1364,7 @@ fn order(mut cands: Vec<Scored>, n: usize, liked_every: usize, per_artist: Optio
         since_liked = if s.liked { 0 } else { since_liked + 1 };
         *per.entry(s.artist.clone()).or_default() += 1;
         last = [s.artist.clone(), std::mem::take(&mut last[0])];
+        last_album = s.t.album.clone();
         out.push(s.t);
     }
     out
@@ -1463,9 +1467,14 @@ fn rank_up_next(notes: &mut Notes, radio: Vec<Track>, seed: &Track, liked: &[Tra
             points -= 4;
         }
         // A close feel to the playing song (a calm one after a calm one), when both are known.
-        if let (Some(a), Some(b)) = (seed_feel.as_ref(), crate::feel::get(&t.video_id)) {
-            points += crate::feel::closeness(a, &b);
+        let feel = crate::feel::get(&t.video_id);
+        if let (Some(a), Some(b)) = (seed_feel.as_ref(), feel.as_ref()) {
+            points += crate::feel::closeness(a, b);
         }
+        // This session's mood: artists and energies skipped lately are kept off for now.
+        points += crate::outcomes::session_penalty(&artist, feel.map(|f| f.energy));
+        // The artists heard more on this kind of day (the weekend or the others).
+        points += crate::outcomes::day_boost(&artist);
         // How well this source's songs have done for this listener (learned: 0.6 to 1.5).
         let w = crate::outcomes::source_weight(if is_liked { crate::outcomes::LIKED } else { crate::outcomes::RADIO });
         points += ((w - 1.0) * 20.0) as i32;
