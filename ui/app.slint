@@ -992,11 +992,15 @@ component CardRow inherits Rectangle {
     flick := Flickable {
         width: max(1, floor((parent.width - 70px * Ui.k) / root.cell)) * root.cell;
         x: Ui.rtl ? parent.width - self.width : 0;
-        content-width: row.preferred-width;
+        content-width: max(self.width, root.cards.length * root.cell);
         interactive: true;
-        row := HorizontalLayout {
-            alignment: start;
-            for c in root.cards: CardItem { card: c; }
+        // Arabic: the first card on the right, and the row starts there.
+        changed content-width => {
+            self.content-x = Ui.rtl ? self.width - self.content-width : 0;
+        }
+        for c[i] in root.cards: CardItem {
+            x: Ui.rtl ? flick.content-width - (i + 1) * root.cell : i * root.cell;
+            card: c;
         }
     }
     if root.cards.length > 3: Icon {
@@ -1004,9 +1008,16 @@ component CardRow inherits Rectangle {
         y: 80px * Ui.k;
         size: 67px * Ui.k;
         source: @image-url("icons/arrow-right.svg");
-        // On to the next cards; from the last ones, back to the first.
+        transform-rotation: Ui.rtl ? 180deg : 0deg;
+        // On to the next cards; from the last ones, back to the first (to the left in Arabic).
         clicked => {
-            if (flick.content-x <= flick.width - flick.content-width + 1px) {
+            if (Ui.rtl) {
+                if (flick.content-x >= -1px) {
+                    flick.content-x = flick.width - flick.content-width;
+                } else {
+                    flick.content-x = min(0, flick.content-x + flick.width);
+                }
+            } else if (flick.content-x <= flick.width - flick.content-width + 1px) {
                 flick.content-x = 0;
             } else {
                 flick.content-x = max(flick.width - flick.content-width, flick.content-x - flick.width);
