@@ -1408,6 +1408,8 @@ fn rank_up_next(notes: &mut Notes, radio: Vec<Track>, seed: &Track, liked: &[Tra
         *liked_artists.entry(first_artist(&t.artist)).or_default() += 1;
     }
     let radio_artists: HashSet<String> = radio.iter().map(|t| first_artist(&t.artist)).collect();
+    // The playing song's feel (tempo and energy), when it was measured.
+    let seed_feel = crate::feel::get(&seed.video_id);
     let mut rng = Rng(random | 1);
     let mut ids: HashSet<String> = HashSet::from([seed.video_id.clone()]);
     let mut keys: HashSet<String> = HashSet::from([same_song_key(seed)]);
@@ -1459,6 +1461,10 @@ fn rank_up_next(notes: &mut Notes, radio: Vec<Track>, seed: &Track, liked: &[Tra
         }
         if is_liked {
             points -= 4;
+        }
+        // A close feel to the playing song (a calm one after a calm one), when both are known.
+        if let (Some(a), Some(b)) = (seed_feel.as_ref(), crate::feel::get(&t.video_id)) {
+            points += crate::feel::closeness(a, &b);
         }
         // How well this source's songs have done for this listener (learned: 0.6 to 1.5).
         let w = crate::outcomes::source_weight(if is_liked { crate::outcomes::LIKED } else { crate::outcomes::RADIO });

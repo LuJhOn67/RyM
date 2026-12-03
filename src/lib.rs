@@ -24,6 +24,7 @@ pub mod lyric_sources;
 pub mod material;
 pub mod outcomes;
 pub mod lab;
+pub mod feel;
 pub mod link;
 pub mod player_core;
 pub mod links;

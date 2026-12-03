@@ -4490,7 +4490,7 @@ fn tick(st: &Shared) {
     }
     slow("device eq", started);
     type Step = (&'static str, fn(&Shared));
-    let steps: [Step; 10] = [
+    let steps: [Step; 11] = [
         ("watch output", watch_output),
         ("screen saver", screen_saver),
         ("focus", focus_tick),
@@ -4501,6 +4501,7 @@ fn tick(st: &Shared) {
         ("extras", extras),
         ("reset", scheduled_reset),
         ("animations", animations),
+        ("feel", feel_tick),
     ];
     for (what, step) in steps {
         let at = Instant::now();
@@ -4510,6 +4511,20 @@ fn tick(st: &Shared) {
     let rest = Instant::now();
     tick_rest(st);
     slow("tick", rest);
+}
+
+/// The playing song's feel (tempo, energy, bass), measured once some 40 s in from what Automix
+/// hears, and kept for Up next's order.
+fn feel_tick(st: &Shared) {
+    let s = st.borrow();
+    let Some(t) = s.q.now() else { return };
+    let Some(a) = s.audio.as_ref() else { return };
+    if !a.is_playing() || a.position() < 40.0 || rymplayer::feel::known(&t.video_id) {
+        return;
+    }
+    if let Some(f) = rymplayer::feel::measure(&a.loudness(30.0), a.bands()) {
+        rymplayer::feel::learn(&t.video_id, f);
+    }
 }
 
 fn tick_rest(st: &Shared) {
