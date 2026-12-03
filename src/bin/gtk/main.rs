@@ -704,6 +704,13 @@ enum Ev {
     Parsers(String),
     /// A settings row's text, by its key (see `SETTING_TEXT`): what a button's work came to.
     SettingText(&'static str, String),
+    /// RyM AI: the coming songs' order for the song (its id) that was playing when asked.
+    AiOrder(String, anyhow::Result<Vec<String>>),
+    /// Last.fm: the token and the page to allow RyM on; then the session and the user.
+    LastFmToken(anyhow::Result<(String, String)>),
+    LastFmSession(anyhow::Result<(String, String)>),
+    /// RyM huB: the member's key for a /link code.
+    HubLinked(anyhow::Result<String>),
     Done,
 }
 
@@ -836,6 +843,13 @@ struct Ui {
     device_eq: core::DeviceEq,
     /// Headphones or Bluetooth connected with nothing playing: ask what to play.
     output_watch: core::OutputWatch,
+    /// RyM AI: Up next is to be put in order (once the song played 25 s), and the songs it ordered.
+    ai_order_due: bool,
+    ai_ordered: HashSet<String>,
+    /// RyM huB: the last song sent.
+    hub_sent: String,
+    /// Last.fm: the token waiting for "Finish connecting".
+    lastfm_token: Option<String>,
     loading: bool,
     radio_pending: bool,
     /// Liquid Aurora: the loudest bass lately; the theme extras last shown (vinyl, aurora, colors).
@@ -1704,6 +1718,10 @@ fn build(app: &Application) {
         streak: Default::default(),
         device_eq: Default::default(),
         output_watch: Default::default(),
+        ai_order_due: false,
+        ai_ordered: HashSet::new(),
+        hub_sent: String::new(),
+        lastfm_token: None,
         loading: false,
         radio_pending: false,
         bass_peak: 0.05,
@@ -2405,6 +2423,195 @@ fn switch(on: bool, ui: &Shared, set: impl Fn(&mut Config, bool) + 'static) -> g
     w
 }
 
+/// A text box saved into the config as it's typed (`set`), with `hint` while empty.
+fn text_entry(ui: &Shared, now: &str, hint: &str, set: impl Fn(&mut Config, String) + 'static) -> gtk::Entry {
+    let e = gtk::Entry::new();
+    e.set_text(now);
+    e.set_placeholder_text(Some(hint));
+    e.set_width_chars(24);
+    e.set_valign(Align::Center);
+    let ui = ui.clone();
+    e.connect_changed(move |e| {
+        let mut s = ui.borrow_mut();
+        set(&mut s.config, e.text().trim().to_string());
+        s.config.save();
+    });
+    e
+}
+
+/// Settings: RyM huB (sharing what plays, the link for listening XP), Last.fm, and RyM AI.
+fn accounts_settings(ui: &Shared, page: &gtk::Box, config: &Config) {
+    page.append(&label("RyM huB", &["shelf"]));
+    page.append(&setting_row(
+        tr("Share what I play in RyM huB"),
+        tr("Each song you play shows in the now-playing room of RyM huB, RyM's Discord server"),
+        &switch(config.hub_share, ui, |c, on| c.hub_share = on),
+    ));
+    page.append(&setting_row(tr("Name shown there"), tr("Empty: no name, just the song"), &text_entry(ui, &config.hub_name, "", |c, t| c.hub_name = t.chars().take(32).collect())));
+    let code = gtk::Entry::new();
+    code.set_placeholder_text(Some(if config.hub_key.is_empty() { tr("Link code") } else { tr("Linked") }));
+    code.set_width_chars(12);
+    code.set_valign(Align::Center);
+    {
+        let ui = ui.clone();
+        code.connect_activate(move |e| {
+            let text = e.text().trim().to_string();
+            if !text.is_empty() {
+                e.set_text("");
+                post(&ui, async move { Ev::HubLinked(rymplayer::discord::link_hub(text).await) });
+            }
+        });
+    }
+    page.append(&setting_row(tr("Link code"), tr("From /link in RyM huB: each song you play then earns listening XP and levels"), &code));
+
+    page.append(&label("Last.fm", &["shelf"]));
+    page.append(&setting_row(tr("API key"), "", &text_entry(ui, &config.lastfm_key, "", |c, t| c.lastfm_key = t)));
+    page.append(&setting_row(tr("Shared secret"), "", &text_entry(ui, &config.lastfm_secret, "", |c, t| c.lastfm_secret = t)));
+    let connected = !config.lastfm_session.is_empty();
+    let (row, about) = text_button_row(
+        "Last.fm",
+        &if connected { format!("{} {}", tr("Connected as"), config.lastfm_user) } else { tr("Songs you play go into your Last.fm profile (needs an API key and secret from last.fm/api)").to_string() },
+        if connected { tr("Disconnect") } else { tr("Connect") },
+    );
+    keep_setting_text("lastfm", &about);
+    {
+        let ui = ui.clone();
+        row.1.connect_clicked(move |b| {
+            let (key, secret, session, token) = {
+                let s = ui.borrow();
+                (s.config.lastfm_key.clone(), s.config.lastfm_secret.clone(), s.config.lastfm_session.clone(), s.lastfm_token.clone())
+            };
+            if !session.is_empty() {
+                let mut s = ui.borrow_mut();
+                s.config.lastfm_session.clear();
+                s.config.lastfm_user.clear();
+                s.config.save();
+                b.set_label(tr("Connect"));
+                about.set_text(tr("Songs you play go into your Last.fm profile (needs an API key and secret from last.fm/api)"));
+            } else if key.is_empty() || secret.is_empty() {
+                toast(&ui, tr("Put your Last.fm API key and secret first (last.fm/api)"));
+            } else if let Some(token) = token {
+                post(&ui, async move { Ev::LastFmSession(rymplayer::lastfm::finish(&key, &secret, &token).await) });
+            } else {
+                b.set_label(tr("Finish connecting"));
+                about.set_text(tr("Allow RyM on the Last.fm page that opened, then press here"));
+                post(&ui, async move { Ev::LastFmToken(rymplayer::lastfm::start(&key, &secret).await) });
+            }
+        });
+    }
+    page.append(&row.0);
+
+    page.append(&label(tr("AI (smarter RaM points)"), &["shelf"]));
+    use rymplayer::ai::Provider;
+    let names: Vec<&str> = Provider::ALL.iter().map(|p| tr(p.name())).collect();
+    let provider = gtk::DropDown::from_strings(&names);
+    provider.set_selected(Provider::ALL.iter().position(|p| *p == Provider::from_name(&config.ai_provider)).unwrap_or(0) as u32);
+    provider.set_valign(Align::Center);
+    {
+        let ui = ui.clone();
+        provider.connect_selected_notify(move |d| {
+            let mut s = ui.borrow_mut();
+            s.config.ai_provider = Provider::ALL[d.selected() as usize % Provider::ALL.len()].name().to_string();
+            // Another provider's model name doesn't fit this one.
+            s.config.ai_model.clear();
+            s.config.save();
+            rymplayer::ai::forget_picks();
+        });
+    }
+    page.append(&setting_row(tr("AI"), "", &provider));
+    // The key is sealed apart, never in config.json.
+    let key = gtk::PasswordEntry::new();
+    key.set_show_peek_icon(true);
+    key.set_valign(Align::Center);
+    if rymplayer::secret::read_named(rymplayer::ai::KEY_NAME).is_some() {
+        key.set_placeholder_text(Some("••••••••"));
+    }
+    key.connect_activate(|e| {
+        let text = e.text().trim().to_string();
+        if !text.is_empty() {
+            let _ = rymplayer::secret::write_named(rymplayer::ai::KEY_NAME, &text);
+            rymplayer::ai::forget_picks();
+            e.set_text("");
+            e.set_placeholder_text(Some("••••••••"));
+        }
+    });
+    page.append(&setting_row(tr("API key"), Provider::from_name(&config.ai_provider).key_from(), &key));
+    page.append(&setting_row(tr("Model"), tr("Empty: automatic"), &text_entry(ui, &config.ai_model, tr("Automatic"), |c, t| c.ai_model = t)));
+    page.append(&setting_row(tr("Address (Custom only)"), tr("Like http://localhost:1234/v1"), &text_entry(ui, &config.ai_base, "", |c, t| c.ai_base = t)));
+    page.append(&setting_row(
+        tr("Tell the kinds apart"),
+        tr("Artists RaM points doesn't know: the AI says songs, Husseini, Quran, nasheeds or talks (your own word still wins)"),
+        &switch(config.ai_kinds, ui, |c, on| c.ai_kinds = on),
+    ));
+    page.append(&setting_row(tr("Order Up next"), tr("The songs RaM points picked, in the order that fits what's playing"), &switch(config.ai_up_next, ui, |c, on| c.ai_up_next = on)));
+    page.append(&setting_row(
+        tr("AI picks on the home page"),
+        tr("A shelf of songs for your taste (asked every 12 hours)"),
+        &switch(config.ai_picks, ui, |c, on| c.ai_picks = on),
+    ));
+    let (row, about) = text_button_row(tr("Test the AI"), &{
+        let st = rymplayer::ai::status();
+        if st.is_empty() { tr("What's sent: song titles and artists only").to_string() } else { st }
+    }, tr("Test"));
+    keep_setting_text("ai", &about);
+    {
+        let ui = ui.clone();
+        row.1.connect_clicked(move |_| match rymplayer::ai::settings() {
+            None => about.set_text(tr("Pick an AI and paste its key first")),
+            Some(s) => {
+                about.set_text(tr("Asking…"));
+                post(&ui, async move { Ev::SettingText("ai", rymplayer::ai::test(&s).await.unwrap_or_else(|e| e.to_string())) });
+            }
+        });
+    }
+    page.append(&row.0);
+}
+
+/// RyM huB: the playing song sent (shared, or linked for listening XP), once per song.
+fn hub_share(ui: &Shared) {
+    let (vid, name, key, share) = {
+        let mut s = ui.borrow_mut();
+        let Some(t) = s.q.now().cloned() else { return };
+        let (share, key) = (s.config.hub_share, s.config.hub_key.clone());
+        if (!share && key.is_empty()) || !rymplayer::is_youtube(&t.video_id) || s.hub_sent == t.video_id {
+            return;
+        }
+        s.hub_sent = t.video_id.clone();
+        (t.video_id, s.config.hub_name.clone(), key, share)
+    };
+    post(ui, async move {
+        if let Err(e) = rymplayer::discord::share_now_playing(vid, name, key, share).await {
+            log(&format!("RyM huB: {e}"));
+        }
+        Ev::Done
+    });
+}
+
+/// RyM AI: the next 10 to 15 coming songs in the AI's order (the song played 25 s), unless 3 or
+/// more of them were ordered before.
+fn ask_ai_order(ui: &Shared) {
+    let (settings, now, recent, coming) = {
+        let mut s = ui.borrow_mut();
+        s.ai_order_due = false;
+        let Some(settings) = rymplayer::ai::settings() else { return };
+        let (Some(current), Some(now)) = (s.q.current, s.q.now().cloned()) else { return };
+        let start = (current + 2).min(s.q.songs.len());
+        if s.q.songs[start..].iter().filter(|t| s.ai_ordered.contains(&t.video_id)).count() >= 3 {
+            return;
+        }
+        let coming: Vec<Track> = s.q.songs[start..].iter().take(rymplayer::ai::ORDER_BATCH).cloned().collect();
+        if coming.len() < 3 {
+            return;
+        }
+        let recent: Vec<Track> = s.q.songs[..current.min(s.q.songs.len())].iter().rev().take(8).cloned().collect();
+        (settings, now, recent, coming)
+    };
+    post(ui, async move {
+        let seed = now.video_id.clone();
+        Ev::AiOrder(seed, rymplayer::ai::order(&settings, &now, &recent, &coming).await)
+    });
+}
+
 /// Settings > Sound, the playing: gapless, the arrow keys' step, long talks' speed, headphones,
 /// and the songs kept on this computer (how much, and clearing them).
 fn playback_settings(ui: &Shared, page: &gtk::Box, config: &Config) {
@@ -2836,6 +3043,7 @@ fn sound_settings(ui: &Shared, page: &gtk::Box, config: &Config) {
     }
     page.append(&setting_row(tr("Show on Discord"), tr("The song you're playing on your Discord profile (Discord must be running)"), &discord));
     page.append(&setting_row(tr("Discord application ID"), tr("Make an application at discord.com/developers and paste its ID"), &app_id));
+    accounts_settings(ui, page, config);
 
     page.append(&label(tr("Floating lyrics"), &["shelf"]));
     let through = switch(config.overlay_click_through, ui, |c, on| c.overlay_click_through = on);
@@ -5513,6 +5721,12 @@ fn tick(ui: &Shared) {
     if loaded && let Some(t) = s.q.now() {
         rymplayer::talk_place::note(&t.video_id, pos, dur);
     }
+    // RyM AI: Up next in order once the song played 25 seconds (not while skipping through).
+    if s.ai_order_due && playing && pos >= 25.0 && !s.loading {
+        drop(s);
+        ask_ai_order(ui);
+        s = ui.borrow_mut();
+    }
     // Theme extras: the record turns, Liquid Aurora pulses with the bass, the needles follow.
     {
         let key = (s.config.vinyl, s.config.aurora, s.config.palette.clone());
@@ -6604,6 +6818,7 @@ fn poll_events(ui: &Shared) {
                             let slider = ui.borrow().w.volume.clone();
                             slider.set_value(v as f64);
                         }
+                        hub_share(ui);
                         // Last.fm: "now playing", and its listening counts from now.
                         let mut s = ui.borrow_mut();
                         let dur = s.audio.as_ref().and_then(Audio::duration).unwrap_or(0.0);
@@ -6769,6 +6984,16 @@ fn poll_events(ui: &Shared) {
             Ev::Radio(result) => {
                 ui.borrow_mut().radio_pending = false;
                 if let Ok(tracks) = result {
+                    // RyM AI: the radio's artists RaM points doesn't know get their kind; Up next
+                    // is put in order once the song played a while.
+                    let for_kinds = tracks.clone();
+                    post(ui, async move {
+                        rymplayer::ai::learn_kinds(for_kinds).await;
+                        Ev::Done
+                    });
+                    if rymplayer::ai::wants("up-next") && rymplayer::ai::settings().is_some() {
+                        ui.borrow_mut().ai_order_due = true;
+                    }
                     let mut s = ui.borrow_mut();
                     let fresh: Vec<Track> = match s.q.now().cloned() {
                         Some(seed) => rymplayer::player_core::fresh_up_next(&s.q, &s.played, &s.liked_tracks, tracks, &seed, false),
@@ -6850,6 +7075,51 @@ fn poll_events(ui: &Shared) {
                 update_batch(ui);
             }
             Ev::Done => {}
+            Ev::AiOrder(seed, Ok(order)) => {
+                let moved = {
+                    let mut s = ui.borrow_mut();
+                    let still = s.q.now().is_some_and(|t| t.video_id == seed);
+                    let current = s.q.current;
+                    s.ai_ordered.extend(order.iter().cloned());
+                    if s.ai_ordered.len() > 500 {
+                        s.ai_ordered.clear();
+                    }
+                    still && rymplayer::queue::reorder_coming(&mut s.q.songs, current, &order)
+                };
+                if moved {
+                    render_queue(ui);
+                }
+            }
+            Ev::AiOrder(_, Err(e)) => log(&format!("AI order: {e}")),
+            Ev::LastFmToken(Ok((token, page))) => {
+                ui.borrow_mut().lastfm_token = Some(token);
+                let _ = rymplayer::updates::open_link(&page);
+            }
+            Ev::LastFmSession(Ok((session, user))) => {
+                {
+                    let mut s = ui.borrow_mut();
+                    s.lastfm_token = None;
+                    s.config.lastfm_session = session;
+                    s.config.lastfm_user = user.clone();
+                    s.config.save();
+                }
+                toast(ui, &format!("Last.fm: {user}"));
+                SETTING_TEXT.with(|t| {
+                    if let Some(l) = t.borrow().iter().find(|(k, _)| *k == "lastfm").and_then(|(_, w)| w.upgrade()) {
+                        l.set_text(&format!("{} {user}", tr("Connected as")));
+                    }
+                });
+            }
+            Ev::LastFmToken(Err(e)) | Ev::LastFmSession(Err(e)) => toast(ui, &e.to_string()),
+            Ev::HubLinked(Ok(key)) => {
+                {
+                    let mut s = ui.borrow_mut();
+                    s.config.hub_key = key;
+                    s.config.save();
+                }
+                toast(ui, tr("Linked to RyM huB"));
+            }
+            Ev::HubLinked(Err(e)) => toast(ui, &format!("{} ({e})", tr("That code didn't work (codes last 15 minutes)"))),
             Ev::SettingText(key, text) => SETTING_TEXT.with(|t| {
                 if let Some(l) = t.borrow().iter().find(|(k, _)| *k == key).and_then(|(_, w)| w.upgrade()) {
                     l.set_text(&text);

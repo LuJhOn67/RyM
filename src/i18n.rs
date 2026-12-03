@@ -603,6 +603,7 @@ fn arabic(en: &str) -> Option<&'static str> {
         "Played songs kept" => "الأغاني المحفوظة",
         "The oldest go once there are more" => "الأقدم تنمسح من تزيد",
         "Cleared" => "انمسحت",
+        "Test" => "جرّب",
         "RyM Expressive in light colors, still from the cover" => "RyM Expressive بألوان فاتحة، تبقى من الغلاف",
         "The playing song's colors on the buttons and the wave" => "ألوان الأغنية الحالية على الأزرار والموجة",
         "Moving wave" => "موجة متحركة",
