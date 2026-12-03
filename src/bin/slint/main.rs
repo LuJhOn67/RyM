@@ -156,6 +156,8 @@ struct Models {
     home: Rc<VecModel<Shelf>>,
     home_cards: Vec<Rc<VecModel<Card>>>,
     list: Rc<VecModel<Song>>,
+    /// The rows of `list` the window makes (from `list_first`).
+    list_view: Rc<VecModel<Song>>,
     results: Rc<VecModel<Song>>,
     playlists: Rc<VecModel<Card>>,
     suggestions: Rc<VecModel<Suggest>>,
@@ -262,6 +264,8 @@ struct State {
     loading_more: bool,
     /// The list page (a playlist, liked songs, an artist, history) and where it goes on.
     list: Vec<Track>,
+    /// The list page's first row made (see `list_window`).
+    list_first: usize,
     list_more: Option<More>,
     list_id: u64,
     results: Vec<Track>,
@@ -707,6 +711,7 @@ fn models() -> Models {
         home: Rc::new(VecModel::default()),
         home_cards: Vec::new(),
         list: Rc::new(VecModel::default()),
+        list_view: Rc::new(VecModel::default()),
         results: Rc::new(VecModel::default()),
         playlists: Rc::new(VecModel::default()),
         suggestions: Rc::new(VecModel::default()),
@@ -731,6 +736,7 @@ fn build(ui: &AppWindow, config: Config) -> Shared {
     app.set_home(ModelRc::from(m.home.clone()));
     app.set_jump(ModelRc::from(m.jump.clone()));
     app.set_list(ModelRc::from(m.list.clone()));
+    app.set_list_view(ModelRc::from(m.list_view.clone()));
     app.set_results(ModelRc::from(m.results.clone()));
     app.set_playlists(ModelRc::from(m.playlists.clone()));
     app.set_suggestions(ModelRc::from(m.suggestions.clone()));
@@ -821,6 +827,7 @@ fn build(ui: &AppWindow, config: Config) -> Shared {
         home_loading: true,
         loading_more: false,
         list: Vec::new(),
+        list_first: 0,
         list_more: None,
         list_id: 0,
         results: Vec::new(),
@@ -933,6 +940,21 @@ fn wire(ui: &AppWindow, st: &Shared) {
     }));
     app.on_refresh_home(w(refresh_home));
     app.on_more(w(load_more));
+    {
+        let st = st.clone();
+        // Right after: it can come while the page is being made, with the state in use.
+        app.on_list_scrolled(move |first| {
+            let st = st.clone();
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                let mut s = st.borrow_mut();
+                let first = first.max(0) as usize;
+                if s.list_first != first {
+                    s.list_first = first;
+                    list_window(&s);
+                }
+            });
+        });
+    }
     app.on_play_all(w(|st| {
         let songs: Vec<Track> = st.borrow().list.iter().filter(|t| t.link.is_none()).cloned().collect();
         play_list(st, songs, 0);
@@ -1647,6 +1669,7 @@ fn fill_covers(st: &Shared) {
             fill_song(model, i, get(t, ROW_PX));
         }
     }
+    list_window(&s);
     for (model, tracks) in [(&s.m.similar, &s.similar), (&s.m.same, &s.same)] {
         for (i, t) in tracks.iter().enumerate() {
             fill_card(model, i, get(t, CARD_PX));
@@ -1822,6 +1845,7 @@ fn show_songs(st: &Shared, which: char) {
         let tracks = s.list.clone();
         let items: Vec<Song> = tracks.iter().enumerate().map(|(i, t)| song_item(&mut s, format!("l:{i}"), t)).collect();
         s.m.list.set_vec(items);
+        list_window(&s);
         return;
     }
     // Search: all, the songs, or the videos (the keys keep each row's place in `results`).
@@ -1954,6 +1978,30 @@ fn show_playlists(st: &Shared) {
     s.m.playlists.set_vec(cards);
 }
 
+/// The list rows the window makes: 80 from `list_first`, copied from the whole list. Rows that
+/// stay the same aren't touched, so a cover or heart coming in changes only its own row.
+const LIST_WINDOW: usize = 80;
+
+fn list_window(s: &State) {
+    let total = s.m.list.row_count();
+    let first = s.list_first.min(total);
+    let end = (first + LIST_WINDOW).min(total);
+    let rows: Vec<Song> = (first..end).filter_map(|i| s.m.list.row_data(i)).collect();
+    let view = &s.m.list_view;
+    if view.row_count() == rows.len() {
+        for (i, row) in rows.into_iter().enumerate() {
+            if view.row_data(i).as_ref() != Some(&row) {
+                view.set_row_data(i, row);
+            }
+        }
+    } else {
+        view.set_vec(rows);
+    }
+    if let Some(ui) = s.ui.upgrade() {
+        ui.global::<App>().set_list_first(first as i32);
+    }
+}
+
 /// Hearts in every list follow the likes.
 fn refresh_hearts(st: &Shared) {
     let s = st.borrow();
@@ -1973,6 +2021,7 @@ fn refresh_hearts(st: &Shared) {
             }
         }
     }
+    list_window(&s);
     if let Some(ui) = s.ui.upgrade() {
         ui.global::<App>().set_liked(liked_now);
     }
@@ -1994,6 +2043,7 @@ fn mark_playing(st: &Shared) {
             }
         }
     }
+    list_window(&s);
 }
 
 // ---------------------------------------------------------------- settings
@@ -3597,6 +3647,8 @@ fn new_list(st: &Shared, title: String, paged: bool) -> u64 {
         s.list.clear();
         s.list_more = None;
         s.m.list.set_vec(Vec::new());
+        s.list_first = 0;
+        list_window(&s);
         s.list_id
     };
     with_app(st, |a| {
@@ -7315,6 +7367,11 @@ fn render_sample(out: &str, page: i32, theme_index: i32) {
         song("Slow Tide", "Mira Sol", swatch(120, 120, 120)),
         song("ليل بغداد", "فرقة النخيل", swatch(60, 110, 70)),
     ]))));
+    // Page 5: a long list (300 songs), of which the window makes only the first 80.
+    let long: Vec<Song> = (0..300).map(|i| song(&format!("Song {}", i + 1), "Lumen", swatch((i * 37 % 200) as u8 + 30, 60, 120))).collect();
+    app.set_list_title("Liked songs".into());
+    app.set_list_view(ModelRc::from(Rc::new(VecModel::from(long[..LIST_WINDOW].to_vec()))));
+    app.set_list(ModelRc::from(Rc::new(VecModel::from(long))));
     let card = |t: &str, a: &str, c: Image| Card { key: "s:0".into(), title: t.into(), sub: a.into(), cover: c };
     let cards = vec![
         card("Afterglow", "Lumen", swatch(30, 30, 30)),

@@ -268,6 +268,11 @@ export global App {
     in property <[Shelf]> home;
     in property <bool> home-loading;
     in property <[Song]> list;
+    // The rows of `list` on screen and around it (from `list-first`): only these are made.
+    in property <[Song]> list-view;
+    in property <int> list-first;
+    // The list page scrolled: its first row to make (in steps of 10).
+    callback list-scrolled(int);
     in property <string> list-title;
     in property <bool> list-loading;
     in property <bool> list-more;
@@ -1096,6 +1101,9 @@ component Dot inherits Rectangle {
 // A page that scrolls, with the scrollbar of the layout (a track with a rounded thumb).
 component Page inherits Rectangle {
     in property <length> content-height;
+    // How far down the page is, and how tall its window (for lists that make only what shows).
+    out property <length> scrolled: -flick.content-y;
+    out property <length> view-h: flick.height;
     callback near-end();
     flick := Flickable {
         x: Ui.rtl ? 20px * Ui.k : 0;
@@ -2334,8 +2342,29 @@ component ListPage inherits Page {
             color: Theme.dim;
             horizontal-alignment: Ui.start;
         }
-        for s in App.list: SongRow { song: s; handle: false; }
+        // Only the rows on screen and around them are made (80 from `list-first`), each in its
+        // place: Likes and History have thousands, and making them all made scrolling lag.
+        rows := Rectangle {
+            height: App.list.length > 0 ? App.list.length * root.pitch - root.gap : 0;
+            for s[i] in App.list-view: SongRow {
+                x: 0;
+                y: (App.list-first + i) * root.pitch;
+                width: parent.width;
+                height: root.row-h;
+                song: s;
+                handle: false;
+            }
+        }
     }
+    // A row that isn't shown, for the rows' height.
+    probe := SongRow { visible: false; width: col.width; song: App.list[0]; handle: false; }
+    property <length> gap: 14px * Ui.k;
+    property <length> row-h: probe.preferred-height;
+    property <length> pitch: max(1px, root.row-h + root.gap);
+    // 20 rows above the screen, a new set every 10 rows.
+    property <int> first: max(0, floor(((root.scrolled - rows.y) / root.pitch - 20) / 10) * 10);
+    changed first => { App.list-scrolled(self.first); }
+    init => { App.list-scrolled(self.first); }
 }
 
 // Bars with their names (the stats page).
