@@ -39,4 +39,13 @@ class YtMusicApiTest {
         val pc = File("../../assets/ytm_bridge.py").readText().replace("\r\n", "\n")
         assertEquals(pc, phone)
     }
+
+    @Test
+    fun aGitHubBuildIsntSwappedForAnOlderRelease() {
+        val n = YtMusicApi::numbers
+        assertTrue("main ahead of PyPI stays", n("1.12.5.dev3+g28e00ddc0") > n("1.12.4"))
+        assertEquals("the release of the same number still replaces it", n("1.12.5"), n("1.12.5.dev3+g28e00ddc0"))
+        assertTrue(n("1.13") > n("1.12.5.dev3"))
+        assertTrue(n("2.0.0") > n("1.999.999"))
+    }
 }

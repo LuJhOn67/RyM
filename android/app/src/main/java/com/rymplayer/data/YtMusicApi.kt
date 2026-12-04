@@ -278,6 +278,11 @@ object YtMusicApi {
         runCatching { "ytmusicapi ${askBlocking(JSONObject().put("op", "version"), null)}" }.getOrElse { it.message ?: "ytmusicapi isn't working" }
     }
 
+    /** "1.12.5.dev3+g28e" → 1012005, so a build from GitHub ahead of PyPI isn't swapped for an older release. */
+    internal fun numbers(v: String): Long =
+        v.split('.').take(3).map { p -> p.takeWhile { it.isDigit() }.toLongOrNull() ?: 0 }.let { it + List(3 - it.size) { 0L } }
+            .fold(0L) { a, n -> a * 1000 + n.coerceAtMost(999) }
+
     /** The newest ytmusicapi from PyPI into the bridge's folder (it's pure Python). */
     private fun updateFromPyPI(): String {
         val c = ctx()
@@ -292,7 +297,7 @@ object YtMusicApi {
             ?: error("no wheel for ytmusicapi $version")
         val current = siteDir().listFiles()?.firstOrNull { it.name.startsWith("ytmusicapi-") && it.name.endsWith(".dist-info") }
             ?.name?.removePrefix("ytmusicapi-")?.removeSuffix(".dist-info")
-        if (current == version) return "ytmusicapi $version is up to date"
+        if (current == version || (current != null && numbers(current) > numbers(version))) return "ytmusicapi $current is up to date"
         val bytes = http.newCall(okhttp3.Request.Builder().url(wheel.getString("url")).build()).execute().use { r ->
             if (!r.isSuccessful) error("PyPI answered ${r.code}")
             r.body!!.bytes()
