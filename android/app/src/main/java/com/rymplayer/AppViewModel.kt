@@ -1879,13 +1879,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         null
     } else downloadOnline(t, best ?: downloadBest)
 
+    private val downloads = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
     private fun downloadOnline(t: Track, best: Boolean) = viewModelScope.launch {
         if (waitsForWifi()) return@launch
         // Nothing in a download may close the app: every error ends as a message.
         launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { com.rymplayer.data.RamPoints.loved(getApplication(), t, com.rymplayer.data.RamPoints.Love.Download) } }
         status = "${tr("Downloading")} \"${t.title}\"..."
+        // In the app's own scope: swiping RyM away (which ends this screen's scope) doesn't stop it.
+        val saving = downloads.async { Downloads.save(getApplication(), t, com.rymplayer.data.SecureCookie.read(prefs), best) }
         status = try {
-            Downloads.save(getApplication(), t, com.rymplayer.data.SecureCookie.read(prefs), best)
+            saving.await()
             tr("Saved to") + " " + Downloads.folderName(getApplication())
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
