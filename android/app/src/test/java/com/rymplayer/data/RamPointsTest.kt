@@ -194,6 +194,42 @@ class RamPointsTest {
     }
 
     @Test
+    fun anArtistSkippedAfterAnotherStopsFollowingIt() {
+        val n = RamPoints.Notes()
+        val now = System.currentTimeMillis()
+        n.played(t("a", "A", "Fairuz"), true, now)
+        n.left(t("a", "A", "Fairuz"), 200f, 210f, now)
+        n.played(t("b", "B", "Metallica"), false, now + 10_000)
+        n.left(t("b", "B", "Metallica"), 5f, 200f, now + 15_000)
+        assertEquals(1, n.apart("fairuz", "metallica"))
+        assertEquals("one way only", 0, n.apart("metallica", "fairuz"))
+        n.played(t("a", "A", "Fairuz"), true, now + 20_000)
+        n.left(t("a", "A", "Fairuz"), 200f, 210f, now + 25_000)
+        n.played(t("c", "C", "Metallica"), false, now + 30_000)
+        assertEquals("heard together: taken back", 0, n.apart("fairuz", "metallica"))
+    }
+
+    @Test
+    fun automaticFollowsHowNewSongsEnd() {
+        assertEquals("too few ends: balanced", 2, RamPoints.autoDiscovery(floatArrayOf(1f, 3f, 9f, 10f)))
+        assertEquals(2, RamPoints.autoDiscovery(floatArrayOf(7f, 10f, 8.5f, 10f)))
+        assertTrue(RamPoints.autoDiscovery(floatArrayOf(9f, 10f, 8f, 10f)) >= 3)
+        assertTrue(RamPoints.autoDiscovery(floatArrayOf(2f, 10f, 9f, 10f)) <= 1)
+        val n = RamPoints.Notes()
+        n.played(t("new", "N", "A"), false, 1)
+        n.left(t("new", "N", "A"), 200f, 200f)
+        n.played(t("mine", "M", "A"), true, 2)
+        n.left(t("mine", "M", "A"), 200f, 200f)
+        assertEquals(listOf(1, 1, 0, 0), n.tried.map { Math.round(it) })
+        // In the background a skip costs less.
+        val quiet = RamPoints.Notes().apply { this.quiet = true }
+        val loud = RamPoints.Notes()
+        quiet.left(t("q", "Q", "A"), 5f, 200f)
+        loud.left(t("q", "Q", "A"), 5f, 200f)
+        assertTrue(quiet.tracks.getValue("q").points > loud.tracks.getValue("q").points)
+    }
+
+    @Test
     fun pointsMergeByTheNewerPlay() {
         val n = RamPoints.Notes()
         n.tracks["songAAAAAAA"] = RamPoints.Score(10f, 100_000L)

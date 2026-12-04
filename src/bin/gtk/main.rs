@@ -2776,11 +2776,11 @@ fn sound_settings(ui: &Shared, page: &gtk::Box, config: &Config) {
         // RaM points: Up next from familiar songs to new ones.
         let names: Vec<&str> = rymplayer::ram_points::DISCOVERY_NAMES.iter().map(|n| tr(n)).collect();
         let pick = gtk::DropDown::from_strings(&names);
-        pick.set_selected(config.discovery.min(4) as u32);
+        pick.set_selected(config.discovery.min(5) as u32);
         pick.set_valign(Align::Center);
         let ui = ui.clone();
         pick.connect_selected_notify(move |d| {
-            let level = d.selected().min(4) as u8;
+            let level = d.selected().min(5) as u8;
             rymplayer::ram_points::set_discovery(level);
             let mut s = ui.borrow_mut();
             s.config.discovery = level;

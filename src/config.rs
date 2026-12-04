@@ -476,7 +476,7 @@ impl Default for Config {
             overlay_click_through: false,
             ui_zoom: 0.85,
             only_kind: String::new(),
-            discovery: 2,
+            discovery: 5,
             vocals_off: false,
             eq_by_device: Default::default(),
             accent_from_cover: false,
@@ -851,7 +851,7 @@ impl Config {
                 (true, true) => tr("On (needs an application id)").to_string(),
                 (true, false) => tr("On").to_string(),
             },
-            Setting::Discovery => tr(crate::ram_points::DISCOVERY_NAMES[self.discovery.min(4) as usize]).to_string(),
+            Setting::Discovery => crate::ram_points::discovery_label(self.discovery),
             Setting::VocalsOff => tr(if self.vocals_off { "On" } else { "Off" }).to_string(),
             Setting::SponsorBlock => tr(if self.sponsorblock { "On" } else { "Off" }).to_string(),
             Setting::Translate => tr(if self.lyrics_translation { "On" } else { "Off" }).to_string(),
@@ -895,7 +895,7 @@ impl Config {
             Setting::Discord => self.discord = !self.discord,
             Setting::VocalsOff => self.vocals_off = !self.vocals_off,
             Setting::Discovery => {
-                self.discovery = (self.discovery as i32 + step).clamp(0, 4) as u8;
+                self.discovery = (self.discovery as i32 + step).clamp(0, 5) as u8;
                 crate::ram_points::set_discovery(self.discovery);
             }
             Setting::SponsorBlock => self.sponsorblock = !self.sponsorblock,

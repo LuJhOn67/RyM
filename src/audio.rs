@@ -465,6 +465,7 @@ impl Audio {
 
     pub fn set_volume(&self, v: f32) {
         self.volume.store(v.to_bits(), Ordering::Relaxed);
+        crate::ram_points::set_volume(v);
         self.apply_volume();
     }
 

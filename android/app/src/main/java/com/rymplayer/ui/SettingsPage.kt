@@ -340,7 +340,7 @@ fun SettingsPage(vm: AppViewModel) {
                 }
             }
             Section(tr("Suggestions (RaM points)")) {
-                TapRow(Icons.Default.Tune, tr("Familiar or new"), tr("Up next: songs you like, or songs you haven't heard"), tr(com.rymplayer.data.RamPoints.DISCOVERY_NAMES[vm.discovery]), onPrev = { vm.cycleDiscovery(-1) }) { vm.cycleDiscovery() }
+                TapRow(Icons.Default.Tune, tr("Familiar or new"), tr("Up next: songs you like, or songs you haven't heard"), com.rymplayer.data.RamPoints.discoveryLabel(vm.discovery), onPrev = { vm.cycleDiscovery(-1) }) { vm.cycleDiscovery() }
                 TapRow(Icons.Default.Tune, tr("Only this kind"), tr("For you shows only this kind (a Muharram, say) · tap to change"), vm.onlyKind?.let { tr(it.title) } ?: tr("Every kind heard"), onPrev = { vm.cycleOnlyKind(-1) }) { vm.cycleOnlyKind() }
                 androidx.compose.runtime.LaunchedEffect(Unit) { vm.refreshRamSummary() }
                 val sum = vm.ramSummary
@@ -860,4 +860,13 @@ private fun AiSettings(vm: AppViewModel) {
     val about = listOf(vm.aiStatus.ifEmpty { com.rymplayer.data.Ai.status }, if (sorted > 0) "${tr("Artists sorted by the AI")}: $sorted" else "", tr("What's sent: song titles and artists only"))
         .filter { it.isNotEmpty() }.joinToString(" · ")
     TapRow(Icons.Default.AutoAwesome, tr("Test the AI"), about, tr("Test")) { vm.testAi() }
+    TapRow(Icons.Default.AutoAwesome, tr("Describe my taste"), vm.tasteText.ifEmpty { tr("What RaM points learned about you, in a few sentences (one question; artists' names only are sent)") }, tr("Describe")) { vm.describeTaste() }
+    var fix by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+    androidx.compose.material3.OutlinedTextField(
+        fix, { fix = it },
+        label = { Text(tr("Correct it")) }, placeholder = { Text(tr("Like: less Metallica, more Kadim (fewer or more of them in Up next and For you)")) }, singleLine = true,
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
+        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { if (fix.isNotBlank()) { vm.describeTaste(fix.trim()); fix = "" } }),
+        modifier = Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp, bottom = 8.dp),
+    )
 }

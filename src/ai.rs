@@ -685,6 +685,42 @@ pub fn json_in(text: &str) -> Option<Value> {
     None
 }
 
+// ---------------------------------------------------------------- describing the taste
+
+const TASTE_SYSTEM: &str = "You describe a music listener's taste to them from what their player learned. Write 3 to 5 short sentences in plain everyday words, speaking to them (you). Say what they like, when they listen to what, and what they skip. Use only the facts given; never invent artists or habits. No lists, no headings.";
+
+const FIX_SYSTEM: &str = "A music player described a listener's taste, and the listener corrects it. From their words, pick the artists they want more of and fewer of, only from the list of known artists, written exactly as listed. Answer only JSON: {\"more\": [\"...\"], \"less\": [\"...\"]}. Empty lists when none fit.";
+
+/// "Describe my taste": what RaM points learned, in a few sentences, in the app's language.
+pub async fn describe_taste(s: &Settings) -> Result<String> {
+    let lang = if crate::i18n::is_arabic() { "Write in simple Iraqi Arabic." } else { "Write in English." };
+    let text = chat(s, Ask { tier: Tier::Main, by_hand: true, max_tokens: 350 }, &format!("{TASTE_SYSTEM} {lang}"), &crate::ram_points::taste_facts()).await?;
+    Ok(text.trim().to_string())
+}
+
+/// The artists for more and fewer suggestions in `answer` (see [`FIX_SYSTEM`]).
+pub fn parse_taste_fix(answer: &str) -> (Vec<String>, Vec<String>) {
+    let v = json_in(answer).unwrap_or_default();
+    let list = |k: &str| v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).take(20).collect()).unwrap_or_default();
+    (list("more"), list("less"))
+}
+
+/// "Correct it": the user's words about their taste, turned into more or fewer of known
+/// artists (one question); returns what changed, in a line.
+pub async fn fix_taste(s: &Settings, words: &str) -> Result<String> {
+    let user = format!("{}
+
+The listener says: {words}", crate::ram_points::taste_facts());
+    let answer = chat(s, Ask { tier: Tier::Light, by_hand: true, max_tokens: 200 }, FIX_SYSTEM, &user).await?;
+    let (more, less) = parse_taste_fix(&answer);
+    let (more, less) = crate::ram_points::apply_taste_fix(&more, &less);
+    use crate::i18n::tr;
+    Ok(match (more.is_empty(), less.is_empty()) {
+        (true, true) => tr("No known artist in that: try their names").to_string(),
+        _ => [(tr("More of"), more), (tr("Less of"), less)].into_iter().filter(|(_, v)| !v.is_empty()).map(|(w, v)| format!("{w}: {}", v.join(", "))).collect::<Vec<_>>().join(" · "),
+    })
+}
+
 // ---------------------------------------------------------------- finding the best model
 
 /// How costly a model likely is, from its name (the providers don't list prices): 1 small and
@@ -1144,6 +1180,14 @@ pub fn forget_picks() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_taste_fix_reads_the_artists_from_the_answer() {
+        let (more, less) = parse_taste_fix("Sure: {\"more\": [\"Kadim Al Sahir\"], \"less\": [\"Metallica\", 3]}");
+        assert_eq!(more, vec!["Kadim Al Sahir"]);
+        assert_eq!(less, vec!["Metallica"]);
+        assert_eq!(parse_taste_fix("no idea"), (vec![], vec![]));
+    }
 
     #[test]
     fn the_cheapest_model_that_answers_right_is_picked() {

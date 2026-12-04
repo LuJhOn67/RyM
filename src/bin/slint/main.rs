@@ -104,6 +104,7 @@ enum Ev {
     Bgutil(String),
     /// RyM AI: the test's answer; Up next in the AI's order (for the song it was asked for).
     AiTested(String),
+    AiTaste(String),
     /// The provider's models, for the settings' list.
     AiModels(anyhow::Result<Vec<String>>),
     AiOrder(String, anyhow::Result<Vec<String>>),
@@ -329,6 +330,8 @@ struct State {
     bgutil_text: String,
     /// RyM AI's last test, for the settings.
     ai_text: String,
+    /// "Describe my taste": the AI's words, or what "Correct it" changed.
+    taste_text: String,
     /// The provider's models (read the first time the list is stepped through).
     ai_models: Vec<String>,
     /// RyM AI: Up next wants putting in order (asked once the song has played 25 seconds), and
@@ -907,6 +910,7 @@ fn build(ui: &AppWindow, config: Config) -> Shared {
         parsers_status: String::new(),
         bgutil_text: String::new(),
         ai_text: String::new(),
+        taste_text: String::new(),
         ai_models: Vec::new(),
         ai_order_due: false,
         ai_ordered: HashSet::new(),
@@ -2173,7 +2177,7 @@ fn fill_settings(st: &Shared) {
         choice("desk-side", "Widget side", t(if c.desk_side == "left" { "Left" } else { "Right" })),
         head("Suggestions (RaM points)"),
         choice("only-kind", "Only this kind", only),
-        choice("discovery", "Familiar or new", t(rymplayer::ram_points::DISCOVERY_NAMES[c.discovery.min(4) as usize])),
+        choice("discovery", "Familiar or new", rymplayer::ram_points::discovery_label(c.discovery)),
         button("ram-reset-all", "Reset all points", ram_summary(), "Reset all"),
         button("ram-reset-neg", "Reset negative points only", t("Skipped songs come back; your favorites stay"), "Reset"),
         button("ram-export", "Save points to a file", t("Your RaM points as a file: keep it, or open it in RyM on another device"), "Save"),
@@ -2251,6 +2255,8 @@ fn fill_settings(st: &Shared) {
             }
         }, "Test"),
         button("ai-best", "Find the cheapest model that works", t("Tries the cheapest models on RyM's own questions and keeps the best for Automatic (about 3 questions a model)"), "Find"),
+        button("ai-taste", "Describe my taste", if s.taste_text.is_empty() { t("What RaM points learned about you, in a few sentences (one question; artists' names only are sent)") } else { s.taste_text.clone() }, "Describe"),
+        field("ai-taste-fix", "Correct it", "Like: less Metallica, more Kadim (fewer or more of them in Up next and For you)", ""),
         head("Network & Parsers"),
         choice("engine", "Song finder", t(rymplayer::ytmusicapi::Engine::from_index(c.music_engine).label())),
         button("parsers", "Update parsers", {
@@ -2691,7 +2697,7 @@ fn choose(st: &Shared, id: &str, step: i32) {
         }
         "discovery" => {
             let mut s = st.borrow_mut();
-            s.config.discovery = (s.config.discovery as i32 + step).clamp(0, 4) as u8;
+            s.config.discovery = (s.config.discovery as i32 + step).clamp(0, 5) as u8;
             rymplayer::ram_points::set_discovery(s.config.discovery);
             s.config.save();
         }
@@ -2755,6 +2761,14 @@ fn choose(st: &Shared, id: &str, step: i32) {
 
 fn set_text(st: &Shared, id: &str, text: &str) {
     let text = text.trim().to_string();
+    // "Correct it": the AI reads the words, known artists come up more or less.
+    if id == "ai-taste-fix" {
+        let Some(s) = rymplayer::ai::settings().filter(|_| !text.is_empty()) else { return };
+        st.borrow_mut().taste_text = tr("Asking…").into();
+        fill_settings(st);
+        post(async move { Ev::AiTaste(rymplayer::ai::fix_taste(&s, &text).await.unwrap_or_else(|e| e.to_string())) });
+        return;
+    }
     // RyM huB: the code from the bot's /link, traded for the member's key.
     if id == "hub-code" {
         if !text.is_empty() {
@@ -3363,6 +3377,16 @@ fn press(st: &Shared, id: &str) {
                     Err(e) => e.to_string(),
                 })
             });
+        }
+        "ai-taste" => {
+            let Some(s) = rymplayer::ai::settings() else {
+                st.borrow_mut().taste_text = tr("Pick an AI and paste its key first").into();
+                fill_settings(st);
+                return;
+            };
+            st.borrow_mut().taste_text = tr("Asking…").into();
+            fill_settings(st);
+            post(async move { Ev::AiTaste(rymplayer::ai::describe_taste(&s).await.unwrap_or_else(|e| e.to_string())) });
         }
         "parsers" => {
             let nightly = st.borrow().config.ytdlp_nightly;
@@ -7219,6 +7243,10 @@ fn handle(st: &Shared, ev: Ev) {
         }
         Ev::AiTested(text) => {
             st.borrow_mut().ai_text = text;
+            fill_settings(st);
+        }
+        Ev::AiTaste(text) => {
+            st.borrow_mut().taste_text = text;
             fill_settings(st);
         }
         Ev::AiOrder(seed, Ok(order)) => {

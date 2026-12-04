@@ -51,6 +51,7 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.Download
@@ -439,6 +440,7 @@ fun SongSheet(vm: AppViewModel, m: MenuFor, onDismiss: () -> Unit) {
         item(tr("Start radio"), Icons.Default.Radio) { vm.playRadio(t) }()
         item(tr("Play next"), Icons.Default.SkipNext) { vm.player.playNext(t) }()
         item(tr("Add to queue"), Icons.AutoMirrored.Filled.QueueMusic) { vm.player.addToQueue(t) }()
+        item(tr("Why this song?"), Icons.Default.Info) { vm.why(t) }()
         item(tr("Recommend more"), Icons.Default.ThumbUp) { vm.recommendMore(t) }()
         item(tr("Don't recommend"), Icons.Default.ThumbDown) { vm.dontRecommend(t) }()
         // RaM points: the artist's kind, put right by hand.

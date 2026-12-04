@@ -388,6 +388,36 @@ object Ai {
     }
 
     /** A short question asked by hand: shows the key and the model work. */
+    private const val TASTE_SYSTEM = "You describe a music listener's taste to them from what their player learned. " +
+        "Write 3 to 5 short sentences in plain everyday words, speaking to them (you). Say what they like, when they listen to what, " +
+        "and what they skip. Use only the facts given; never invent artists or habits. No lists, no headings."
+
+    private const val FIX_SYSTEM = "A music player described a listener's taste, and the listener corrects it. " +
+        "From their words, pick the artists they want more of and fewer of, only from the list of known artists, written exactly as listed. " +
+        "Answer only JSON: {\"more\": [\"...\"], \"less\": [\"...\"]}. Empty lists when none fit."
+
+    /** "Describe my taste": what RaM points learned, in a few sentences, in the app's language. */
+    suspend fun describeTaste(ctx: Context, s: Settings): String {
+        val lang = if (com.rymplayer.I18n.arabic) "Write in simple Iraqi Arabic." else "Write in English."
+        return chat(s, Tier.Main, true, 350, "$TASTE_SYSTEM $lang", RamPoints.tasteFacts(ctx)).trim()
+    }
+
+    /** The artists for more and fewer suggestions in [answer] (see FIX_SYSTEM). */
+    fun parseTasteFix(answer: String): Pair<List<String>, List<String>> {
+        val v = jsonIn(answer) as? JSONObject ?: return emptyList<String>() to emptyList()
+        fun list(k: String) = v.optJSONArray(k)?.let { a -> (0 until a.length()).mapNotNull { a.opt(it) as? String }.take(20) }.orEmpty()
+        return list("more") to list("less")
+    }
+
+    /** "Correct it": the user's words turned into more or fewer of known artists (one question); what changed, in a line. */
+    suspend fun fixTaste(ctx: Context, s: Settings, words: String): String {
+        val answer = chat(s, Tier.Light, true, 200, FIX_SYSTEM, "${RamPoints.tasteFacts(ctx)}\n\nThe listener says: $words")
+        val (more, less) = parseTasteFix(answer).let { (m, l) -> RamPoints.applyTasteFix(ctx, m, l) }
+        if (more.isEmpty() && less.isEmpty()) return com.rymplayer.tr("No known artist in that: try their names")
+        return listOf(com.rymplayer.tr("More of") to more, com.rymplayer.tr("Less of") to less).filter { it.second.isNotEmpty() }
+            .joinToString(" · ") { (w, v) -> "$w: ${v.joinToString(", ")}" }
+    }
+
     suspend fun test(s: Settings): String = chat(s, Tier.Light, true, 20, "You answer in one short line.", "Say: RyM is connected.").lineSequence().firstOrNull().orEmpty().take(80)
 
     // ---------------------------------------------------------------- kinds

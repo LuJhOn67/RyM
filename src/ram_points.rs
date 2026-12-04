@@ -229,6 +229,20 @@ pub struct Notes {
     /// The artist last heard (not skipped) and when, for [`together`](Self::together).
     #[serde(default)]
     last_heard: Option<(String, u64)>,
+    /// Artists skipped right after another one in the same session ("a>b": b skipped after a),
+    /// and how often: b doesn't follow a.
+    #[serde(default)]
+    apart: HashMap<String, u32>,
+    /// How suggested songs ended, fading: new ones heard, new ones in all, known ones heard,
+    /// known ones in all (for "Familiar or new" on Automatic).
+    #[serde(default)]
+    tried: [f32; 4],
+    /// The song playing was suggested and new to you (its id), for [`tried`](Self::tried).
+    #[serde(default)]
+    fresh: Option<(String, bool)>,
+    /// Heard at a very low volume (set for one change, not saved): it counts for less.
+    #[serde(skip)]
+    quiet: bool,
     /// When all points were last reset (unix seconds, 0: never). It goes with the points to the
     /// other device, which resets too; plays from before it don't come back.
     #[serde(default)]
@@ -722,21 +736,61 @@ pub fn favorites(known: &[Track], n: usize) -> Favorites {
     (songs, artists)
 }
 
-/// Up next from familiar songs (0) to new ones (4), 2 balanced (the setting, set by the app).
+/// Up next from familiar songs (0) to new ones (4), 2 balanced, 5 automatic (the setting, set by
+/// the app).
 static DISCOVERY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
 
 /// The steps of [`set_discovery`], as the settings show them.
-pub const DISCOVERY_NAMES: [&str; 5] = ["Familiar", "Mostly familiar", "Balanced", "Mostly new", "New"];
+pub const DISCOVERY_NAMES: [&str; 6] = ["Familiar", "Mostly familiar", "Balanced", "Mostly new", "New", "Automatic"];
 
-/// "Familiar or new" in the settings: 0 favors songs you like, 4 songs never heard.
+/// "Familiar or new" in the settings: 0 favors songs you like, 4 songs never heard, 5 follows
+/// how the new songs it suggests end (see [`auto_discovery`]).
 pub fn set_discovery(level: u8) {
-    DISCOVERY.store(level.min(4), std::sync::atomic::Ordering::Relaxed);
+    DISCOVERY.store(level.min(5), std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Points for familiar or new, by the setting: a song never heard gains toward "new", a song
+/// "Automatic": new songs heard about as often as known ones (less 15%, as new ones always are
+/// a little less) stay balanced; heard more, more new ones; skipped more, more familiar ones.
+/// Balanced until 8 of each ended.
+/// shortcut: the 15% and the slope are a guess, tune them from the lab's ends once there are many.
+fn auto_discovery(tried: [f32; 4]) -> u8 {
+    let [new_heard, new_all, known_heard, known_all] = tried;
+    if new_all < 8.0 || known_all < 8.0 {
+        return 2;
+    }
+    let gap = new_heard / new_all - known_heard / known_all;
+    (2.0 + (gap + 0.15) * 6.0).round().clamp(0.0, 4.0) as u8
+}
+
+/// The level used now: the setting, or what Automatic worked out.
+fn discovery_level(tried: [f32; 4]) -> u8 {
+    match DISCOVERY.load(std::sync::atomic::Ordering::Relaxed) {
+        5 => auto_discovery(tried),
+        n => n,
+    }
+}
+
+/// What "Automatic" was on when the points were last read (the settings draw it often).
+static AUTO_NOW: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+/// What "Automatic" is on now, for the settings ("Automatic (Mostly new)").
+pub fn auto_discovery_now() -> u8 {
+    AUTO_NOW.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// "Familiar or new" as the settings show it, in the app's language.
+pub fn discovery_label(level: u8) -> String {
+    use crate::i18n::tr;
+    match level.min(5) {
+        5 => format!("{} ({})", tr("Automatic"), tr(DISCOVERY_NAMES[auto_discovery_now() as usize])),
+        n => tr(DISCOVERY_NAMES[n as usize]).to_string(),
+    }
+}
+
+/// Points for familiar or new, by the level: a song never heard gains toward "new", a song
 /// you like gains toward "familiar".
-fn discovery_points(heard_before: bool, liked_points: f32) -> i32 {
-    let lean = DISCOVERY.load(std::sync::atomic::Ordering::Relaxed) as i32 - 2;
+fn discovery_points(level: u8, heard_before: bool, liked_points: f32) -> i32 {
+    let lean = level as i32 - 2;
     if !heard_before {
         lean * 8
     } else if liked_points > 5.0 {
@@ -749,12 +803,26 @@ fn discovery_points(heard_before: bool, liked_points: f32) -> i32 {
 /// One change to the points file at a time (playing and the settings can come together).
 static FILE: Mutex<()> = Mutex::new(());
 
+/// The player's volume (0 to 1, bits of an f32), set by the audio.
+static VOLUME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+/// The volume changed (the audio calls it): below [`QUIET_BELOW`] plays and skips count less.
+pub fn set_volume(v: f32) {
+    VOLUME.store(v.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Below this volume a song is in the background, not really listened to.
+const QUIET_BELOW: f32 = 0.15;
+/// What a play, a finish or a skip counts in the background.
+const QUIET_SHARE: f32 = 0.3;
+
 /// One song gave way to another: the old one's listening time counts (`listened` of `length`
 /// seconds), then the new one is played; `manual`: picked by hand. Done off the UI thread.
 pub fn moved_on(left: Option<(Track, f32, f32)>, next: Track, manual: bool) {
     std::thread::spawn(move || {
         let _one = FILE.lock();
         let mut notes = Notes::load();
+        notes.quiet = f32::from_bits(VOLUME.load(std::sync::atomic::Ordering::Relaxed)) < QUIET_BELOW;
         let now = crate::updates::now();
         if let Some((t, listened, length)) = left.filter(|(t, ..)| !t.video_id.is_empty()) {
             notes.left(&t, listened, length);
@@ -848,6 +916,33 @@ pub fn recommend_more(t: &Track) {
         *b = (*b + 25).min(50);
     }
     notes.save();
+}
+
+/// What RaM points learned, as plain lines for the AI to put in words ("Describe my taste").
+/// Artists' names, kinds by time of day, and how new songs do: no song ids, no times.
+pub fn taste_facts() -> String {
+    let _one = FILE.lock();
+    Notes::load().taste_facts()
+}
+
+/// "Correct it": the artists the AI read from the user's words get more (or fewer) suggestions,
+/// as "Recommend more" / "Don't recommend" would. Only artists RaM points knows; returns them as
+/// written.
+pub fn apply_taste_fix(more: &[String], less: &[String]) -> (Vec<String>, Vec<String>) {
+    let _one = FILE.lock();
+    let mut notes = Notes::load();
+    let mut done = (Vec::new(), Vec::new());
+    for (names, step, out) in [(more, 25, &mut done.0), (less, -20, &mut done.1)] {
+        for name in names {
+            let key = first_artist(name);
+            let Some(written) = notes.names.get(&key).cloned() else { continue };
+            let b = notes.bias.entry(key).or_default();
+            *b = (*b + step).clamp(-60, 50);
+            out.push(written);
+        }
+    }
+    notes.save();
+    done
 }
 
 /// "Don't recommend": the song is never suggested again, and its artist a little less.
@@ -1021,6 +1116,7 @@ impl Notes {
     pub fn load() -> Notes {
         let mut notes: Notes = std::fs::read_to_string(Self::path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         notes.rekey();
+        AUTO_NOW.store(auto_discovery(notes.tried), std::sync::atomic::Ordering::Relaxed);
         notes
     }
 
@@ -1070,7 +1166,9 @@ impl Notes {
         if manual && let Some(below) = self.tracks.get(&t.video_id).map(|s| s.points).filter(|p| *p < 0.0) {
             self.give(t, -below);
         }
-        self.give(t, PLAY + if replay { REPLAY } else { 0.0 });
+        // Suggested (not picked by hand): new to you or not, for "Familiar or new" on Automatic.
+        self.fresh = (!manual).then(|| (t.video_id.clone(), !self.tracks.contains_key(&t.video_id)));
+        self.give(t, (PLAY + if replay { REPLAY } else { 0.0 }) * self.share());
         let s = self.tracks.entry(t.video_id.clone()).or_default();
         s.last = now;
         if now.saturating_sub(s.week) >= WEEK {
@@ -1172,13 +1270,50 @@ impl Notes {
     /// The song stopped after `listened` of its `length` seconds: a quick skip loses points,
     /// hearing it to the end gives some.
     pub fn left(&mut self, t: &Track, listened: f32, length: f32) {
-        let points = heard_points(listened, length);
+        let points = heard_points(listened, length) * self.share();
         if points != 0.0 {
             self.give(t, points);
         }
-        if !is_skip(listened, length) {
-            self.last_heard = Some((first_artist(&t.artist), crate::updates::now()));
+        let now = crate::updates::now();
+        if let Some((id, new)) = self.fresh.take()
+            && id == t.video_id
+            && !self.quiet
+        {
+            self.tried.iter_mut().for_each(|n| *n *= 0.99);
+            let at = if new { 0 } else { 2 };
+            self.tried[at] += crate::outcomes::is_good(listened, length) as u8 as f32;
+            self.tried[at + 1] += 1.0;
         }
+        if !is_skip(listened, length) {
+            self.last_heard = Some((first_artist(&t.artist), now));
+        } else if !self.quiet {
+            self.skipped_after(&first_artist(&t.artist), now);
+        }
+    }
+
+    /// 1, or [`QUIET_SHARE`] for a song in the background.
+    fn share(&self) -> f32 {
+        if self.quiet { QUIET_SHARE } else { 1.0 }
+    }
+
+    /// `b` was skipped right after the artist last heard, in the same session.
+    fn skipped_after(&mut self, b: &str, now: u64) {
+        let Some((a, at)) = self.last_heard.clone() else { return };
+        if b.is_empty() || a.is_empty() || a == b || now.saturating_sub(at) > SESSION_GAP {
+            return;
+        }
+        *self.apart.entry(format!("{a}>{b}")).or_default() += 1;
+        if self.apart.len() > TOGETHER_KEPT {
+            let mut pairs: Vec<(String, u32)> = self.apart.drain().collect();
+            pairs.sort_by_key(|p| std::cmp::Reverse(p.1));
+            pairs.truncate(TOGETHER_KEPT * 3 / 4);
+            self.apart = pairs.into_iter().collect();
+        }
+    }
+
+    /// How often `b` was skipped right after `a` (less each time they were heard together since).
+    pub fn apart(&self, a: &str, b: &str) -> u32 {
+        self.apart.get(&format!("{a}>{b}")).copied().unwrap_or(0)
     }
 
     /// Two artists' place together: how often they were heard one after the other.
@@ -1199,6 +1334,13 @@ impl Notes {
         }
         let key = if a < b { format!("{a}|{b}") } else { format!("{b}|{a}") };
         *self.together.entry(key).or_default() += 1;
+        let apart = format!("{a}>{b}");
+        if let Some(n) = self.apart.get_mut(&apart) {
+            *n -= 1;
+            if *n == 0 {
+                self.apart.remove(&apart);
+            }
+        }
         if self.together.len() > TOGETHER_KEPT {
             let mut pairs: Vec<(String, u32)> = self.together.drain().collect();
             pairs.sort_by_key(|p| std::cmp::Reverse(p.1));
@@ -1239,11 +1381,42 @@ impl Notes {
         Summary { tracked: self.tracks.len(), top_artists: artists.into_iter().take(5).map(|(a, _)| self.names.get(a).unwrap_or(a).clone()).collect() }
     }
 
+    fn taste_facts(&self) -> String {
+        let name = |a: &String| self.names.get(a).unwrap_or(a).clone();
+        let mut artists: Vec<(&String, f32)> = self.affinity.iter().map(|(a, n)| (a, n + self.bias.get(a).copied().unwrap_or(0) as f32)).collect();
+        artists.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let liked: Vec<String> = artists.iter().filter(|(_, n)| *n > 3.0).take(15).map(|(a, _)| name(a)).collect();
+        let skipped: Vec<String> = artists.iter().rev().filter(|(_, n)| *n < -3.0).take(8).map(|(a, _)| name(a)).collect();
+        let mut out = vec![format!("Songs with points: {}", self.tracks.len()), format!("Artists liked most (most first): {}", liked.join(", ")), format!("Artists often skipped: {}", skipped.join(", "))];
+        for (i, part) in BUCKETS.iter().enumerate() {
+            let hours: Vec<usize> = (0..24).filter(|h| bucket(*h) == i).collect();
+            let mut kinds: Vec<(Kind, u32)> = Kind::ALL.iter().map(|k| (*k, hours.iter().map(|h| self.hours[*k as usize][*h]).sum())).filter(|(_, n)| *n > 0).collect();
+            kinds.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+            if !kinds.is_empty() {
+                out.push(format!("{part}: {}", kinds.iter().map(|(k, n)| format!("{} {n}", k.name())).collect::<Vec<_>>().join(", ")));
+            }
+        }
+        let [nh, na, kh, ka] = self.tried;
+        if na >= 3.0 && ka >= 3.0 {
+            out.push(format!("Suggested new songs heard through: {:.0}%, known ones: {:.0}%", nh / na * 100.0, kh / ka * 100.0));
+        }
+        let mut apart: Vec<(&String, &u32)> = self.apart.iter().filter(|(_, n)| **n >= 2).collect();
+        apart.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+        let apart: Vec<String> = apart.iter().take(5).filter_map(|(k, _)| k.split_once('>').map(|(a, b)| format!("{} then {}", name(&a.to_string()), name(&b.to_string())))).collect();
+        if !apart.is_empty() {
+            out.push(format!("Skipped when one came after the other: {}", apart.join("; ")));
+        }
+        out.join("
+")
+    }
+
     pub fn reset_all(&mut self) {
         self.tracks.clear();
         self.affinity.clear();
         self.bias.clear();
         self.names.clear();
+        self.apart.clear();
+        self.tried = [0.0; 4];
         self.reset_at = crate::updates::now();
     }
 
@@ -1251,6 +1424,7 @@ impl Notes {
         self.tracks.retain(|_, s| s.points >= 0.0);
         self.affinity.retain(|_, n| *n >= 0.0);
         self.bias.retain(|_, n| *n >= 0);
+        self.apart.clear();
     }
 
     fn add(&mut self, artist: &str, kind: Kind, weight: u32) {
@@ -1422,6 +1596,7 @@ fn rank_up_next(notes: &mut Notes, radio: Vec<Track>, seed: &Track, liked: &[Tra
     let radio_artists: HashSet<String> = radio.iter().map(|t| first_artist(&t.artist)).collect();
     // The playing song's feel (tempo and energy), when it was measured.
     let seed_feel = crate::feel::get(&seed.video_id);
+    let level = discovery_level(notes.tried);
     let mut rng = Rng(random | 1);
     let mut ids: HashSet<String> = HashSet::from([seed.video_id.clone()]);
     let mut keys: HashSet<String> = HashSet::from([same_song_key(seed)]);
@@ -1465,8 +1640,10 @@ fn rank_up_next(notes: &mut Notes, radio: Vec<Track>, seed: &Track, liked: &[Tra
         }
         // Heard together with the seed's artist in earlier sessions.
         points += add("Often heard with this artist", notes.together(&seed_artist, &artist).min(6) as i32 * 2);
+        // Skipped right after the seed's artist before: they don't go one after the other.
+        points += add("Skipped after this artist before", -(notes.apart(&seed_artist, &artist).min(3) as i32) * 8);
         // Familiar or new (the setting).
-        points += add("Familiar or new (your setting)", discovery_points(notes.tracks.contains_key(&t.video_id), notes.track_points(&t.video_id, lately.now)));
+        points += add("Familiar or new (your setting)", discovery_points(level, notes.tracks.contains_key(&t.video_id), notes.track_points(&t.video_id, lately.now)));
         points += add("An artist you like", liked_artist_points(liked_artists.get(&artist).copied().unwrap_or(0)));
         let s = script(&t);
         if s == seed_script {
@@ -1649,9 +1826,21 @@ pub fn for_you(notes: &Notes, cands: &[Candidate], kind: Kind, n: usize, skip: &
             continue;
         }
         let artist = first_artist(&t.artist);
-        let mut points = c.base + notes.bias.get(&artist).copied().unwrap_or(0) + notes.liking(t, &artist, feed.lately.now);
+        let mut why: Vec<(&'static str, i32)> = Vec::new();
+        let mut add = |reason: &'static str, p: i32| {
+            if p != 0 {
+                why.push((reason, p));
+            }
+            p
+        };
+        let source = match (c.liked, c.radio_kind) {
+            (true, _) => "One of your liked songs",
+            (_, Some(_)) => "From the radio of a song you play",
+            _ => "On YouTube Music's home page for you",
+        };
+        let mut points = add(source, c.base) + add("Your points for this song and artist", notes.bias.get(&artist).copied().unwrap_or(0) + notes.liking(t, &artist, feed.lately.now));
         if !feed.known.contains(&t.video_id) {
-            points += 18;
+            points += add("New to you, worth a try", 18);
         }
         match feed.lately.played_ago(&t.video_id) {
             Some(ago) if ago < 3 * DAY => points -= 40,
@@ -1672,9 +1861,10 @@ pub fn for_you(notes: &Notes, cands: &[Candidate], kind: Kind, n: usize, skip: &
             }
         }
         if feed.top_artists.contains(&artist) {
-            points += 6;
+            points += add("One of the artists you play most", 6);
         }
         points += rng.below(9);
+        keep_why(&t.video_id, why);
         scored.push(Scored { t: t.clone(), points, artist, liked: c.liked });
     }
     order(scored, n, 5, Some(3))
@@ -2102,16 +2292,65 @@ mod tests {
 
     #[test]
     fn familiar_or_new() {
-        super::set_discovery(4);
-        assert!(super::discovery_points(false, 0.0) > 0, "new songs gain toward new");
-        assert!(super::discovery_points(true, 20.0) < 0);
-        super::set_discovery(0);
-        assert!(super::discovery_points(false, 0.0) < 0);
-        assert!(super::discovery_points(true, 20.0) > 0, "liked songs gain toward familiar");
-        super::set_discovery(2);
-        assert_eq!(super::discovery_points(false, 0.0), 0);
+        assert!(super::discovery_points(4, false, 0.0) > 0, "new songs gain toward new");
+        assert!(super::discovery_points(4, true, 20.0) < 0);
+        assert!(super::discovery_points(0, false, 0.0) < 0);
+        assert!(super::discovery_points(0, true, 20.0) > 0, "liked songs gain toward familiar");
+        assert_eq!(super::discovery_points(2, false, 0.0), 0);
     }
 
+    #[test]
+    fn automatic_follows_how_new_songs_end() {
+        let auto = super::auto_discovery;
+        assert_eq!(auto([1.0, 3.0, 9.0, 10.0]), 2, "too few ends: balanced");
+        assert_eq!(auto([7.0, 10.0, 8.5, 10.0]), 2, "new heard a little less than known: balanced");
+        assert!(auto([9.0, 10.0, 8.0, 10.0]) >= 3, "new heard more: more new");
+        assert!(auto([2.0, 10.0, 9.0, 10.0]) <= 1, "new skipped: more familiar");
+        // Ends of suggested songs fill it; picked by hand ones don't.
+        let t = |id: &str| Track { video_id: id.into(), title: id.into(), artist: "A".into(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None };
+        let mut n = Notes::default();
+        n.played(&t("new"), false, 1);
+        n.left(&t("new"), 200.0, 200.0);
+        n.played(&t("new"), false, 2);
+        n.left(&t("new"), 5.0, 200.0);
+        n.played(&t("mine"), true, 3);
+        n.left(&t("mine"), 200.0, 200.0);
+        assert_eq!(n.tried.map(|x| x.round() as u32), [1, 1, 0, 1], "{:?}", n.tried);
+    }
+
+    #[test]
+    fn an_artist_skipped_after_another_stops_following_it() {
+        let t = |id: &str, a: &str| Track { video_id: id.into(), title: id.into(), artist: a.into(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None };
+        let mut n = Notes::default();
+        let now = crate::updates::now();
+        n.played(&t("a", "Fairuz"), true, now);
+        n.left(&t("a", "Fairuz"), 200.0, 210.0);
+        n.played(&t("b", "Metallica"), false, now + 10);
+        n.left(&t("b", "Metallica"), 5.0, 200.0);
+        assert_eq!(n.apart("fairuz", "metallica"), 1);
+        assert_eq!(n.apart("metallica", "fairuz"), 0, "one way only");
+        let lately = Lately { played_at: HashMap::new(), now };
+        rank_up_next(&mut n, vec![t("apart-m", "Metallica"), t("apart-z", "Ziad Rahbani")], &t("s", "Fairuz"), &[], &HashSet::new(), &HashSet::new(), &lately, 1);
+        let why = super::WHY.lock().unwrap();
+        assert!(why["apart-m"].contains(&("Skipped after this artist before", -8)), "{:?}", why["apart-m"]);
+        assert!(!why["apart-z"].iter().any(|(w, _)| w.starts_with("Skipped")));
+        drop(why);
+        // Heard together later: the skip is taken back.
+        n.played(&t("a", "Fairuz"), true, now + 20);
+        n.left(&t("a", "Fairuz"), 200.0, 210.0);
+        n.played(&t("c", "Metallica"), false, now + 30);
+        assert_eq!(n.apart("fairuz", "metallica"), 0);
+    }
+
+    #[test]
+    fn a_song_in_the_background_counts_less() {
+        let t = Track { video_id: "q".into(), title: "q".into(), artist: "A".into(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None };
+        let mut loud = Notes::default();
+        loud.left(&t, 5.0, 200.0);
+        let mut quiet = Notes { quiet: true, ..Notes::default() };
+        quiet.left(&t, 5.0, 200.0);
+        assert!(quiet.tracks["q"].points > loud.tracks["q"].points && quiet.tracks["q"].points < 0.0);
+    }
 
     #[test]
     fn points_merge_by_the_newer_play() {

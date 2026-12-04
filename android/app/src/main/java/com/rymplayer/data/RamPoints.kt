@@ -145,14 +145,35 @@ object RamPoints {
         return changed
     }
 
-    /** Up next from familiar songs (0) to new ones (4), 2 balanced (the setting, set by the app). */
-    @Volatile var discovery = 2
+    /** Up next from familiar songs (0) to new ones (4), 2 balanced, 5 automatic (the setting, set by the app). */
+    @Volatile var discovery = 5
 
-    val DISCOVERY_NAMES = listOf("Familiar", "Mostly familiar", "Balanced", "Mostly new", "New")
+    val DISCOVERY_NAMES = listOf("Familiar", "Mostly familiar", "Balanced", "Mostly new", "New", "Automatic")
 
-    /** Points for familiar or new: a song never heard gains toward "new", a liked one toward "familiar". */
-    fun discoveryPoints(heardBefore: Boolean, likedPoints: Float): Int {
-        val lean = discovery - 2
+    /**
+     * "Automatic" (the PC's auto_discovery): new songs heard about as often as known ones (less 15%)
+     * stay balanced; heard more, more new ones; skipped more, more familiar. Balanced until 8 of each ended.
+     */
+    fun autoDiscovery(tried: FloatArray): Int {
+        val (newHeard, newAll, knownHeard, knownAll) = tried
+        if (newAll < 8f || knownAll < 8f) return 2
+        val gap = newHeard / newAll - knownHeard / knownAll
+        return Math.round(2f + (gap + 0.15f) * 6f).coerceIn(0, 4)
+    }
+
+    /** The level used now: the setting, or what Automatic worked out. */
+    fun discoveryLevel(tried: FloatArray): Int = if (discovery == 5) autoDiscovery(tried) else discovery
+
+    /** What "Automatic" was on when the points were last read (the settings draw it often). */
+    @Volatile private var autoNow = 2
+
+    /** "Familiar or new" as the settings show it ("Automatic (Mostly new)"). */
+    fun discoveryLabel(level: Int): String =
+        if (level >= 5) "${com.rymplayer.tr("Automatic")} (${com.rymplayer.tr(DISCOVERY_NAMES[autoNow])})" else com.rymplayer.tr(DISCOVERY_NAMES[level.coerceIn(0, 4)])
+
+    /** Points for familiar or new, by the [level]: a song never heard gains toward "new", a liked one toward "familiar". */
+    fun discoveryPoints(level: Int, heardBefore: Boolean, likedPoints: Float): Int {
+        val lean = level - 2
         return when {
             !heardBefore -> lean * 8
             likedPoints > 5f -> -lean * 6
@@ -204,6 +225,29 @@ object RamPoints {
         /** When all points were last reset (ms, 0: never): it goes to the other device, which resets too. */
         var resetAt = 0L
 
+        /** Artists skipped right after another one in the same session ("a>b": b skipped after a), and how often. */
+        val apart: MutableMap<String, Int> = HashMap()
+
+        /** How suggested songs ended, fading: new ones heard, new ones in all, known ones heard, known ones in all. */
+        var tried = FloatArray(4)
+
+        /** The song playing was suggested (its id) and new to you, for [tried]. */
+        var fresh: Pair<String, Boolean>? = null
+
+        /** Heard at a very low volume (set for one change, not saved): it counts for less. */
+        var quiet = false
+
+        private fun share() = if (quiet) QUIET_SHARE else 1f
+
+        /** How often [b] was skipped right after [a] (less each time they were heard together since). */
+        fun apart(a: String, b: String): Int = apart["$a>$b"] ?: 0
+
+        private fun skippedAfter(b: String, now: Long) {
+            val (a, at) = lastHeard ?: return
+            if (b.isEmpty() || a.isEmpty() || a == b || now - at > SESSION_GAP_MS) return
+            apart["$a>$b"] = (apart["$a>$b"] ?: 0) + 1
+        }
+
         /** Two artists' place together: how often they were heard one after the other. */
         fun together(a: String, b: String): Int {
             if (a.isEmpty() || b.isEmpty() || a == b) return 0
@@ -216,6 +260,8 @@ object RamPoints {
             if (b.isEmpty() || a.isEmpty() || a == b || now - at > SESSION_GAP_MS) return
             val key = if (a < b) "$a|$b" else "$b|$a"
             together[key] = (together[key] ?: 0) + 1
+            // Heard together: one skip of b after a taken back.
+            apart["$a>$b"]?.let { n -> if (n <= 1) apart.remove("$a>$b") else apart["$a>$b"] = n - 1 }
         }
 
         /** [delta] points to the song, and 30% of it to its artist. */
@@ -237,7 +283,9 @@ object RamPoints {
             val replay = manual && tracks[t.videoId]?.let { it.points >= 0f && it.last > 0 && now - it.last < REPLAY_WITHIN_MS } == true
             val below = tracks[t.videoId]?.points?.takeIf { it < 0f }
             if (manual && below != null) give(t, -below)
-            give(t, PLAY + if (replay) REPLAY else 0f)
+            // Suggested (not picked by hand): new to you or not, for "Familiar or new" on Automatic.
+            fresh = if (manual) null else t.videoId to (t.videoId !in tracks)
+            give(t, (PLAY + if (replay) REPLAY else 0f) * share())
             val s = tracks.getValue(t.videoId)
             s.last = now
             if (now - s.week >= WEEK_MS) {
@@ -307,10 +355,19 @@ object RamPoints {
         fun love(t: Track, how: Love) = give(t, how.points)
 
         /** The song stopped after [listened] of its [length] seconds: a quick skip loses points, hearing it to the end gives some. */
-        fun left(t: Track, listened: Float, length: Float) {
-            val points = heardPoints(listened, length)
+        fun left(t: Track, listened: Float, length: Float, now: Long = System.currentTimeMillis()) {
+            val points = heardPoints(listened, length) * share()
             if (points != 0f) give(t, points)
-            if (!isSkip(listened, length)) lastHeard = firstArtist(t.artist) to System.currentTimeMillis()
+            val f = fresh
+            fresh = null
+            if (f != null && f.first == t.videoId && !quiet) {
+                for (i in tried.indices) tried[i] *= 0.99f
+                val at = if (f.second) 0 else 2
+                if (Outcomes.isGood(listened, length)) tried[at] += 1f
+                tried[at + 1] += 1f
+            }
+            if (!isSkip(listened, length)) lastHeard = firstArtist(t.artist) to now
+            else if (!quiet) skippedAfter(firstArtist(t.artist), now)
         }
 
         /** The song's points now: 5% less each day since it played, a third for 6 hours after. */
@@ -349,7 +406,8 @@ object RamPoints {
         }
 
         fun resetAll() {
-            tracks.clear(); affinity.clear(); bias.clear(); names.clear()
+            tracks.clear(); affinity.clear(); bias.clear(); names.clear(); apart.clear()
+            tried = FloatArray(4)
             resetAt = System.currentTimeMillis()
         }
 
@@ -364,6 +422,28 @@ object RamPoints {
             tracks.values.removeAll { it.points < 0f }
             affinity.values.removeAll { it < 0f }
             bias.values.removeAll { it < 0 }
+            apart.clear()
+        }
+
+        /** What was learned, as plain lines for the AI ("Describe my taste"; the PC's taste_facts): names, no ids. */
+        fun tasteFacts(): String {
+            fun name(a: String) = names[a] ?: a
+            val artists = affinity.map { (a, n) -> a to n + (bias[a] ?: 0) }.sortedByDescending { it.second }
+            val out = mutableListOf(
+                "Songs with points: ${tracks.size}",
+                "Artists liked most (most first): " + artists.filter { it.second > 3f }.take(15).joinToString(", ") { name(it.first) },
+                "Artists often skipped: " + artists.asReversed().filter { it.second < -3f }.take(8).joinToString(", ") { name(it.first) },
+            )
+            val parts = listOf("Morning", "Afternoon", "Evening", "Late night")
+            for ((i, part) in parts.withIndex()) {
+                val kinds = Kind.entries.map { k -> k to (0 until 24).filter { bucket(it) == i }.sumOf { hours[k.ordinal][it] } }.filter { it.second > 0 }.sortedByDescending { it.second }
+                if (kinds.isNotEmpty()) out += "$part: " + kinds.joinToString(", ") { "${it.first.name} ${it.second}" }
+            }
+            val (nh, na, kh, ka) = tried
+            if (na >= 3f && ka >= 3f) out += "Suggested new songs heard through: ${Math.round(nh / na * 100)}%, known ones: ${Math.round(kh / ka * 100)}%"
+            val pairs = apart.filter { it.value >= 2 }.entries.sortedByDescending { it.value }.take(5).mapNotNull { (k, _) -> k.split('>').takeIf { it.size == 2 }?.let { (a, b) -> "${name(a)} then ${name(b)}" } }
+            if (pairs.isNotEmpty()) out += "Skipped when one came after the other: " + pairs.joinToString("; ")
+            return out.joinToString("\n")
         }
 
         private fun add(artist: String, kind: Kind, weight: Int) {
@@ -549,12 +629,45 @@ object RamPoints {
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("ram_points", Context.MODE_PRIVATE)
 
+    /** Below this share of the media volume a song is in the background, not really listened to. */
+    private const val QUIET_BELOW = 0.15f
+    /** What a play, a finish or a skip counts in the background. */
+    private const val QUIET_SHARE = 0.3f
+
+    /** The phone's media volume, 0 to 1 (1 when it can't be read). */
+    private fun musicVolume(ctx: Context): Float = runCatching {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+        if (max <= 0) 1f else am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).toFloat() / max
+    }.getOrDefault(1f)
+
+    /** What was learned, for "Describe my taste". */
+    fun tasteFacts(ctx: Context): String = load(ctx).tasteFacts()
+
+    /** "Correct it": known artists the AI read from the user's words get more (or fewer) suggestions; returns them as written. */
+    @Synchronized
+    fun applyTasteFix(ctx: Context, more: List<String>, less: List<String>): Pair<List<String>, List<String>> {
+        val notes = load(ctx)
+        fun apply(list: List<String>, step: Int) = list.mapNotNull { n ->
+            val key = firstArtist(n)
+            notes.names[key]?.also { notes.bias[key] = ((notes.bias[key] ?: 0) + step).coerceIn(-60, 50) }
+        }
+        val done = apply(more, 25) to apply(less, -20)
+        save(ctx, notes)
+        return done
+    }
+
+    /** "Why this song?" on any song: the biggest thing RaM points knows about it. */
+    fun whyText(ctx: Context, t: Track, liked: Set<String>): String =
+        reasons(ctx, listOf(t), t.copy(videoId = "", artist = ""), liked).first().ifEmpty { com.rymplayer.tr("RaM points knows nothing about this song yet") }
+
     /** One song gave way to another: the old one's listening time counts, then the new one is played ([manual]: picked by hand). */
     @Synchronized
     fun movedOn(ctx: Context, left: Triple<Track, Float, Float>?, next: Track, manual: Boolean, now: Long = System.currentTimeMillis()) {
         val notes = load(ctx)
+        notes.quiet = musicVolume(ctx) < QUIET_BELOW
         left?.let { (t, listened, length) ->
-            notes.left(t, listened, length)
+            notes.left(t, listened, length, now)
             Outcomes.record(ctx, t, listened, length, now)
         }
         // Here, off the screen's thread: the first read of the song-ends log (Up next uses it).
@@ -663,6 +776,13 @@ object RamPoints {
                 Kind.entries.firstOrNull { it.name == k }?.let { n.ai[a] = it }
             }
             n.aiAsked += p.getStringSet("ai_asked", emptySet()).orEmpty()
+            p.getString("apart", "").orEmpty().lineSequence().forEach { line ->
+                val (k, c) = line.split('\t').takeIf { it.size == 2 } ?: return@forEach
+                c.toIntOrNull()?.let { n.apart[k] = it }
+            }
+            p.getString("tried", "").orEmpty().split(',').mapNotNull { it.toFloatOrNull() }.takeIf { it.size == 4 }?.let { n.tried = it.toFloatArray() }
+            autoNow = autoDiscovery(n.tried)
+            p.getString("fresh", "").orEmpty().split('\t').takeIf { it.size == 2 }?.let { (id, new) -> n.fresh = id to (new == "1") }
         }
     }
 
@@ -692,6 +812,9 @@ object RamPoints {
             .putString("together", notes.together.entries.sortedByDescending { it.value }.take(3000).joinToString("\n") { (k, n) -> clean(k) + "\t" + n })
             .putString("last_heard", notes.lastHeard?.let { clean(it.first) + "\t" + it.second }.orEmpty())
             .putLong("reset_at", notes.resetAt)
+            .putString("apart", notes.apart.entries.sortedByDescending { it.value }.take(3000).joinToString("\n") { (k, n) -> clean(k) + "\t" + n })
+            .putString("tried", notes.tried.joinToString(","))
+            .putString("fresh", notes.fresh?.let { clean(it.first) + "\t" + (if (it.second) "1" else "0") }.orEmpty())
             .putString("ai_kinds", notes.ai.entries.joinToString("\n") { (a, k) -> clean(a) + "\t" + k.name })
             .putStringSet("ai_asked", notes.aiAsked.toSet())
             .putString("hours", (0..4).flatMap { k -> (0..23).filter { notes.hours[k][it] > 0 }.map { h -> "$k\t$h\t${notes.hours[k][h]}" } }.joinToString("\n"))
@@ -850,6 +973,7 @@ object RamPoints {
         notes.learn(kind, seed, radio)
         val seedArtist = firstArtist(seed.artist)
         val seedScript = script(seed)
+        val level = discoveryLevel(notes.tried)
         val likedArtists = liked.groupingBy { firstArtist(it.artist) }.eachCount()
         val radioArtists = radio.map { firstArtist(it.artist) }.toSet()
         val ids = mutableSetOf(seed.videoId)
@@ -876,8 +1000,10 @@ object RamPoints {
             if (artist.isNotEmpty() && artist == seedArtist) points += 35 else if (artist in heard) points += 10
             // Heard together with the seed's artist in earlier sessions.
             points += notes.together(seedArtist, artist).coerceAtMost(6) * 2
+            // Skipped right after the seed's artist before: they don't go one after the other.
+            points -= notes.apart(seedArtist, artist).coerceAtMost(3) * 8
             // Familiar or new (the setting).
-            points += discoveryPoints(t.videoId in notes.tracks, notes.trackPoints(t.videoId, now))
+            points += discoveryPoints(level, t.videoId in notes.tracks, notes.trackPoints(t.videoId, now))
             points += likedArtistPoints(likedArtists[artist] ?: 0)
             val s = script(t)
             if (s == seedScript) points += 12 else if (s != Script.Other && seedScript != Script.Other) points -= 25

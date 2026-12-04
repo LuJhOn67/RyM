@@ -262,11 +262,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** RaM points: Up next from familiar songs (0) to new ones (4). */
-    var discovery by mutableStateOf(prefs.getInt("discovery", 2).also { com.rymplayer.data.RamPoints.discovery = it })
+    var discovery by mutableStateOf(prefs.getInt("discovery", 5).also { com.rymplayer.data.RamPoints.discovery = it })
         private set
 
     fun cycleDiscovery(step: Int = 1) {
-        discovery = (discovery + step).coerceIn(0, 4)
+        discovery = (discovery + step).coerceIn(0, 5)
         com.rymplayer.data.RamPoints.discovery = discovery
         prefs.edit().putInt("discovery", discovery).apply()
     }
@@ -636,6 +636,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             "up_next" -> aiUpNext = on
             "picks" -> { aiPicks = on; com.rymplayer.data.Ai.forgetPicks(getApplication()) }
         }
+    }
+
+    /** "Describe my taste": the AI's words, or what "Correct it" changed. */
+    var tasteText by mutableStateOf("")
+        private set
+
+    fun describeTaste(fix: String? = null) {
+        val s = com.rymplayer.data.Ai.settings(getApplication())
+        if (s == null) {
+            tasteText = tr("Pick an AI and paste its key first")
+            return
+        }
+        tasteText = tr("Asking…")
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val text = runCatching {
+                if (fix == null) com.rymplayer.data.Ai.describeTaste(getApplication(), s) else com.rymplayer.data.Ai.fixTaste(getApplication(), s, fix)
+            }.getOrElse { it.message ?: it.javaClass.simpleName }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { tasteText = text }
+        }
+    }
+
+    /** "Why this song?" from a song's menu. */
+    fun why(t: Track) {
+        status = com.rymplayer.data.RamPoints.whyText(getApplication(), t, liked.toSet())
     }
 
     fun testAi() {
