@@ -210,6 +210,17 @@ class RamPointsTest {
     }
 
     @Test
+    fun aTasteFixCountsEachKnownArtistOnce() {
+        val n = RamPoints.Notes()
+        n.names[RamPoints.firstArtist("Metallica")] = "Metallica"
+        n.names[RamPoints.firstArtist("Kadim")] = "Kadim"
+        val (more, less) = n.fixTaste(listOf("Kadim", "Metallica"), listOf("Metallica", "metallica", "Nobody"))
+        assertEquals(listOf("Kadim", "Metallica"), more)
+        assertEquals(emptyList<String>(), less)
+        assertEquals(25, n.bias[RamPoints.firstArtist("Metallica")])
+    }
+
+    @Test
     fun automaticFollowsHowNewSongsEnd() {
         assertEquals("too few ends: balanced", 2, RamPoints.autoDiscovery(floatArrayOf(1f, 3f, 9f, 10f)))
         assertEquals(2, RamPoints.autoDiscovery(floatArrayOf(7f, 10f, 8.5f, 10f)))

@@ -2602,7 +2602,8 @@ component SettingsPage inherits Page {
                         single-line: true;
                         input-type: s.id == "lastfm-secret" ? InputType.password : InputType.text;
                         accepted => { App.set-text(s.id, self.text); }
-                        edited => { App.set-text(s.id, self.text); }
+                        // Fields that start something (ask the AI, look up, link) send on Enter only.
+                        edited => { if s.id != "ai-taste-fix" && s.id != "autoeq" && s.id != "hub-code" { App.set-text(s.id, self.text); } }
                     }
                 }
             }

@@ -2763,7 +2763,14 @@ fn set_text(st: &Shared, id: &str, text: &str) {
     let text = text.trim().to_string();
     // "Correct it": the AI reads the words, known artists come up more or less.
     if id == "ai-taste-fix" {
-        let Some(s) = rymplayer::ai::settings().filter(|_| !text.is_empty()) else { return };
+        if text.is_empty() {
+            return;
+        }
+        let Some(s) = rymplayer::ai::settings() else {
+            st.borrow_mut().taste_text = tr("Pick an AI and paste its key first").into();
+            fill_settings(st);
+            return;
+        };
         st.borrow_mut().taste_text = tr("Asking…").into();
         fill_settings(st);
         post(async move { Ev::AiTaste(rymplayer::ai::fix_taste(&s, &text).await.unwrap_or_else(|e| e.to_string())) });

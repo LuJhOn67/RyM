@@ -425,6 +425,16 @@ object RamPoints {
             apart.clear()
         }
 
+        /** See [applyTasteFix]: each artist once (named twice, or in both lists, the first counts). */
+        fun fixTaste(more: List<String>, less: List<String>): Pair<List<String>, List<String>> {
+            val seen = HashSet<String>()
+            fun apply(list: List<String>, step: Int) = list.mapNotNull { n ->
+                val key = firstArtist(n)
+                names[key]?.takeIf { seen.add(key) }?.also { bias[key] = ((bias[key] ?: 0) + step).coerceIn(-60, 50) }
+            }
+            return apply(more, 25) to apply(less, -20)
+        }
+
         /** What was learned, as plain lines for the AI ("Describe my taste"; the PC's taste_facts): names, no ids. */
         fun tasteFacts(): String {
             fun name(a: String) = names[a] ?: a
@@ -648,11 +658,7 @@ object RamPoints {
     @Synchronized
     fun applyTasteFix(ctx: Context, more: List<String>, less: List<String>): Pair<List<String>, List<String>> {
         val notes = load(ctx)
-        fun apply(list: List<String>, step: Int) = list.mapNotNull { n ->
-            val key = firstArtist(n)
-            notes.names[key]?.also { notes.bias[key] = ((notes.bias[key] ?: 0) + step).coerceIn(-60, 50) }
-        }
-        val done = apply(more, 25) to apply(less, -20)
+        val done = notes.fixTaste(more, less)
         save(ctx, notes)
         return done
     }

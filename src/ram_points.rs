@@ -931,16 +931,7 @@ pub fn taste_facts() -> String {
 pub fn apply_taste_fix(more: &[String], less: &[String]) -> (Vec<String>, Vec<String>) {
     let _one = FILE.lock();
     let mut notes = Notes::load();
-    let mut done = (Vec::new(), Vec::new());
-    for (names, step, out) in [(more, 25, &mut done.0), (less, -20, &mut done.1)] {
-        for name in names {
-            let key = first_artist(name);
-            let Some(written) = notes.names.get(&key).cloned() else { continue };
-            let b = notes.bias.entry(key).or_default();
-            *b = (*b + step).clamp(-60, 50);
-            out.push(written);
-        }
-    }
+    let done = notes.fix_taste(more, less);
     notes.save();
     done
 }
@@ -1381,6 +1372,25 @@ impl Notes {
         Summary { tracked: self.tracks.len(), top_artists: artists.into_iter().take(5).map(|(a, _)| self.names.get(a).unwrap_or(a).clone()).collect() }
     }
 
+    /// See [`apply_taste_fix`]: each artist once (named twice, or in both lists, the first counts).
+    fn fix_taste(&mut self, more: &[String], less: &[String]) -> (Vec<String>, Vec<String>) {
+        let mut seen = HashSet::new();
+        let mut done = (Vec::new(), Vec::new());
+        for (names, step, out) in [(more, 25, &mut done.0), (less, -20, &mut done.1)] {
+            for name in names {
+                let key = first_artist(name);
+                let Some(written) = self.names.get(&key).cloned() else { continue };
+                if !seen.insert(key.clone()) {
+                    continue;
+                }
+                let b = self.bias.entry(key).or_default();
+                *b = (*b + step).clamp(-60, 50);
+                out.push(written);
+            }
+        }
+        done
+    }
+
     fn taste_facts(&self) -> String {
         let name = |a: &String| self.names.get(a).unwrap_or(a).clone();
         let mut artists: Vec<(&String, f32)> = self.affinity.iter().map(|(a, n)| (a, n + self.bias.get(a).copied().unwrap_or(0) as f32)).collect();
@@ -1691,7 +1701,7 @@ fn rank_up_next(notes: &mut Notes, radio: Vec<Track>, seed: &Track, liked: &[Tra
         };
         points += add("Learned from what you finish and skip", crate::ranker::points(&known, w));
         points += rng.below(7);
-        keep_why(&t.video_id, why);
+        keep_why(&t.video_id, why, true);
         cands.push(Scored { t, points, artist, liked: is_liked });
     }
     let liked_ids: HashSet<String> = cands.iter().filter(|c| c.liked).map(|c| c.t.video_id.clone()).collect();
@@ -1704,12 +1714,15 @@ fn rank_up_next(notes: &mut Notes, radio: Vec<Track>, seed: &Track, liked: &[Tra
 /// The reasons behind the latest Up next picks, by song (see [`why`]).
 static WHY: std::sync::Mutex<std::collections::BTreeMap<String, Vec<(&'static str, i32)>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-fn keep_why(id: &str, mut reasons: Vec<(&'static str, i32)>) {
+fn keep_why(id: &str, mut reasons: Vec<(&'static str, i32)>, replace: bool) {
     let Ok(mut m) = WHY.lock() else { return };
     // About 100 Up next lists (50 songs each, a few reasons a song: well under 1 MB); at 500 the
     // songs still waiting lost their reasons after some 10 refills.
     if m.len() > 5000 {
         m.clear();
+    }
+    if !replace && m.contains_key(id) {
+        return;
     }
     reasons.sort_by_key(|(_, p)| -p);
     m.insert(id.to_string(), reasons);
@@ -1864,7 +1877,8 @@ pub fn for_you(notes: &Notes, cands: &[Candidate], kind: Kind, n: usize, skip: &
             points += add("One of the artists you play most", 6);
         }
         points += rng.below(9);
-        keep_why(&t.video_id, why);
+        // Up next's reasons win: a song waiting there keeps why it's there.
+        keep_why(&t.video_id, why, false);
         scored.push(Scored { t: t.clone(), points, artist, liked: c.liked });
     }
     order(scored, n, 5, Some(3))
@@ -2340,6 +2354,16 @@ mod tests {
         n.left(&t("a", "Fairuz"), 200.0, 210.0);
         n.played(&t("c", "Metallica"), false, now + 30);
         assert_eq!(n.apart("fairuz", "metallica"), 0);
+    }
+
+    #[test]
+    fn a_taste_fix_counts_each_known_artist_once() {
+        let mut n = Notes::default();
+        n.names.insert(first_artist("Metallica"), "Metallica".into());
+        n.names.insert(first_artist("Kadim"), "Kadim".into());
+        let (more, less) = n.fix_taste(&["Kadim".into(), "Metallica".into()], &["Metallica".into(), "metallica".into(), "Nobody".into()]);
+        assert_eq!((more, less), (vec!["Kadim".to_string(), "Metallica".to_string()], vec![]));
+        assert_eq!(n.bias[&first_artist("Metallica")], 25, "named in both: the first counts, once");
     }
 
     #[test]

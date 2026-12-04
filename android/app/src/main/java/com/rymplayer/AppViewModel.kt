@@ -659,7 +659,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** "Why this song?" from a song's menu. */
     fun why(t: Track) {
-        status = com.rymplayer.data.RamPoints.whyText(getApplication(), t, liked.toSet())
+        val likedNow = liked.toSet()
+        // Off the screen's thread: it reads the points (and, the first time, the song-ends log).
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val text = com.rymplayer.data.RamPoints.whyText(getApplication(), t, likedNow)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { status = text }
+        }
     }
 
     fun testAi() {
