@@ -12,7 +12,7 @@ android {
         applicationId = "com.rymplayer"
         minSdk = 29 // Android 10
         targetSdk = 35
-        versionCode = 122
+        versionCode = 123
         versionName = "7.7.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
