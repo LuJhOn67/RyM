@@ -440,6 +440,9 @@ private fun PlayerBody(vm: AppViewModel, coverTint: Color, expressive: Boolean) 
                 Panel.Cover -> BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     // The cover breathes: full size while playing, slightly smaller when paused.
                     val scale by animateFloatAsState(if (p.playing) 1f else 0.86f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessLow), label = "cover")
+                    // A new song: its cover comes in with a soft zoom.
+                    val pop = remember(t.videoId) { Animatable(0.92f) }
+                    LaunchedEffect(t.videoId) { pop.animateTo(1f, spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMediumLow)) }
                     val side = minOf(maxWidth, maxHeight) - 48.dp
                     // A tap on the cover shows the lyrics (it never skips the song).
                     if (vm.vinyl) {
@@ -448,7 +451,7 @@ private fun PlayerBody(vm: AppViewModel, coverTint: Color, expressive: Boolean) 
                         val corner = if (expressive) 28.dp else 16.dp * (colors?.round ?: 1f)
                         val shape = if (colors?.cut == true) androidx.compose.foundation.shape.CutCornerShape(side * 0.12f) else RoundedCornerShape(corner)
                         Box(
-                            Modifier.scale(scale)
+                            Modifier.scale(scale * pop.value)
                                 .shadow(if (colors?.glow == true) 36.dp else if (expressive) 6.dp else 24.dp, shape, ambientColor = if (colors?.glow == true) accent else Color.Black, spotColor = if (colors?.glow == true) accent else Color.Black)
                                 .then(if (colors?.coverBorder == true) Modifier.border(2.dp, tint, shape) else Modifier)
                                 .clickable { panel = Panel.Lyrics },
@@ -470,8 +473,19 @@ private fun PlayerBody(vm: AppViewModel, coverTint: Color, expressive: Boolean) 
                             modifier = Modifier.padding(bottom = 4.dp).clip(RoundedCornerShape(6.dp)).background(Color(0x1FD4AF37)).padding(horizontal = 7.dp, vertical = 2.dp),
                         )
                     }
-                    Marquee(t.title, if (expressive) 26 else 22, FontWeight.Bold, ink)
-                    Text(t.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (expressive) scheme.onSurfaceVariant else Color.White.copy(alpha = 0.7f), fontSize = 16.sp, modifier = Modifier.clickable(enabled = com.rymplayer.data.isYouTube(t.videoId)) { vm.goArtist(t) })
+                    // A new song: its name and artist rise in, the old ones rise out.
+                    AnimatedContent(
+                        t, contentKey = { it.videoId }, label = "song",
+                        transitionSpec = {
+                            (androidx.compose.animation.slideInVertically(tween(320)) { it / 2 } + fadeIn(tween(320))) togetherWith
+                                (androidx.compose.animation.slideOutVertically(tween(220)) { -it / 2 } + fadeOut(tween(180)))
+                        },
+                    ) { s ->
+                        Column {
+                            Marquee(s.title, if (expressive) 26 else 22, FontWeight.Bold, ink)
+                            Text(s.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (expressive) scheme.onSurfaceVariant else Color.White.copy(alpha = 0.7f), fontSize = 16.sp, modifier = Modifier.clickable(enabled = com.rymplayer.data.isYouTube(s.videoId)) { vm.goArtist(s) })
+                        }
+                    }
                 }
                 val youtube = com.rymplayer.data.isYouTube(t.videoId)
                 if (vm.hasVideo && youtube) {

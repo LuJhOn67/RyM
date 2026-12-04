@@ -205,6 +205,10 @@ export global Ui {
 
 export global App {
     pure callback tr(string) -> string;
+    // The mouse (or a finger) in the window, for Liquid Glass's light: where, and whether pressed.
+    in property <length> pointer-x: -9999px;
+    in property <length> pointer-y: -9999px;
+    in property <bool> pointer-down;
 
     // ---- the playing song
     in property <bool> has-song;
@@ -432,10 +436,12 @@ component Icon inherits Rectangle {
     in property <length> size: 48px * Ui.k;
     in property <color> tint: Theme.icon;
     in property <string> tip;
+    in property <color> hover: Theme.hover;
     callback clicked();
     width: size * Ui.btn;
     height: size * Ui.btn;
-    background: area.has-hover ? Theme.hover : transparent;
+    background: area.has-hover ? root.hover : transparent;
+    animate background { duration: 150ms; }
     border-radius: (size / 4) * Theme.round;
     Image {
         width: parent.size * 0.86;
@@ -450,18 +456,50 @@ component Icon inherits Rectangle {
     }
 }
 
+// A picture that crossfades to the next one (the playing song's cover and backdrop): the new one
+// goes into the hidden layer, then the two layers swap.
+component FadeImage inherits Rectangle {
+    in property <image> source;
+    in property <ImageFit> image-fit: cover;
+    property <image> a;
+    property <image> b;
+    property <bool> on-a: true;
+    init => { self.a = self.source; }
+    changed source => {
+        if self.on-a { self.b = self.source; } else { self.a = self.source; }
+        self.on-a = !self.on-a;
+    }
+    Image { width: 100%; height: 100%; source: root.a; image-fit: root.image-fit; opacity: root.on-a ? 1 : 0; animate opacity { duration: 450ms; easing: ease-in-out; } }
+    Image { width: 100%; height: 100%; source: root.b; image-fit: root.image-fit; opacity: root.on-a ? 0 : 1; animate opacity { duration: 450ms; easing: ease-in-out; } }
+}
+
+// A page or view coming in: it fades in and rises a little.
+component PageIn inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    property <bool> shown;
+    init => { self.shown = true; }
+    opacity: self.shown ? 1 : 0;
+    y: self.shown ? 0px : 14px * Ui.k;
+    animate opacity { duration: 240ms; easing: ease-out; }
+    animate y { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+}
+
 component Cover inherits Rectangle {
     in property <image> source;
     in property <length> radius: 6px * Ui.k;
+    // The playing song's cover: crossfades when the song changes (list covers stay plain, they scroll).
+    in property <bool> fade;
     border-radius: (radius) * Theme.round;
     clip: true;
     background: Theme.raised;
-    Image {
+    if !root.fade: Image {
         width: 100%;
         height: 100%;
         source: root.source;
         image-fit: cover;
     }
+    if root.fade: FadeImage { width: 100%; height: 100%; source: root.source; }
     // Cyber HUD: each corner cut at 45 degrees (in the page's color), a glowing line along the cut.
     if Theme.cut: Path {
         property <float> w: self.width / 1px;
@@ -527,7 +565,7 @@ component Backdrop inherits Rectangle {
         width: 100%;
         height: 100%;
     }
-    if Theme.glass > 0 && !App.see-through: Image {
+    if Theme.glass > 0 && !App.see-through: FadeImage {
         width: 100%;
         height: 100%;
         source: App.backdrop;
@@ -1300,6 +1338,11 @@ component Lyrics inherits Rectangle {
     border-radius: (6px * Ui.k) * Theme.round;
     background: bare ? transparent : (Theme.dark ? #00000040 : #ffffff80);
     clip: true;
+    // Fades in when shown (in place of the cover, or a panel's tab).
+    property <bool> shown;
+    init => { self.shown = true; }
+    opacity: self.shown ? 1 : 0;
+    animate opacity { duration: 260ms; easing: ease-out; }
     property <length> pills-h: (App.sources.length > 1 || App.lyrics-translatable) && !bare ? 44px * Ui.k : 0;
     property <length> glide-to;
     animate glide-to { duration: 520ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -1436,7 +1479,7 @@ component Lyrics inherits Rectangle {
 // full screen; Esc or the button closes it.
 component Stage inherits Rectangle {
     background: Theme.cover-color.darker(0.7);
-    Image {
+    FadeImage {
         width: 100%;
         height: 100%;
         source: App.backdrop;
@@ -1460,7 +1503,7 @@ component Stage inherits Rectangle {
             drop-shadow-blur: 40px * Ui.k;
             drop-shadow-color: #00000080;
             border-radius: 14px * Ui.k;
-            Cover { width: 100%; height: 100%; source: App.cover; radius: 14px * Ui.k; }
+            Cover { width: 100%; height: 100%; source: App.cover; fade: true; radius: 14px * Ui.k; NowMenu { } }
         }
         Rectangle { height: 6px * Ui.k; }
         Text { text: App.title; font-size: 24px * Ui.t; font-weight: 700; color: #ffffff; overflow: elide; horizontal-alignment: Ui.start; }
@@ -1468,19 +1511,34 @@ component Stage inherits Rectangle {
         // The progress: click or drag to seek.
         bar := Rectangle {
             height: 14px * Ui.k;
+            property <bool> hot: st.has-hover || st.pressed;
+            property <float> done: App.duration > 0 ? App.position / App.duration : 0;
             Rectangle {
                 y: (parent.height - self.height) / 2;
-                height: 4px * Ui.k;
-                border-radius: 2px * Ui.k;
+                height: (bar.hot ? 7px : 4px) * Ui.k;
+                animate height { duration: 150ms; easing: ease-out; }
+                border-radius: self.height / 2;
                 background: #ffffff40;
                 Rectangle {
                     x: 0;
-                    width: parent.width * (App.duration > 0 ? App.position / App.duration : 0);
-                    border-radius: 2px * Ui.k;
-                    background: #ffffffe0;
+                    width: parent.width * bar.done;
+                    border-radius: parent.border-radius;
+                    background: bar.hot ? Theme.accent : #ffffffe0;
+                    animate background { duration: 150ms; }
                 }
             }
-            TouchArea {
+            Rectangle {
+                width: (bar.hot ? 16px : 0px) * Ui.k;
+                height: self.width;
+                animate width { duration: 150ms; easing: ease-out; }
+                x: bar.width * bar.done - self.width / 2;
+                y: (bar.height - self.height) / 2;
+                border-radius: self.width / 2;
+                background: #ffffff;
+                drop-shadow-blur: 6px * Ui.k;
+                drop-shadow-color: #00000066;
+            }
+            st := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { App.seek(max(0, min(1, self.mouse-x / bar.width)) * App.duration); }
                 moved => { if (self.pressed) { App.seek(max(0, min(1, self.mouse-x / bar.width)) * App.duration); } }
@@ -1494,16 +1552,33 @@ component Stage inherits Rectangle {
         HorizontalLayout {
             alignment: center;
             spacing: 26px * Ui.k;
-            Icon { size: 44px * Ui.k; tint: #ffffff; source: @image-url("icons/previous.svg"); clicked => { App.previous(); } }
-            Icon { size: 54px * Ui.k; tint: #ffffff; source: App.playing ? @image-url("icons/pause.svg") : @image-url("icons/play-bold-duotone.svg"); clicked => { App.toggle-play(); } }
-            Icon { size: 44px * Ui.k; tint: #ffffff; source: @image-url("icons/next.svg"); clicked => { App.next(); } }
+            VerticalLayout { alignment: center; Icon { size: 44px * Ui.k; tint: #ffffff; hover: #ffffff24; source: @image-url("icons/previous.svg"); clicked => { App.previous(); } } }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 62px * Ui.k * Ui.btn;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    background: sp.pressed ? #d8d8d8 : (sp.has-hover ? #ffffff : #f0f0f0);
+                    animate background { duration: 120ms; }
+                    drop-shadow-blur: sp.has-hover ? 18px * Ui.k : 8px * Ui.k;
+                    drop-shadow-color: #00000070;
+                    Image { width: parent.width * 0.44; height: self.width; source: App.playing ? @image-url("icons/pause.svg") : @image-url("icons/play-bold.svg"); colorize: #000000; }
+                    sp := TouchArea { mouse-cursor: pointer; clicked => { App.toggle-play(); } }
+                }
+            }
+            VerticalLayout { alignment: center; Icon { size: 44px * Ui.k; tint: #ffffff; hover: #ffffff24; source: @image-url("icons/next.svg"); clicked => { App.next(); } } }
             // Like the playing song.
-            Icon {
-                size: 40px * Ui.k;
-                tint: App.liked ? Theme.accent : #ffffffd0;
-                tip: App.tr("Like");
-                source: App.liked ? @image-url("icons/heart-bold.svg") : @image-url("icons/heart-linear.svg");
-                clicked => { App.like-now(); }
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    size: 40px * Ui.k;
+                    tint: App.liked ? Theme.accent : #ffffffd0;
+                    hover: #ffffff24;
+                    tip: App.tr("Like");
+                    source: App.liked ? @image-url("icons/heart-bold.svg") : @image-url("icons/heart-linear.svg");
+                    clicked => { App.like-now(); }
+                }
             }
         }
     }
@@ -1521,6 +1596,7 @@ component Stage inherits Rectangle {
         y: 18px * Ui.k;
         size: 40px * Ui.k;
         tint: #ffffffc0;
+        hover: #ffffff24;
         tip: App.tr("Leave full screen (Esc)");
         source: @image-url("icons/full-screen-linear.svg");
         clicked => { App.stage = false; }
@@ -1660,7 +1736,7 @@ component NowPlaying inherits Rectangle {
     border-bottom-left-radius: (Ui.rtl ? 34px * Ui.k : 0) * Theme.round;
     clip: true;
     // The cover, blurred, behind it all.
-    Image {
+    FadeImage {
         width: 100%;
         height: 100%;
         source: App.backdrop;
@@ -1746,6 +1822,7 @@ component NowPlaying inherits Rectangle {
                 height: 506px * Ui.k;
                 radius: 2px * Ui.k;
                 source: App.cover;
+                fade: true;
                 border-width: Theme.cover-border ? 2px * Ui.k : 0;
                 border-color: Theme.cover-color;
                 drop-shadow-blur: Theme.glow ? 34px * Ui.k : 0;
@@ -2546,13 +2623,13 @@ component SettingsPage inherits Page {
 
 // The page picked in the rail or the side list.
 component Pages inherits Rectangle {
-    if App.page == 0: UpNext { width: 100%; height: 100%; }
-    if App.page == 1: SearchPage { width: 100%; height: 100%; }
-    if App.page == 2: LibraryPage { width: 100%; height: 100%; }
-    if App.page == 3: HomePage { width: 100%; height: 100%; }
-    if App.page == 4: SettingsPage { width: 100%; height: 100%; }
-    if App.page == 5: ListPage { width: 100%; height: 100%; }
-    if App.page == 6: StatsPage { width: 100%; height: 100%; }
+    if App.page == 0: PageIn { UpNext { width: 100%; height: 100%; } }
+    if App.page == 1: PageIn { SearchPage { width: 100%; height: 100%; } }
+    if App.page == 2: PageIn { LibraryPage { width: 100%; height: 100%; } }
+    if App.page == 3: PageIn { HomePage { width: 100%; height: 100%; } }
+    if App.page == 4: PageIn { SettingsPage { width: 100%; height: 100%; } }
+    if App.page == 5: PageIn { ListPage { width: 100%; height: 100%; } }
+    if App.page == 6: PageIn { StatsPage { width: 100%; height: 100%; } }
 }
 
 // ---------------------------------------------------------------- RyM Wide
@@ -2739,7 +2816,7 @@ component WatchPage inherits Rectangle {
                 border-radius: (14px * Ui.k) * Theme.round;
                 clip: true;
                 background: #000000;
-                Image { width: 100%; height: 100%; source: App.backdrop; image-fit: cover; opacity: 0.55; }
+                FadeImage { width: 100%; height: 100%; source: App.backdrop; image-fit: cover; opacity: 0.55; }
                 if !App.show-lyrics && Theme.vinyl: Vinyl {
                     width: parent.height * 0.86;
                     height: self.width;
@@ -2752,6 +2829,7 @@ component WatchPage inherits Rectangle {
                     height: self.width;
                     radius: 10px * Ui.k;
                     source: App.cover;
+                    fade: true;
                     border-width: Theme.cover-border ? 2px * Ui.k : 0;
                     border-color: Theme.cover-color;
                     drop-shadow-blur: Theme.glow ? 30px * Ui.k : 0;
@@ -2912,7 +2990,7 @@ component BottomBar inherits Rectangle {
             HorizontalLayout {
                 alignment: center;
                 spacing: 14px * Ui.k;
-                VerticalLayout { alignment: center; Cover { width: 54px * Ui.k; height: 54px * Ui.k; source: App.cover; } }
+                VerticalLayout { alignment: center; Cover { width: 54px * Ui.k; height: 54px * Ui.k; source: App.cover; fade: true; } }
                 VerticalLayout {
                     alignment: center;
                     spacing: 4px * Ui.k;
@@ -2954,6 +3032,7 @@ component NoirSong inherits Rectangle {
         height: root.cover;
         radius: 6px * Ui.k;
         source: App.cover;
+        fade: true;
         drop-shadow-blur: 30px * Ui.k;
         drop-shadow-color: #00000080;
         NowMenu { }
@@ -3074,7 +3153,7 @@ component NoirBar inherits Rectangle {
                 alignment: start;
                 padding-left: 90px * Ui.k;
                 spacing: 10px * Ui.k;
-                VerticalLayout { alignment: center; Cover { width: 51px * Ui.k; height: 51px * Ui.k; radius: 3px * Ui.k; source: App.cover; } }
+                VerticalLayout { alignment: center; Cover { width: 51px * Ui.k; height: 51px * Ui.k; radius: 3px * Ui.k; source: App.cover; fade: true; } }
                 VerticalLayout {
                     alignment: center;
                     spacing: 4px * Ui.k;
@@ -3116,9 +3195,9 @@ component WideLayout inherits Rectangle {
         border-radius: Theme.noir ? 10px * Ui.k : 0px;
         clip: Theme.noir;
         // RyM Noir: the playing song's cover, blurred, faintly behind the page.
-        if Theme.noir && App.page == 0: Image { width: 100%; height: 100%; source: App.backdrop; image-fit: cover; opacity: 0.26; }
-        if App.page == 0 && Theme.noir: NoirSong { width: 100%; height: 100%; }
-        if App.page == 0 && !Theme.noir: WatchPage { width: 100%; height: 100%; }
+        if Theme.noir && App.page == 0: FadeImage { width: 100%; height: 100%; source: App.backdrop; image-fit: cover; opacity: 0.26; }
+        if App.page == 0 && Theme.noir: PageIn { NoirSong { width: 100%; height: 100%; } }
+        if App.page == 0 && !Theme.noir: PageIn { WatchPage { width: 100%; height: 100%; } }
         if App.page != 0: Pages { width: 100%; height: 100%; }
     }
     if Theme.noir: NoirBar {
@@ -3160,13 +3239,32 @@ component ShellTab inherits Rectangle {
 }
 
 // Liquid Glass's light on a surface: a bright top-left sheen fading out (the curved, liquid look).
+// Cut to its panel's corners (round under RyM Expressive). The pointer lights it: a soft light follows the mouse over the glass, and a press brightens and
+// spreads it and lights the rim.
 component GlassSheen inherits Rectangle {
-    in property <length> radius: 0px;
     width: 100%;
     height: 100%;
-    border-radius: radius;
+    clip: true;
     background: @linear-gradient(160deg, #ffffff26 0%, #ffffff08 30%, #ffffff00 48%, #00000014 100%);
     opacity: 0.55 + Theme.liquid-k * 0.45;
+    property <length> lx: App.pointer-x - self.absolute-position.x;
+    property <length> ly: App.pointer-y - self.absolute-position.y;
+    property <bool> over: lx >= 0 && ly >= 0 && lx <= self.width && ly <= self.height;
+    property <bool> pressed: over && App.pointer-down;
+    Rectangle {
+        width: (root.pressed ? 340px : 240px) * Ui.k;
+        height: self.width;
+        x: root.lx - self.width / 2;
+        y: root.ly - self.height / 2;
+        border-radius: self.width / 2;
+        background: @radial-gradient(circle, #ffffff3d 0%, Theme.cover-color.brighter(0.6).with-alpha(0.10) 45%, #ffffff00 70%);
+        opacity: !root.over ? 0 : (root.pressed ? 1 : 0.5);
+        animate opacity { duration: 220ms; }
+        animate width { duration: 260ms; easing: ease-out; }
+    }
+    border-width: 1px;
+    border-color: root.pressed ? #ffffff66 : #ffffff00;
+    animate border-color { duration: 220ms; }
 }
 
 // The top bar (RyM Flow, RyM Top): RyM, the tabs, the search box, the account.
@@ -3175,7 +3273,7 @@ component ShellTop inherits Rectangle {
     background: Theme.liquid > 0 ? Theme.glass-tint : Theme.bg;
     border-width: Theme.liquid > 0 ? 1px : 0px;
     border-color: Theme.glass-rim;
-    if Theme.liquid > 0: GlassSheen { }
+    if Theme.liquid > 0: GlassSheen { border-radius: parent.border-radius; }
     HorizontalLayout {
         padding-left: 22px * Ui.k;
         padding-right: 22px * Ui.k;
@@ -3239,7 +3337,7 @@ component ShellSide inherits Rectangle {
             background: Theme.liquid > 0 ? Theme.glass-tint : (Theme.expressive ? Theme.m-surface-container : #121212);
             border-width: Theme.liquid > 0 ? 1px : 0px;
             border-color: Theme.glass-rim;
-            if Theme.liquid > 0: GlassSheen { radius: 8px * Ui.k; }
+            if Theme.liquid > 0: GlassSheen { border-radius: parent.border-radius; }
             nav := VerticalLayout {
                 padding: 8px * Ui.k;
                 HorizontalLayout {
@@ -3272,7 +3370,7 @@ component ShellSide inherits Rectangle {
             background: Theme.liquid > 0 ? Theme.glass-tint : (Theme.expressive ? Theme.m-surface-container : #121212);
             border-width: Theme.liquid > 0 ? 1px : 0px;
             border-color: Theme.glass-rim;
-            if Theme.liquid > 0: GlassSheen { radius: 8px * Ui.k; }
+            if Theme.liquid > 0: GlassSheen { border-radius: parent.border-radius; }
             VerticalLayout {
                 padding: 8px * Ui.k;
                 spacing: 2px * Ui.k;
@@ -3319,7 +3417,7 @@ component ShellBar inherits Rectangle {
     border-radius: Theme.expressive ? 28px * Ui.k : 0px;
     border-width: Theme.liquid > 0 ? 1px : 0px;
     border-color: Theme.glass-rim;
-    if Theme.liquid > 0: GlassSheen { }
+    if Theme.liquid > 0: GlassSheen { border-radius: parent.border-radius; }
     property <float> done: App.duration > 0 ? App.position / App.duration : 0;
     property <length> side: root.width * 0.3;
     // The song.
@@ -3330,7 +3428,7 @@ component ShellBar inherits Rectangle {
         alignment: start;
         VerticalLayout {
             alignment: center;
-            Cover { width: 56px * Ui.k; height: 56px * Ui.k; radius: 5px * Ui.k; source: App.cover; TouchArea { mouse-cursor: pointer; clicked => { App.go(0); } } }
+            Cover { width: 56px * Ui.k; height: 56px * Ui.k; radius: 5px * Ui.k; source: App.cover; fade: true; TouchArea { mouse-cursor: pointer; clicked => { App.go(0); } } }
         }
         VerticalLayout {
             alignment: center;
@@ -3474,7 +3572,7 @@ component ShellPanel inherits Rectangle {
     border-width: Theme.liquid > 0 ? 1px : 0px;
     border-color: Theme.glass-rim;
     clip: true;
-    if Theme.liquid > 0: GlassSheen { radius: 8px * Ui.k; }
+    if Theme.liquid > 0: GlassSheen { border-radius: parent.border-radius; }
     VerticalLayout {
         padding: 14px * Ui.k;
         spacing: 10px * Ui.k;
@@ -3483,7 +3581,7 @@ component ShellPanel inherits Rectangle {
             alignment: start;
             vertical-stretch: 0;
             spacing: 8px * Ui.k;
-            Cover { width: root.width - 28px * Ui.k; height: self.width; radius: 8px * Ui.k; source: App.cover; NowMenu { } }
+            Cover { width: root.width - 28px * Ui.k; height: self.width; radius: 8px * Ui.k; source: App.cover; fade: true; NowMenu { } }
             Text { text: App.title; font-size: 20px * Ui.t; font-weight: 800; color: Theme.text; overflow: elide; horizontal-alignment: Ui.start; }
             Text { text: App.artist; font-size: 14px * Ui.t; color: Theme.dim; overflow: elide; horizontal-alignment: Ui.start; }
             Rectangle { height: 6px * Ui.k; }
@@ -3506,7 +3604,7 @@ component ShellPanel inherits Rectangle {
 component ShellNow inherits Rectangle {
     in property <bool> tabs;
     clip: true;
-    Image { width: 100%; height: 100%; source: App.backdrop; image-fit: cover; opacity: 0.35; }
+    FadeImage { width: 100%; height: 100%; source: App.backdrop; image-fit: cover; opacity: 0.35; }
     property <length> pad: 40px * Ui.k;
     property <length> art: min(root.height - 2 * root.pad, (root.width - 3 * root.pad) * 0.5);
     Cover {
@@ -3516,6 +3614,7 @@ component ShellNow inherits Rectangle {
         height: root.art;
         radius: 10px * Ui.k;
         source: App.cover;
+        fade: true;
         drop-shadow-blur: 40px * Ui.k;
         drop-shadow-color: #000000a0;
         NowMenu { }
@@ -3563,7 +3662,7 @@ component ShellLayout inherits Rectangle {
     }
     // Liquid Glass: the playing cover, blurred, behind the glass (with Windows' own Acrylic it's
     // fainter, the desktop showing through), and a scrim so words stay clear on bright covers.
-    if Theme.liquid > 0: Image {
+    if Theme.liquid > 0: FadeImage {
         width: 100%;
         height: 100%;
         source: App.backdrop;
@@ -3595,8 +3694,8 @@ component ShellLayout inherits Rectangle {
         border-width: Theme.liquid == 2 ? 1px : 0px;
         border-color: Theme.glass-rim;
         clip: true;
-        if Theme.liquid == 2: GlassSheen { radius: 8px * Ui.k; }
-        if App.page == 0: ShellNow { width: 100%; height: 100%; tabs: root.top || root.panel-w == 0; }
+        if Theme.liquid == 2: GlassSheen { border-radius: parent.border-radius; }
+        if App.page == 0: PageIn { ShellNow { width: 100%; height: 100%; tabs: root.top || root.panel-w == 0; } }
         // The page with room around it.
         if App.page != 0: Pages { x: 20px * Ui.k; width: parent.width - 28px * Ui.k; height: 100%; }
     }
@@ -3679,7 +3778,7 @@ component TitleButton inherits Rectangle {
 // to maximize; the song's name in the middle; minimize, maximize and close at the end.
 component TitleBar inherits Rectangle {
     background: Theme.liquid > 0 ? Theme.glass-tint : (App.see-through ? Theme.bg.with-alpha(0.45) : Theme.bg);
-    if Theme.liquid > 0: GlassSheen { }
+    if Theme.liquid > 0: GlassSheen { border-radius: parent.border-radius; }
     TouchArea {
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { App.window-drag(); }

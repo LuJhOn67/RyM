@@ -274,6 +274,8 @@ scrollbar slider { background: @dim@; border-radius: 8px; min-width: 6px; }
 .np-art { border-radius: 6px; box-shadow: 0 20px 60px rgba(0,0,0,0.55); }
 .np-art.zoom { animation: np-zoom 450ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 @keyframes np-zoom { from { transform: scale(0.8); opacity: 0.3; } to { transform: scale(1); opacity: 1; } }
+.page-in { animation: page-in 320ms cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes page-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
 button.np-back { background: rgba(0,0,0,0.35); color: #ffffff; border-radius: 22px; min-width: 40px; min-height: 40px; }
 button.np-back:hover { background: rgba(0,0,0,0.55); }
 .now-icon { background: rgba(0,0,0,0.55); color: #ffffff; border-radius: 6px; }
@@ -2409,6 +2411,10 @@ fn save_session(ui: &Shared) {
 
 fn go(ui: &Shared, page: Page) {
     to_page(ui);
+    // The page comes in: it fades in and rises a little (the class again on the next turn restarts it).
+    let scroll = ui.borrow().w.scroll.clone();
+    scroll.remove_css_class("page-in");
+    glib::idle_add_local_once(move || scroll.add_css_class("page-in"));
     {
         let mut s = ui.borrow_mut();
         s.page = page.clone();

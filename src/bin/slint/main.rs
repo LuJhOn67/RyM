@@ -515,9 +515,31 @@ fn main() {
     let ui = AppWindow::new().expect("window");
     {
         // Animations stop while the window isn't in front or is minimized / covered.
-        use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
-        ui.window().on_winit_window_event(|_, ev| {
+        use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent}};
+        let weak = ui.as_weak();
+        ui.window().on_winit_window_event(move |w, ev| {
+            // Liquid Glass's light follows the pointer, even over the buttons (they'd take Slint's own events).
+            let to = |x: f64, y: f64| {
+                let k = w.scale_factor() as f64;
+                if let Some(ui) = weak.upgrade() {
+                    ui.global::<App>().set_pointer_x((x / k) as f32);
+                    ui.global::<App>().set_pointer_y((y / k) as f32);
+                }
+            };
+            let press = |d: bool| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.global::<App>().set_pointer_down(d);
+                }
+            };
             match ev {
+                WindowEvent::CursorMoved { position, .. } => to(position.x, position.y),
+                WindowEvent::CursorLeft { .. } => to(-9999.0, -9999.0),
+                WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => press(*state == ElementState::Pressed),
+                WindowEvent::Touch(t) => {
+                    let on = matches!(t.phase, TouchPhase::Started | TouchPhase::Moved);
+                    if on { to(t.location.x, t.location.y) } else { to(-9999.0, -9999.0) }
+                    press(on);
+                }
                 WindowEvent::Focused(f) => WINDOW_UP.with(|w| w.set((*f, w.get().1))),
                 WindowEvent::Occluded(o) => WINDOW_UP.with(|w| w.set((w.get().0, *o))),
                 _ => {}
@@ -2228,6 +2250,7 @@ fn fill_settings(st: &Shared) {
                 (false, n) => format!("{shown} · {}: {n}", t("Artists sorted by the AI")),
             }
         }, "Test"),
+        button("ai-best", "Find the cheapest model that works", t("Tries the cheapest models on RyM's own questions and keeps the best for Automatic (about 3 questions a model)"), "Find"),
         head("Network & Parsers"),
         choice("engine", "Song finder", t(rymplayer::ytmusicapi::Engine::from_index(c.music_engine).label())),
         button("parsers", "Update parsers", {
@@ -3325,6 +3348,21 @@ fn press(st: &Shared, id: &str) {
             st.borrow_mut().ai_text = tr("Asking…").into();
             fill_settings(st);
             post(async move { Ev::AiTested(rymplayer::ai::test(&s).await.unwrap_or_else(|e| e.to_string())) });
+        }
+        "ai-best" => {
+            let Some(s) = rymplayer::ai::settings() else {
+                st.borrow_mut().ai_text = tr("Pick an AI and paste its key first").into();
+                fill_settings(st);
+                return;
+            };
+            st.borrow_mut().ai_text = tr("Testing the models… (a minute or two)").into();
+            fill_settings(st);
+            post(async move {
+                Ev::AiTested(match rymplayer::ai::analyze(&s).await {
+                    Ok(trials) => rymplayer::ai::analysis_text(&trials),
+                    Err(e) => e.to_string(),
+                })
+            });
         }
         "parsers" => {
             let nightly = st.borrow().config.ytdlp_nightly;

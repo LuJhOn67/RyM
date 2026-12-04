@@ -288,7 +288,9 @@ const AUTO_FOR: u64 = 3 * 86_400;
 
 fn auto_kept(provider: Provider, tier: Tier) -> Option<String> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(auto_path()).ok()?).ok()?;
-    let fresh = crate::updates::now().saturating_sub(v["at"].as_u64().unwrap_or(0)) < AUTO_FOR;
+    // A pick the analysis tested holds for a month; one by name only, 3 days.
+    let keep = if v["tested"].as_bool() == Some(true) { 30 * 86_400 } else { AUTO_FOR };
+    let fresh = crate::updates::now().saturating_sub(v["at"].as_u64().unwrap_or(0)) < keep;
     let key = if tier == Tier::Light { "light" } else { "model" };
     (fresh && v["provider"].as_str() == Some(provider.name())).then(|| v[key].as_str().map(str::to_string)).flatten().filter(|m| !m.is_empty())
 }
@@ -683,6 +685,146 @@ pub fn json_in(text: &str) -> Option<Value> {
     None
 }
 
+// ---------------------------------------------------------------- finding the best model
+
+/// How costly a model likely is, from its name (the providers don't list prices): 1 small and
+/// cheap (Lite, Mini, 8B...), 2 the usual, 3 big (Pro, large, reasoning ones).
+pub fn price_rank(id: &str) -> u8 {
+    // "gemini" holds "mini": the provider's name doesn't count.
+    let low = id.to_lowercase().replace("gemini", "");
+    let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
+    if has(&["pro", "large", "opus", "405b", "235b", "reasoner", "-r1", "thinking", "ultra", "-max"]) {
+        3
+    } else if has(&["lite", "nano", "mini", "small", "haiku", "instant", "1b", "3b", "7b", "8b", "9b", "12b", "20b", "gemma"]) {
+        1
+    } else {
+        2
+    }
+}
+
+/// One model tried on RyM's own questions: did it order Up next right, how many of 4 artists'
+/// kinds and 3 songs' singers it knew, and how long it took.
+#[derive(Debug, Clone)]
+pub struct Trial {
+    pub model: String,
+    pub rank: u8,
+    pub orders: bool,
+    pub kinds: usize,
+    pub knows: usize,
+    pub ms: u128,
+    pub error: Option<String>,
+}
+
+impl Trial {
+    /// Good for the routine questions (ordering Up next, sorting kinds).
+    pub fn light_ok(&self) -> bool {
+        self.error.is_none() && self.orders && self.kinds >= 3
+    }
+    /// Good for the picks too (they need to know music).
+    pub fn main_ok(&self) -> bool {
+        // 3 of 4 kinds: a nasheed singer with pop songs is fairly called either.
+        self.error.is_none() && self.orders && self.kinds >= 3 && self.knows == 3
+    }
+}
+
+/// The models to try: the text ones, cheapest first (newest first within a price), at most 6.
+pub fn trial_order(ids: &[String]) -> Vec<String> {
+    const NOT_FOR_TEXT: [&str; 18] = ["embed", "image", "imagen", "tts", "audio", "live", "whisper", "guard", "vision", "veo", "learnlm", "aqa", "moderation", "transcribe", "speech", "preview", "exp", "experimental"];
+    let mut out: Vec<&String> = ids.iter().filter(|id| !NOT_FOR_TEXT.iter().any(|w| id.to_lowercase().contains(w))).collect();
+    out.sort_by(|a, b| price_rank(a).cmp(&price_rank(b)).then(version_of(b).partial_cmp(&version_of(a)).unwrap_or(std::cmp::Ordering::Equal)));
+    out.into_iter().take(6).cloned().collect()
+}
+
+/// The cheapest models that pass (then the fastest): (main, light).
+pub fn best_of(trials: &[Trial]) -> (Option<String>, Option<String>) {
+    let pick = |ok: &dyn Fn(&Trial) -> bool| trials.iter().filter(|t| ok(t)).min_by_key(|t| (t.rank, t.ms)).map(|t| t.model.clone());
+    let light = pick(&Trial::light_ok);
+    (pick(&Trial::main_ok).or_else(|| light.clone()), light)
+}
+
+fn trial_track(id: &str, title: &str, artist: &str) -> Track {
+    Track { video_id: id.into(), title: title.into(), artist: artist.into(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None }
+}
+
+/// Up next for a slow Arabic song: the three Arabic love songs fit (2, 4, 6); the metal song
+/// and the Quran recitation (1, 3) don't, and the same singer (5) mustn't come right after.
+fn order_ok(answer: &str, candidates: &[Track]) -> bool {
+    let ids = parse_order(answer, candidates);
+    let fits = ["b", "d", "f"];
+    ids.len() >= 3 && fits.contains(&ids[0].as_str()) && ids.iter().take(3).all(|id| id != "a" && id != "c")
+}
+
+/// Tries each model on RyM's own questions (by hand: about 3 questions a model, 6 models at
+/// most) and keeps the cheapest that answer right for automatic use.
+pub async fn analyze(s: &Settings) -> Result<Vec<Trial>> {
+    let ids = models(s).await?;
+    let now = trial_track("p", "Ana Wa Laila", "Kadim Al Sahir");
+    let candidates = [
+        trial_track("a", "Enter Sandman", "Metallica"),
+        trial_track("b", "Kalimat", "Majida El Roumi"),
+        trial_track("c", "Surah Al-Kahf", "Mishary Rashid Alafasy"),
+        trial_track("d", "Ahwak", "Abdel Halim Hafez"),
+        trial_track("e", "Zidini Ishqan", "Kadim Al Sahir"),
+        trial_track("f", "Kifak Inta", "Fairuz"),
+    ];
+    let list: Vec<String> = candidates.iter().enumerate().map(|(i, t)| format!("{}: {}", i + 1, line(t))).collect();
+    let order_q = format!("Playing: {}\nRecent: \nCandidates:\n{}", line(&now), list.join("\n"));
+    let artists: Vec<(String, Vec<String>)> = [("Basim Karbalaei", "Ya Hussain"), ("Mishary Rashid Alafasy", "Surah Yasin"), ("Coldplay", "Yellow"), ("Maher Zain", "Insha Allah")]
+        .iter().map(|(a, t)| (a.to_string(), vec![t.to_string()])).collect();
+    let want = [Kind::Husseini, Kind::Quran, Kind::Songs, Kind::Nasheed];
+    let mut trials = Vec::new();
+    for model in trial_order(&ids) {
+        let cur = Settings { model: model.clone(), ..s.clone() };
+        let started = Instant::now();
+        let q = |max_tokens| Ask { tier: Tier::Light, by_hand: true, max_tokens };
+        let mut t = Trial { rank: price_rank(&model), model, orders: false, kinds: 0, knows: 0, ms: 0, error: None };
+        match ask(&cur, q(80), ORDER_SYSTEM, &order_q).await {
+            Ok(a) => t.orders = order_ok(&a, &candidates),
+            Err(e) => t.error = Some(anyhow::Error::from(e).to_string()),
+        }
+        if t.error.is_none() {
+            match ask(&cur, q(80), KINDS_SYSTEM, &kinds_lines(&artists)).await {
+                Ok(a) => {
+                    let got = parse_kinds(&a, &artists);
+                    t.kinds = artists.iter().zip(want).filter(|((name, _), k)| got.get(name) == Some(k)).count();
+                }
+                Err(e) => t.error = Some(anyhow::Error::from(e).to_string()),
+            }
+        }
+        if t.error.is_none() {
+            match ask(&cur, q(60), "You answer in plain text, one line per song: number: singer.", "Who sings these songs?\n1: Ahwak\n2: Kifak Inta\n3: Yellow").await {
+                Ok(a) => {
+                    let low = a.to_lowercase();
+                    t.knows = [["halim", "حليم"], ["fairuz", "فيروز"], ["coldplay", "كولدبلاي"]].iter().filter(|names| names.iter().any(|n| low.contains(n))).count();
+                }
+                Err(e) => t.error = Some(anyhow::Error::from(e).to_string()),
+            }
+        }
+        t.ms = started.elapsed().as_millis();
+        trials.push(t);
+    }
+    if let (Some(main), Some(light)) = best_of(&trials) {
+        let _ = std::fs::write(auto_path(), json!({ "provider": s.provider.name(), "model": main, "light": light, "at": crate::updates::now(), "tested": true }).to_string());
+    }
+    Ok(trials)
+}
+
+/// The analysis in one line for the settings: what was picked, and how each model did.
+pub fn analysis_text(trials: &[Trial]) -> String {
+    let t = crate::i18n::tr;
+    let (main, light) = best_of(trials);
+    let head = match (&main, &light) {
+        (Some(m), Some(l)) if m == l => format!("{}: {m}", t("Picked")),
+        (Some(m), Some(l)) => format!("{}: {m} · {}: {l}", t("Picked"), t("light")),
+        _ => t("No model answered right").to_string(),
+    };
+    let each: Vec<String> = trials.iter().map(|x| match &x.error {
+        Some(e) => format!("{} ✗ {}", x.model, e.chars().take(40).collect::<String>()),
+        None => format!("{} {}{}/4 {}/3 {:.1}s", x.model, if x.orders { "✓" } else { "✗" }, x.kinds, x.knows, x.ms as f64 / 1000.0),
+    }).collect();
+    format!("{head} — {}", each.join(" · "))
+}
+
 /// A short question that shows the key and the model work (asked by hand).
 pub async fn test(s: &Settings) -> Result<String> {
     let a = chat(s, Ask { tier: Tier::Light, by_hand: true, max_tokens: 20 }, "You answer in one short line.", "Say: RyM is connected.").await?;
@@ -1002,6 +1144,27 @@ pub fn forget_picks() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cheapest_model_that_answers_right_is_picked() {
+        let ids: Vec<String> = ["gemini-3-pro", "gemini-3-flash", "gemini-3-flash-lite", "text-embedding-4", "gemini-3-flash-preview"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(trial_order(&ids), vec!["gemini-3-flash-lite", "gemini-3-flash", "gemini-3-pro"]);
+        let trial = |m: &str, orders, kinds, knows, ms| Trial { model: m.into(), rank: price_rank(m), orders, kinds, knows, ms, error: None };
+        // Lite orders and sorts well but doesn't know the singers: light only; Flash knows: main.
+        let trials = [trial("gemini-3-flash-lite", true, 3, 1, 900), trial("gemini-3-flash", true, 4, 3, 1500), trial("gemini-3-pro", true, 4, 3, 4000)];
+        assert_eq!(best_of(&trials), (Some("gemini-3-flash".into()), Some("gemini-3-flash-lite".into())));
+        // Nothing right: nothing picked.
+        assert_eq!(best_of(&[trial("x-mini", false, 4, 3, 100)]), (None, None));
+    }
+
+    #[test]
+    fn up_next_is_right_when_the_fitting_songs_lead() {
+        let c: Vec<Track> = ["a", "b", "c", "d", "e", "f"].iter().map(|id| trial_track(id, id, id)).collect();
+        assert!(order_ok("2,4,6,5", &c));
+        assert!(!order_ok("1,2,4", &c));
+        assert!(!order_ok("5,2,4", &c));
+        assert!(!order_ok("2,3,4", &c));
+    }
 
     fn t(id: &str, title: &str, artist: &str) -> Track {
         Track { video_id: id.into(), title: title.into(), artist: artist.into(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None }

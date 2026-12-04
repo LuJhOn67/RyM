@@ -7,6 +7,9 @@ import androidx.compose.ui.composed
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import com.rymplayer.tr
 import androidx.compose.material.icons.filled.PlayArrow
 
@@ -552,15 +555,42 @@ private val glassRim = Brush.linearGradient(
 )
 
 /** A Liquid Glass surface: a see-through fill tinted [tint], a soft top-left sheen under the
- *  content, and a 1 dp lit rim. Light enough for scrolling (no blur of its own). */
+ *  content, and a 1 dp lit rim. Light enough for scrolling (no blur of its own). A touch lights
+ *  it: a soft light under the finger (tinted by the cover) that follows it and spreads, and the rim brightens. */
 fun Modifier.liquidGlass(shape: androidx.compose.ui.graphics.Shape = androidx.compose.ui.graphics.RectangleShape, tint: Color = Color(0xFF14141C)): Modifier = composed {
     val k = liquidK
-    this.clip(shape)
+    var at by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var down by remember { mutableStateOf(false) }
+    val glow by androidx.compose.animation.core.animateFloatAsState(if (down) 1f else 0f, tween(if (down) 140 else 420), label = "glass")
+    // A floating rounded piece gives a little under the finger; a full-width bar doesn't shrink.
+    val squish = if (shape == androidx.compose.ui.graphics.RectangleShape) 1f else 1f - 0.03f * glow
+    this.graphicsLayer { scaleX = squish; scaleY = squish }
+        .clip(shape)
         .background(tint.copy(alpha = 0.18f + k * 0.30f), shape)
+        // Watches the touches before the buttons inside get them, without taking them.
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                val first = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                at = first.position
+                down = true
+                while (true) {
+                    val e = awaitPointerEvent(PointerEventPass.Initial)
+                    val c = e.changes.firstOrNull { it.id == first.id } ?: break
+                    if (!c.pressed) break
+                    at = c.position
+                }
+                down = false
+            }
+        }
         .drawBehind {
             drawRect(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.10f + k * 0.08f), Color.White.copy(alpha = 0.02f), Color.Transparent), start = androidx.compose.ui.geometry.Offset.Zero, end = androidx.compose.ui.geometry.Offset(size.width * 0.6f, size.height)))
+            if (glow > 0f) {
+                val r = 150.dp.toPx() * (0.6f + 0.4f * glow)
+                drawCircle(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.26f * glow), androidx.compose.ui.graphics.lerp(tint, Color.White, 0.55f).copy(alpha = 0.12f * glow), Color.Transparent), center = at, radius = r), r, at)
+            }
         }
         .border(1.dp, glassRim, shape)
+        .border(1.dp, Color.White.copy(alpha = 0.40f * glow), shape)
 }
 
 @Composable
