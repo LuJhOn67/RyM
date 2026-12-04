@@ -3436,7 +3436,7 @@ component ShellBar inherits Rectangle {
             spacing: 3px * Ui.k;
             max-width: root.side - 120px * Ui.k;
             Text { text: App.has-song ? App.title : App.tr("Nothing playing"); font-size: 15px * Ui.t; font-weight: 600; color: Theme.text; overflow: elide; horizontal-alignment: Ui.start; }
-            Text { text: App.artist; font-size: 13px * Ui.t; color: Theme.dim; overflow: elide; horizontal-alignment: Ui.start; }
+            Text { text: App.artist; font-size: 13px * Ui.t; color: sba.has-hover ? Theme.accent : Theme.dim; overflow: elide; horizontal-alignment: Ui.start; sba := TouchArea { mouse-cursor: pointer; clicked => { App.open-artist(); } } }
         }
         VerticalLayout { alignment: center; Icon { size: 32px * Ui.k; source: App.liked ? @image-url("icons/heart-bold.svg") : @image-url("icons/heart-linear.svg"); tint: App.liked ? Theme.accent : Theme.dim; clicked => { App.like-now(); } } }
     }
@@ -3584,7 +3584,7 @@ component ShellPanel inherits Rectangle {
             spacing: 8px * Ui.k;
             Cover { width: root.width - 28px * Ui.k; height: self.width; radius: 8px * Ui.k; source: App.cover; fade: true; NowMenu { } }
             Text { text: App.title; font-size: 20px * Ui.t; font-weight: 800; color: Theme.text; overflow: elide; horizontal-alignment: Ui.start; }
-            Text { text: App.artist; font-size: 14px * Ui.t; color: Theme.dim; overflow: elide; horizontal-alignment: Ui.start; }
+            Text { text: App.artist; font-size: 14px * Ui.t; color: spa.has-hover ? Theme.accent : Theme.dim; overflow: elide; horizontal-alignment: Ui.start; spa := TouchArea { mouse-cursor: pointer; clicked => { App.open-artist(); } } }
             Rectangle { height: 6px * Ui.k; }
         }
         if App.show-lyrics: Lyrics { vertical-stretch: 1; }
@@ -3627,7 +3627,7 @@ component ShellNow inherits Rectangle {
         height: root.height - 2 * root.pad;
         spacing: 10px * Ui.k;
         Text { text: App.has-song ? App.title : App.tr("Nothing playing"); font-size: 30px * Ui.t; font-weight: 800; color: Theme.text; wrap: word-wrap; horizontal-alignment: Ui.start; }
-        Text { text: App.artist; font-size: 16px * Ui.t; color: Theme.dim; horizontal-alignment: Ui.start; }
+        Text { text: App.artist; font-size: 16px * Ui.t; color: sna.has-hover ? Theme.accent : Theme.dim; horizontal-alignment: Ui.start; sna := TouchArea { mouse-cursor: pointer; clicked => { App.open-artist(); } } }
         if root.tabs: HorizontalLayout {
             alignment: start;
             spacing: 4px * Ui.k;
