@@ -60,10 +60,15 @@
 
   var query = v ? "v=" + v : (list ? "list=" + list : "");
   var ua = navigator.userAgent;
-  var open;
+  var tried = q.get("tried") === "1";
+  var intent = function (fallback) { return "intent://play?" + query + "#Intent;scheme=rym;package=com.rymplayer;S.browser_fallback_url=" + encodeURIComponent(fallback) + ";end"; };
+  var open, auto;
   if (/Android/i.test(ua)) {
-    // Android: RyM opens it; without RyM, the browser goes to YouTube Music instead.
-    open = "intent://play?" + query + "#Intent;scheme=rym;package=com.rymplayer;S.browser_fallback_url=" + encodeURIComponent(web) + ";end";
+    // Android: RyM opens it. Opened by the page itself (no tap), the browser may refuse to start
+    // an app and go to the fallback: it comes back here then, so it never lands on YouTube Music
+    // unasked. The button (a tap) falls back to getting RyM.
+    open = intent("https://github.com/LuJhOn67/RyM/releases/latest");
+    auto = intent(location.href.split("#")[0] + (location.search ? "&" : "?") + "tried=1");
   } else if (/iPhone|iPad|iPod/i.test(ua)) {
     open = web;
   } else {
@@ -72,8 +77,10 @@
   }
   document.getElementById("open").href = open;
   var note = document.getElementById("note");
-  if (query && !/iPhone|iPad|iPod/i.test(ua)) {
-    location.href = open;
+  if (query && tried) {
+    note.textContent = arabic ? "دوس «تشغيل في RyM» حتى ينفتح." : "Tap Play in RyM to open it.";
+  } else if (query && !/iPhone|iPad|iPod/i.test(ua)) {
+    location.href = auto || open;
     note.textContent = arabic ? "إذا ما انفتح RyM، دوس الزر." : "If RyM didn't open, tap the button.";
   } else {
     note.textContent = arabic ? "RyM مشغّل موسيقى." : "RyM is a music player.";
