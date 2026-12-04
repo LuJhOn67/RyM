@@ -452,6 +452,10 @@ fn log(line: &str) {
 }
 
 fn main() {
+    // The tray takes muda's one menu-event handler (the first set wins), so Slint's native
+    // right-click menus never got their picks: Slint draws those menus itself instead.
+    // SAFETY: no other thread runs yet.
+    unsafe { std::env::set_var("SLINT_NO_MUDA", "1") };
     std::panic::set_hook(Box::new(|info| {
         let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
         let msg = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
@@ -937,7 +941,10 @@ fn wire(ui: &AppWindow, st: &Shared) {
         move || f(&st)
     };
     app.on_toggle_play(w(toggle_playback));
-    app.on_next(w(skip));
+    app.on_next(w(|st| {
+        log("next: button");
+        skip(st)
+    }));
     app.on_previous(w(previous));
     app.on_like_now(w(|st| {
         let t = st.borrow().q.now().cloned();
@@ -1036,7 +1043,12 @@ fn wire(ui: &AppWindow, st: &Shared) {
             }
         }
     });
-    app.on_copy_link(w(copy_link));
+    app.on_copy_link(w(|st| {
+        let now = st.borrow().q.now().cloned();
+        if let Some(t) = now {
+            copy_link(st, &t);
+        }
+    }));
     {
         let st = st.clone();
         app.on_confirm_done(move |yes| confirm_done(&st, yes));
@@ -3947,6 +3959,7 @@ fn go_artist(st: &Shared, t: &Track) {
 }
 
 fn song_menu(st: &Shared, action: &str, key: &str) {
+    log(&format!("menu {action} {key}"));
     if action == "similar-all" {
         let songs = st.borrow().similar.clone();
         open_list(st, tr("Similar songs").into(), async move { Ok(songs) });
@@ -3968,7 +3981,10 @@ fn song_menu(st: &Shared, action: &str, key: &str) {
         });
         return;
     }
-    let Some(t) = track_of(st, key) else { return };
+    let Some(t) = track_of(st, key) else {
+        log(&format!("menu: no song for {key}"));
+        return;
+    };
     if let Some(name) = action.strip_prefix("kind:")
         && let Some(kind) = rymplayer::ram_points::Kind::from_name(name)
     {
@@ -4047,15 +4063,10 @@ fn song_menu(st: &Shared, action: &str, key: &str) {
                 _ => st.borrow().config.download_best,
             };
             toast(st, &format!("{} \"{}\"…", tr("Downloading"), t.title));
+            log(&format!("download {} ({}) best={best}", t.title, t.video_id));
             post(async move { Ev::Downloaded(stream::save_to_music_as(&t.video_id, &t.artist, &t.title, best).await) });
         }
-        "share" => {
-            let link = rymplayer::queue::share_link(&t);
-            if let Ok(mut c) = arboard::Clipboard::new() {
-                let _ = c.set_text(link);
-            }
-            toast(st, tr("Link copied"));
-        }
+        "share" => copy_link(st, &t),
         "remove" => {
             if let Some(i) = key.strip_prefix("q:").and_then(|i| i.parse::<usize>().ok()) {
                 take_from_queue(st, i, "Removed from the queue");
@@ -4700,6 +4711,7 @@ fn tick_rest(st: &Shared) {
         s.crossfade_for = s.request_id;
         s.crossfade_next = true;
         drop(s);
+        log(&format!("mix into the next at {pos:.1} of {dur:.1}"));
         play_at(st, n);
         return;
     }
@@ -4801,6 +4813,7 @@ fn tick_rest(st: &Shared) {
         }
         let current = s.q.current;
         drop(s);
+        log(&format!("ended at {pos:.1} of {dur:.1}"));
         match (again, current) {
             (true, Some(i)) => play_at(st, i),
             _ => skip(st),
@@ -5015,7 +5028,10 @@ fn remote(st: &Shared, what: &str, value: f32) {
         "toggle" => toggle_playback(st),
         "play" if !playing => toggle_playback(st),
         "pause" if playing => toggle_playback(st),
-        "next" => skip(st),
+        "next" => {
+            log("next: remote control");
+            skip(st)
+        }
         "prev" => previous(st),
         "seek" => {
             if let Some(a) = &st.borrow().audio {
@@ -5676,18 +5692,21 @@ fn home_play_all(st: &Shared) {
     open_list(st, tr("Home mix").into(), async move { Ok(songs) });
 }
 
-/// The song as a picture to save or copy.
-/// The playing song's link (YouTube Music, or SoundCloud) on the clipboard.
-fn copy_link(st: &Shared) {
-    let Some(t) = st.borrow().q.now().cloned() else { return };
+/// A song's link (YouTube Music, or SoundCloud) on the clipboard.
+fn copy_link(st: &Shared, t: &Track) {
     if rymplayer::local::is_local(&t.video_id) {
+        log("copy link: a song on this computer");
         toast(st, tr("This song is already on your device"));
         return;
     }
-    let link = rymplayer::queue::share_link(&t);
+    let link = rymplayer::queue::share_link(t);
+    log(&format!("copy link: {link}"));
     match arboard::Clipboard::new().and_then(|mut c| c.set_text(link)) {
         Ok(()) => toast(st, tr("Link copied")),
-        Err(e) => toast(st, &e.to_string()),
+        Err(e) => {
+            log(&format!("copy link failed: {e}"));
+            toast(st, &e.to_string())
+        }
     }
 }
 
@@ -6041,7 +6060,10 @@ fn media_key(st: &Shared, key: souvlaki::MediaControlEvent) {
         K::Toggle => toggle_playback(st),
         K::Play if !playing => toggle_playback(st),
         K::Pause | K::Stop if playing => toggle_playback(st),
-        K::Next => skip(st),
+        K::Next => {
+            log("next: media key");
+            skip(st)
+        }
         K::Previous => previous(st),
         K::SetPosition(souvlaki::MediaPosition(at)) => {
             if let Some(a) = &st.borrow().audio {
@@ -6120,7 +6142,10 @@ fn show_mini(st: &Shared, on: bool) {
     }
     {
         let st = st.clone();
-        app.on_next(move || skip(&st));
+        app.on_next(move || {
+            log("next: mini player");
+            skip(&st)
+        });
     }
     {
         let st = st.clone();
@@ -6992,8 +7017,14 @@ fn handle(st: &Shared, ev: Ev) {
             toast(st, &format!("{}: {e}", tr("Like failed")));
         }
         Ev::Rated(..) => {}
-        Ev::Downloaded(Ok(p)) => toast(st, &format!("{} {}", tr("Saved to"), p.display())),
-        Ev::Downloaded(Err(e)) => toast(st, &format!("{}: {e}", tr("Download failed"))),
+        Ev::Downloaded(Ok(p)) => {
+            log(&format!("download saved: {}", p.display()));
+            toast(st, &format!("{} {}", tr("Saved to"), p.display()))
+        }
+        Ev::Downloaded(Err(e)) => {
+            log(&format!("download failed: {e:#}"));
+            toast(st, &format!("{}: {e}", tr("Download failed")))
+        }
         Ev::Update(result, asked) => match result {
             Ok(Some(r)) => {
                 // The release's file for this system: the .exe on Windows, the AppImage on Linux
@@ -7142,7 +7173,10 @@ fn handle(st: &Shared, ev: Ev) {
         Ev::TrayMenu(id) => match id.as_str() {
             "show" => show_window(st),
             "play" => toggle_playback(st),
-            "next" => skip(st),
+            "next" => {
+                log("next: tray");
+                skip(st)
+            }
             "quit" => quit(st),
             _ => {}
         },
@@ -7197,6 +7231,7 @@ fn handle(st: &Shared, ev: Ev) {
         Ev::LastFmToken(Err(e)) | Ev::LastFmSession(Err(e)) => toast(st, &e.to_string()),
         Ev::Batch(b) => {
             if b.finished() {
+                log(&format!("download batch: saved {} skipped {} failed {}", b.saved, b.skipped, b.failed));
                 toast(st, &format!("{}: {} · {}: {} · {}: {}", tr("Saved"), b.saved, tr("Already there"), b.skipped, tr("Failed"), b.failed));
             } else if b.done > 0 {
                 toast(st, &format!("{} {}/{}", tr("Downloading"), b.done, b.total));
