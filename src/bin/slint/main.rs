@@ -1886,18 +1886,21 @@ fn show_songs(st: &Shared, which: char) {
         list_window(&s);
         return;
     }
-    // Search: all, the songs, or the videos (the keys keep each row's place in `results`).
+    // Search: all, the songs, the videos or the playlists (the keys keep each row's place in `results`).
     let tracks = s.results.clone();
     let videos = tracks.iter().filter(|t| rymplayer::api::found_as_video(&t.video_id)).count();
-    let mixed = videos > 0 && videos < tracks.len();
+    let lists = tracks.iter().filter(|t| t.link.is_some()).count();
+    let kinds = [tracks.len() - videos - lists, videos, lists].iter().filter(|&&n| n > 0).count();
+    let mixed = kinds > 1;
     if !mixed {
         s.results_filter = 0;
     }
     let filter = s.results_filter;
     let shown: Vec<usize> = (0..tracks.len())
         .filter(|&i| match filter {
-            1 => !rymplayer::api::found_as_video(&tracks[i].video_id),
+            1 => tracks[i].link.is_none() && !rymplayer::api::found_as_video(&tracks[i].video_id),
             2 => rymplayer::api::found_as_video(&tracks[i].video_id),
+            3 => tracks[i].link.is_some(),
             _ => true,
         })
         .collect();
@@ -2073,7 +2076,7 @@ fn mark_playing(st: &Shared) {
     for (model, tracks) in [(&s.m.list, list), (&s.m.results, shown_results(&s))] {
         for (i, t) in tracks.iter().enumerate() {
             if let Some(mut row) = model.row_data(i) {
-                let playing = t.video_id == now;
+                let playing = t.link.is_none() && t.video_id == now;
                 if row.playing != playing {
                     row.playing = playing;
                     model.set_row_data(i, row);
@@ -3754,10 +3757,15 @@ fn search(st: &Shared, q: String) {
     });
     // An artist's name: their page (their songs, the most played first), not songs like theirs.
     post(async move {
-        let (artist, page) = tokio::join!(api.clone().artist_named(q.clone()), api.search_paged(q));
+        let (artist, page, lists) = tokio::join!(api.clone().artist_named(q.clone()), api.clone().search_paged(q.clone()), tokio::time::timeout(Duration::from_secs(4), api.search_playlists(q)));
         match artist {
             Ok(Some((name, channel))) => Ev::ArtistSearch(id, name, channel),
-            _ => Ev::Search(id, page),
+            // Playlists after the songs (the "Playlists" chip shows them alone).
+            _ => Ev::Search(id, page.map(|mut p| {
+                // Slow or failed: the songs come without them.
+                p.tracks.extend(lists.ok().and_then(Result::ok).unwrap_or_default());
+                p
+            })),
         }
     });
 }
@@ -3829,11 +3837,11 @@ fn play_key(st: &Shared, key: &str) {
             play_list(st, songs, at);
         }
         // A search result, a similar song or one of the artist's: it plays, then songs like it.
-        // An album, playlist or mix: its songs play.
+        // A playlist (from the search): it opens, like a Home card.
         _ => {
             if let Some(t) = track_of(st, key) {
                 if t.link.is_some() {
-                    link_songs(st, &t, 0);
+                    open_link(st, &t);
                 } else {
                     play_with_radio(st, t);
                 }
@@ -3985,6 +3993,11 @@ fn song_menu(st: &Shared, action: &str, key: &str) {
         log(&format!("menu: no song for {key}"));
         return;
     };
+    // A playlist, album or mix has no song of its own: only queueing its songs makes sense.
+    if t.link.is_some() && !matches!(action, "next" | "add") {
+        toast(st, tr("Open it to pick its songs"));
+        return;
+    }
     if let Some(name) = action.strip_prefix("kind:")
         && let Some(kind) = rymplayer::ram_points::Kind::from_name(name)
     {
@@ -6698,7 +6711,7 @@ fn handle(st: &Shared, ev: Ev) {
                 Ok(p) => {
                     {
                         let mut s = st.borrow_mut();
-                        s.results = p.tracks.into_iter().filter(|t| t.link.is_none()).collect();
+                        s.results = p.tracks.into_iter().filter(|t| matches!(t.link, None | Some(Link::Playlist(_)))).collect();
                         s.results_more = p.more;
                         s.results_filter = 0;
                     }
@@ -7162,7 +7175,9 @@ fn handle(st: &Shared, ev: Ev) {
             if let Ok(p) = result {
                 {
                     let mut s = st.borrow_mut();
-                    s.results.extend(p.tracks.into_iter().filter(|t| t.link.is_none()));
+                    // More songs go before the playlists, which stay last.
+                    let at = s.results.iter().position(|t| t.link.is_some()).unwrap_or(s.results.len());
+                    s.results.splice(at..at, p.tracks.into_iter().filter(|t| t.link.is_none()));
                     s.results_more = p.more;
                 }
                 show_songs(st, 'r');

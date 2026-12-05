@@ -295,6 +295,18 @@ impl Api {
         crate::ytmusicapi::fastest("search", new, self.builtin_search_paged(query)).await
     }
 
+    /// Playlists for a search (the unfiltered search page's playlist rows), at most 10.
+    pub async fn search_playlists(self, query: String) -> Result<Vec<Track>> {
+        let ask = RawBrowse { path: "search", body: body(&[("query", &query)]), ctoken: None };
+        let raw = match &self {
+            Api::Guest(y) => y.raw_json_query(ask).await,
+            Api::User(y) => y.raw_json_query(ask).await,
+        }
+        .map_err(err)?;
+        let page: Value = serde_json::from_str(&raw)?;
+        Ok(all(&page, "musicResponsiveListItemRenderer").into_iter().filter_map(playlist_row).take(10).collect())
+    }
+
     /// The built-in engine's search results, with their next pages.
     pub async fn builtin_search_paged(self, query: String) -> Result<Paged> {
         let (songs, videos) = tokio::join!(self.raw_search(&query, SONGS_FILTER), self.raw_search(&query, VIDEOS_FILTER));
@@ -1114,6 +1126,24 @@ fn is_duration(s: &str) -> bool {
     !s.is_empty() && s.split(':').count() >= 2 && s.split(':').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// A playlist row of a search page: its name, who made it, and its id to open.
+fn playlist_row(r: &Value) -> Option<Track> {
+    let id = r.pointer("/navigationEndpoint/browseEndpoint/browseId").and_then(Value::as_str).filter(|id| id.starts_with("VL"))?;
+    let col = |i: usize| text(r.pointer(&format!("/flexColumns/{i}/musicResponsiveListItemFlexColumnRenderer/text")));
+    Some(Track {
+        video_id: String::new(),
+        title: col(0),
+        // "Playlist • Its maker • 86 songs": the kind word goes.
+        artist: col(1).split(" • ").skip(1).collect::<Vec<_>>().join(" • "),
+        album: String::new(),
+        duration: String::new(),
+        thumb: json_thumb(r),
+        album_id: None,
+        artist_id: None,
+        link: Some(Link::Playlist(id.to_string())),
+    })
+}
+
 /// One song row of a raw page (playlists, artist songs): title, artists and album with their
 /// ids, length.
 fn song_row(r: &Value) -> Option<Track> {
@@ -1430,5 +1460,25 @@ mod search_speed_tests {
             let n = api.clone().search_paged(q.to_string()).await.map(|p| p.tracks.len());
             println!("RyM's page {q}: {:?} in {} ms", n.as_ref().ok(), t.elapsed().as_millis());
         }
+    }
+}
+
+#[cfg(test)]
+mod playlist_row_tests {
+    use super::*;
+
+    #[test]
+    fn a_search_row_with_a_playlist_id_becomes_a_playlist() {
+        let col = |t: &str| serde_json::json!({ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": t }] } } });
+        let row = serde_json::json!({
+            "navigationEndpoint": { "browseEndpoint": { "browseId": "VLRDCLAK5uy_x" } },
+            "flexColumns": [col("Lofi Loft"), col("Playlist • YouTube Music • 86 songs")],
+        });
+        let t = playlist_row(&row).unwrap();
+        assert_eq!((t.title.as_str(), t.artist.as_str()), ("Lofi Loft", "YouTube Music • 86 songs"));
+        assert!(matches!(t.link, Some(Link::Playlist(ref id)) if id == "VLRDCLAK5uy_x"));
+        // An album or an artist isn't a playlist.
+        let album = serde_json::json!({ "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_x" } } });
+        assert!(playlist_row(&album).is_none());
     }
 }

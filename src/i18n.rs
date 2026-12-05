@@ -1005,6 +1005,7 @@ fn arabic(en: &str) -> Option<&'static str> {
         "Arabic in small letters under each line of songs in other languages (also the Translation button above the lyrics)" => "ترجمة عربية صغيرة تحت كل سطر للأغاني بلغات أخرى (وزر «الترجمة» فوق الكلمات)",
         "Can't reach YouTube Music" => "تعذّر الوصول إلى YouTube Music",
         "Playlists" => "القوائم",
+        "Open it to pick its songs" => "افتحها حتى تختار أغانيها",
         _ => return None,
     })
 }

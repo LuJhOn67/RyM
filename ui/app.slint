@@ -2145,7 +2145,7 @@ component SearchPage inherits Page {
         if App.results-mixed && !App.searching: HorizontalLayout {
             alignment: Ui.rtl ? end : start;
             spacing: 10px * Ui.k;
-            for chip[ci] in [App.tr("All"), App.tr("Songs"), App.tr("Videos")]: Rectangle {
+            for chip[ci] in [App.tr("All"), App.tr("Songs"), App.tr("Videos"), App.tr("Playlists")]: Rectangle {
                 height: 40px * Ui.k;
                 width: chip-text.preferred-width + 32px * Ui.k;
                 border-radius: 20px * Ui.k;

@@ -1886,7 +1886,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Nothing in a download may close the app: every error ends as a message.
         launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { com.rymplayer.data.RamPoints.loved(getApplication(), t, com.rymplayer.data.RamPoints.Love.Download) } }
         status = "${tr("Downloading")} \"${t.title}\"..."
-        // In the app's own scope: swiping RyM away (which ends this screen's scope) doesn't stop it.
+        // In the app's own scope, so swiping RyM away (which ends this screen's scope) doesn't stop it.
+        // shortcut: lives as long as RyM's process (kept alive while music plays); a WorkManager job if
+        // downloads with nothing playing must survive too.
         val saving = downloads.async { Downloads.save(getApplication(), t, com.rymplayer.data.SecureCookie.read(prefs), best) }
         status = try {
             saving.await()
