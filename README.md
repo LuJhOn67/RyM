@@ -346,14 +346,22 @@ YouTube Music، وقد تتغير دون إشعار. استخدمه بحسابك
 
 ## Design · التصميم
 
-The layout of the RyM Slint window (the RyM Dusk and RyM Mist themes) was inspired by
-**"MUSIFY - Music Player Interface"**, a design from the Figma Community. RyM keeps its own name,
-logo and icons; nothing of the design's name or logo is used.
+Some of RyM's looks were inspired by these designs. RyM's code, name, logo and icons are its own:
+no code or logos were taken from them.
+
+- **The RyM Slint window** (the RyM Dusk and RyM Mist themes): **"MUSIFY - Music Player Interface"**, a design from the Figma Community.
+- **RyM Expressive** (phone and PC): screenshots of **PixelMusic**, and Google's **Material 3 Expressive**.
+- **RyM Material** (phone): Google's **Material You** colors.
+- **Liquid Glass** (PC and phone): Apple's **Liquid Glass** look.
 
 <div dir="rtl">
 
-واجهة نافذة RyM Slint (ثيما RyM Dusk وRyM Mist) مستوحاة من تصميم **«MUSIFY - Music Player Interface»**
-من مجتمع Figma. يحتفظ RyM باسمه وشعاره وأيقوناته، ولا يستخدم شيئاً من اسم التصميم أو شعاره.
+بعض مظاهر RyM مستوحاة من التصاميم التالية. كود RyM واسمه وشعاره وأيقوناته خاصة به، ولم يُؤخذ منها أي كود أو شعار.
+
+- **نافذة RyM Slint** (ثيما RyM Dusk وRyM Mist): تصميم **«MUSIFY - Music Player Interface»** من مجتمع Figma.
+- **RyM Expressive** (الهاتف والحاسوب): صور تطبيق **PixelMusic**، وتصميم **Material 3 Expressive** من Google.
+- **RyM Material** (الهاتف): ألوان **Material You** من Google.
+- **Liquid Glass** (الحاسوب والهاتف): مظهر **Liquid Glass** من Apple.
 
 </div>
 
