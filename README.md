@@ -344,6 +344,19 @@ YouTube Music، وقد تتغير دون إشعار. استخدمه بحسابك
 
 </div>
 
+## Design · التصميم
+
+The layout of the RyM Slint window (the RyM Dusk and RyM Mist themes) was inspired by
+**"MUSIFY - Music Player Interface"**, a design from the Figma Community. RyM keeps its own name,
+logo and icons; nothing of the design's name or logo is used.
+
+<div dir="rtl">
+
+واجهة نافذة RyM Slint (ثيما RyM Dusk وRyM Mist) مستوحاة من تصميم **«MUSIFY - Music Player Interface»**
+من مجتمع Figma. يحتفظ RyM باسمه وشعاره وأيقوناته، ولا يستخدم شيئاً من اسم التصميم أو شعاره.
+
+</div>
+
 ## License
 
 - **RyM's own code:** MIT ([LICENSE](LICENSE)).
