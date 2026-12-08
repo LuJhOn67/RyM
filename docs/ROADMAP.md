@@ -1,28 +1,32 @@
 # RyM roadmap
 
-Features planned next, in the order suggested. [x] is done (on main, not released yet).
+Features planned next, in the order suggested. What's already out is under "Shipped" at the end.
 
 ## First
 - [ ] **Arabic lyrics translation:** an Arabic line under each line of any song (English, Turkish, Korean...), not only English under Japanese. Decided: only the lyrics sites' own human translations (Musixmatch, Genius Arabic Translations), no machine translation, so a song is never mangled; songs without one show none. Fewer songs get one.
-- [x] **Now playing on Discord:** an opt-in setting that posts the playing song to RyM huB's `now-playing` room, with the cover and a "Play in RyM" link, through a relay (Cloudflare Worker, `RyM-discord/hub-worker`) that keeps the webhook. Waits for the relay to be deployed and its address put in `docs/hub.json`.
-- [x] **Smart offline:** on Wi-Fi and charging, the phone downloads your top songs by RaM points by itself. Small to medium.
+- [ ] **Phone downloads with nothing playing:** a download goes on after RyM is swiped away only while music plays; a background job would finish it in any case. Small.
 
 ## Strong
-- [ ] **Listening party (later):** a room code; whoever joins hears the same song at the same second, from anywhere. Builds on Play along. Big, needs a small relay server.
-- [x] **AutoEq for headphones:** pick your headphone model and RyM applies its correction from the open AutoEq database. Builds on the per-device EQ. Medium.
+- [ ] **Listening party:** a room code; whoever joins hears the same song at the same second, from anywhere. Builds on Play along. Big, needs a small relay server.
 
 ## Nice
 - [ ] **Workout mode:** songs at a chosen BPM (the automix already measures it). Medium.
-- [x] **Smart playlists:** rules like "high RaM points, not heard this month" or "all by one artist", updating by themselves. Medium.
-- [x] **RyM Wrapped:** the year in shareable cards, like the monthly Rewind. Small.
-- [x] **Quick Settings tile (phone):** play, pause and like without opening the app. Small.
-- [x] **Screen saver mode (PC):** lyrics and cover full screen when idle with music playing. Small.
 
 ## Later
 - [ ] Chromecast and DLNA.
-- [ ] macOS build (later: needs the `workflow` permission on GitHub).
+- [ ] macOS build (needs the `workflow` permission on GitHub).
 - [ ] Wear OS.
 
 ## Upkeep
 - [ ] Split `src/bin/slint/main.rs` and `src/bin/gtk/main.rs` by page.
 - [ ] Watch YouTube's SABR streaming and Android's developer verification for sideloaded apps.
+
+## Shipped
+- **Search finds playlists** (PC): next to songs and videos, with a Playlists chip (7.7.3).
+- **Now playing on Discord:** an opt-in setting that posts the playing song to RyM huB's `now-playing` room, with the cover and a "Play in RyM" link, through a relay that keeps the webhook.
+- **Smart offline:** on Wi-Fi and charging, the phone downloads your top songs by RaM points by itself.
+- **AutoEq for headphones:** pick your headphone model and RyM applies its correction from the open AutoEq database.
+- **Smart playlists:** rules like "high RaM points, not heard this month" or "all by one artist", updating by themselves.
+- **RyM Wrapped:** the year in shareable cards, like the monthly Rewind.
+- **Quick Settings tile (phone):** play, pause and like without opening the app.
+- **Screen saver mode (PC):** lyrics and cover full screen when idle with music playing.
