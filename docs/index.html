@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en" data-type="software" data-radius="soft" data-ground="sand" data-buttons="arrow" data-motion>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RyM: an ad-free YouTube Music player for Windows, Linux and Android</title>
+<meta name="description" content="Play your own YouTube Music account without ads, with synced lyrics, DJ-style mixing and eight color themes. Free and open source.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="RyM: an ad-free YouTube Music player">
+<meta property="og:description" content="Your own account and library, synced lyrics and eight color themes, on Windows, Linux and Android.">
+<meta property="og:image" content="screenshots/slint-dusk.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#f7f7f5">
+<!-- <link rel="canonical" href="https://lujhon67.github.io/RyM/"> -->
+<meta name="site-kind" content="software">
+<meta name="page-type" content="software">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400..700&family=JetBrains+Mono:wght@400..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/system.css">
+<link rel="stylesheet" href="assets/ui/cards.css">
+<link rel="stylesheet" href="assets/motion/motion.css">
+<link rel="stylesheet" href="assets/backgrounds/backgrounds.css">
+<link rel="stylesheet" href="assets/layout/layout.css">
+<link rel="stylesheet" href="assets/icons/icon.css">
+<style>
+:root {
+  --p-bg: #f7f7f5; --p-surface: #ebebe8; --p-ink: #000000; --p-muted: #666662;
+  --p-accent: #d0106f; --p-accent-ink: #ffffff; --p-action: #d0106f; --p-action-ink: #ffffff;
+  --p-inv-bg: #000000; --p-inv-surface: #010101; --p-inv-ink: #f7f7f5; --p-inv-muted: #828280;
+  --p-inv-accent: #d0106f; --p-inv-accent-ink: #ffffff; --p-inv-action: #d0106f; --p-inv-action-ink: #ffffff;
+  --font-display: "Host Grotesk", system-ui, sans-serif;
+  --font-text: "Host Grotesk", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 500;
+  --display-tracking: -0.035em;
+  --display-tracking-xl: -0.04em;
+}
+</style>
+<script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<script src="assets/backgrounds/backgrounds.js"></script>
+<script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+<link rel="modulepreload" href="assets/moments/moments.js">
+<link rel="modulepreload" href="assets/moments/lib.js">
+<link rel="modulepreload" href="assets/moments/marquee-row/moment.js">
+<link rel="modulepreload" href="assets/moments/counter-rolls/moment.js">
+<style>
+  #features .panel { --p-h: 280px; }
+  .phone-panel { position: relative; height: 100%; min-height: 360px; } @media (max-width: 639px) { #faq .grid.fill { flex: none; } .phone-panel { height: 320px; min-height: 0; } } .phone-panel img { position: absolute; inset: 24px 0; width: 100%; height: calc(100% - 48px); object-fit: contain; }
+  .shot { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 50% 0; }
+  @media (max-width: 639px) { #features .panel { --p-h: 140px; } }
+</style>
+</head>
+<body>
+<!-- type: software
+     deal: hero split, nav nav-mega, close close-type, footer footer-dark, rhythm surface-pairs, buttons arrow, mark initial,
+           palette card-pastels (a bright magenta on warm white, close to RyM's own pink accent), type host, grounds bg-dots (#player), bg-band (#download)
+     moments: marquee-row (#themes, the eight theme names), counter-rolls (#download, the figures) -->
+
+<header class="nav">
+  <div class="wrap nav__bar">
+    <a class="skip-link" href="#player">Skip to content</a>
+    <a class="nav__logo" href="#top"><span class="mark mark--initial" aria-hidden="true">R</span>RyM</a>
+    <nav class="nav__links" aria-label="Main">
+      <div class="nav__item">
+        <a class="nav__link" href="#features">Features <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+        <div class="nav__menu">
+          <div class="wrap grid">
+            <div class="menu-col span-3">
+              <p class="t-label">Listening</p>
+              <a href="#features">Synced lyrics<span>Translation and romaji beside each line</span></a>
+              <a href="#features">Mixing<span>One song fades into the next</span></a>
+              <a href="#features">Suggestions<span>Learns what you skip and replay</span></a>
+            </div>
+            <div class="menu-col span-3">
+              <p class="t-label">Looks</p>
+              <a href="#themes">Color themes<span>Eight, from OLED Black to Lo-Fi Rain</span></a>
+              <a href="#player">Layouts<span>Dusk, Noir, Flow, Top and Side</span></a>
+            </div>
+            <a class="menu-card span-3 start-10" href="#download">
+              <div class="panel"><img class="frame__img" src="screenshots/phone-player-oled-black.jpg" alt="RyM for Android playing a song on the OLED Black theme"></div>
+              <span class="t-card">RyM for Android</span>
+              <span class="t-small muted">Android 10 and newer</span>
+            </a>
+          </div>
+        </div>
+      </div>
+      <div class="nav__item"><a class="nav__link" href="#themes">Themes</a></div>
+      <div class="nav__item"><a class="nav__link" href="#download">Platforms</a></div>
+      <div class="nav__item"><a class="nav__link" href="#faq">Questions</a></div>
+    </nav>
+    <div class="nav__actions">
+      <a class="nav__link" href="https://github.com/LuJhOn67/RyM">Source code</a>
+      <a class="btn btn--primary" href="https://github.com/LuJhOn67/RyM/releases/latest">Download RyM</a>
+    </div>
+    <button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu">
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero hero--split" data-enter aria-labelledby="hero-h">
+    <div class="wrap">
+      <div class="hero-text grid hero-split">
+        <div class="hero-copy span-6">
+          <h1 id="hero-h">Ad-free YouTube Music for desktop and phone</h1>
+          <p class="t-lead">Sign in with your own account and play your library, likes and playlists with no ads. Free on Windows, Linux and Android.</p>
+          <div class="btn-row">
+            <a class="btn btn--primary" href="https://github.com/LuJhOn67/RyM/releases/latest">Download RyM<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a>
+            <a class="btn btn--secondary" href="#themes">See the themes</a>
+          </div>
+          <dl class="hero-facts">
+            <div><dt>Price</dt><dd>Free</dd></div>
+            <div><dt>Systems</dt><dd>Windows, Linux, Android</dd></div>
+            <div><dt>Code</dt><dd>MIT, on GitHub</dd></div>
+          </dl>
+        </div>
+        <div class="hero-visual frame span-6 start-7">
+          <img class="frame__img" src="screenshots/slint-dusk.jpg" alt="RyM on Windows: the playing song with its cover beside Up next" fetchpriority="high" width="1280" height="819" data-source="client" data-subject="RyM's window">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section ground-surface" id="player" aria-labelledby="player-h">
+    <div class="wrap">
+      <div class="section-head">
+        <h2 id="player-h">Synced lyrics in the player. <span class="muted">Each line lights up as it is sung, with its translation under it.</span></h2>
+      </div>
+      <div class="frame frame--photo fill">
+        <img class="frame__img" src="screenshots/slint-lyrics.jpg" alt="RyM showing Japanese lyrics in time with the song, with romaji and an English line under each" loading="lazy" width="1280" height="819">
+      </div>
+    </div>
+  </section>
+
+  <section class="section g2" id="features" aria-labelledby="features-h">
+    <div class="wrap">
+      <div class="group">
+        <div class="section-head">
+          <h2 id="features-h">Four RyM features. <span class="muted">Each one works on your own library.</span></h2>
+        </div>
+        <div class="grid">
+          <article class="card card--row card--open span-6">
+            <h3>DJ-style mixing between songs</h3>
+            <p>The sound engine fades and matches loudness between songs, so a playlist runs like a DJ set.</p>
+            <div class="panel"><img class="shot" src="screenshots/feature-vinyl.jpg" alt="RyM's player with a spinning vinyl record behind the song" loading="lazy"></div>
+          </article>
+          <article class="card card--row card--open span-6">
+            <h3>Music suggestions from RaM points</h3>
+            <p>RaM points learns from what you skip, replay and like, and fills Up next with songs close to them.</p>
+            <div class="panel"><img class="shot" src="screenshots/slint-home.jpg" alt="RyM's home page with suggested songs and mixes" loading="lazy"></div>
+          </article>
+        </div>
+      </div>
+      <div class="grid">
+        <article class="card card--row card--open span-6">
+          <h3>The player in Arabic and English</h3>
+          <p>Every screen switches to Arabic, right to left, from the settings.</p>
+          <div class="panel"><img class="shot" src="screenshots/slint-noir.jpg" alt="RyM's Noir layout with the cover large on a dark ground" loading="lazy"></div>
+        </article>
+        <article class="card card--row card--open span-6">
+          <h3>Downloads for offline play</h3>
+          <p>Download any song at the best sound YouTube Music offers, and play it offline.</p>
+          <div class="panel"><img class="shot" src="screenshots/feature-aurora.jpg" alt="RyM's player with a moving aurora behind the song" loading="lazy"></div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section ground-surface" id="themes" aria-labelledby="themes-h">
+    <div class="wrap">
+      <div class="section-head">
+        <h2 id="themes-h">Eight RyM color themes. <span class="muted">Some move: rain on the window, ash in the air.</span></h2>
+      </div>
+      <div data-moment="marquee-row" data-moment-opts='{"speed": 36}'>
+        <ul class="mo-mq__track"><li>OLED Black</li><li>Frosted Glass</li><li>Tactical Beige</li><li>Stellar Neon</li><li>Lo-Fi Rain</li><li>Aqua Glass</li><li>Manga Ink</li><li>Ashen Remorse</li></ul>
+      </div>
+      <div class="frame frame--photo fill">
+        <img class="frame__img" src="screenshots/theme-lo-fi-rain.jpg" alt="RyM on the Lo-Fi Rain theme with rain running down the window" loading="lazy" width="1280" height="819">
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="download" aria-labelledby="download-h">
+    <div class="wrap">
+      <div class="section-head">
+        <h2 id="download-h">RyM for Windows, Linux and Android. <span class="muted">The same account, queue and lyrics on each.</span></h2>
+      </div>
+      <div class="grid">
+        <div class="span-4 stack-4">
+          <span class="ic-tile ic-tile--56"><img class="ic ic-56" src="assets/icons/windows.svg" alt="" width="56" height="56"></span>
+          <h3>Windows</h3>
+          <p class="muted">One file, RyM-Slint.exe. It updates itself.</p>
+          <a class="link" href="https://github.com/LuJhOn67/RyM/releases/latest">Get the Windows file</a>
+        </div>
+        <div class="span-4 stack-4">
+          <span class="ic-tile ic-tile--56"><img class="ic ic-56" src="assets/icons/linux-tux.svg" alt="" width="47" height="56"></span>
+          <h3>Linux</h3>
+          <p class="muted">AppImage, deb, rpm and an Arch package.</p>
+          <a class="link" href="https://github.com/LuJhOn67/RyM/releases/latest">Get a Linux package</a>
+        </div>
+        <div class="span-4 stack-4">
+          <span class="ic-tile ic-tile--56"><img class="ic ic-56 ic-land" src="assets/icons/android.svg" alt="" width="56" height="33"></span>
+          <h3>Android</h3>
+          <p class="muted">An APK for Android 10 and newer.</p>
+          <a class="link" href="https://github.com/LuJhOn67/RyM/releases/latest">Get the Android APK</a>
+        </div>
+      </div>
+      <div class="stats" data-moment="counter-rolls">
+        <div class="stat"><p class="t-stat">8</p><p class="t-small muted">color themes</p></div>
+        <div class="stat"><p class="t-stat">5</p><p class="t-small muted">window layouts</p></div>
+        <div class="stat"><p class="t-stat">50,000</p><p class="t-small muted">liked songs loaded</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section ground-surface" id="faq" aria-labelledby="faq-h">
+    <div class="wrap">
+      <div class="grid fill">
+      <div class="span-6 stack-5">
+      <div class="section-head"><h2 id="faq-h">Questions about RyM</h2></div>
+      <div class="faq">
+        <div class="faq__item"><h3>Is the player free?</h3><p>No. It is free, and its code is on GitHub under the MIT license.</p></div>
+        <div class="faq__item"><h3>Do I need YouTube Premium?</h3><p>No. You sign in with your own Google account and play your own library without ads.</p></div>
+        <div class="faq__item"><h3>Where do downloaded songs go?</h3><p>To the RymPlayer folder in your Music folder, where any player can open them.</p></div>
+        <div class="faq__item"><h3>How does the player update?</h3><p>New versions come out on GitHub, and RyM checks for them on its own.</p></div>
+      </div>
+      </div>
+      <div class="panel phone-panel span-6 start-7"><img src="screenshots/phone-search-aqua-glass.jpg" alt="RyM for Android searching for a song on the Aqua Glass theme" loading="lazy" width="432" height="960"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer closing footer--dark ground-inverse" id="contact" aria-labelledby="close-h">
+  <div class="wrap">
+    <div class="closing__cta close--type">
+      <div class="section-head">
+        <h2 id="close-h">Download RyM</h2>
+        <p>Free on Windows, Linux and Android.</p>
+      </div>
+      <a class="btn btn--primary btn--xl btn--wide" href="https://github.com/LuJhOn67/RyM/releases/latest">Download RyM<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a>
+    </div>
+    <div class="closing__links">
+      <div class="grid">
+        <div class="span-4 stack-4">
+          <a class="nav__logo" href="#top"><span class="mark mark--initial" aria-hidden="true">R</span>RyM</a>
+          <p class="footer__lede">An ad-free YouTube Music player, written in Rust.</p>
+        </div>
+        <div class="span-2 footer__col"><h3>Player</h3><ul><li><a href="#features">Features</a></li><li><a href="#themes">Themes</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Get it</h3><ul><li><a href="#download">Platforms</a></li><li><a href="https://github.com/LuJhOn67/RyM/releases">All versions</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Project</h3><ul><li><a href="https://github.com/LuJhOn67/RyM">Source code</a></li><li><a href="https://github.com/LuJhOn67/RyM/blob/main/docs/ROADMAP.md">Roadmap</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Help</h3><ul><li><a href="#faq">Questions</a></li><li><a href="https://discord.gg/MruRQzuSrd">Discord</a></li></ul></div>
+      </div>
+      <div class="footer__legal">
+        <span>&copy; 2026 RyM. Not made by or linked to YouTube or Google.</span>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<script type="module" src="assets/system.js"></script>
+<script type="module" src="assets/motion/motion.js"></script>
+<script type="module" src="assets/layout/layout.js"></script>
+</body>
+</html>
