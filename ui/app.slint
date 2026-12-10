@@ -179,6 +179,10 @@ export global Theme {
     out property <color> icon: expressive ? m-on-surface : (custom ? p.icon : (index >= 4 ? #ffffff : (index == 3 ? #e0e0e0 : (index == 2 ? #f1f1f1 : #e4e3e3))));
     out property <color> handle: expressive ? m-outline-variant : (custom ? p.dim.with-alpha(0.7) : (index >= 4 ? #5a5a5a : (index == 3 ? #535353 : (index == 2 ? #717171 : #666477))));
     out property <color> accent: expressive ? m-primary : (cover-accent ? cover-color : (custom ? p.accent : index >= 4 ? #ff5533 : (index == 3 ? #1ed760 : (index == 2 ? #ff4e45 : #ea814a))));
+    // Text and icons on the accent: dark ink or white, whichever has the higher contrast
+    // (relative luminance, gamma 2.2); RyM Expressive keeps its own on-primary.
+    out property <float> accent-lum: 0.2126 * pow(accent.red / 255, 2.2) + 0.7152 * pow(accent.green / 255, 2.2) + 0.0722 * pow(accent.blue / 255, 2.2);
+    out property <color> on-accent: expressive ? m-on-primary : (1.05 / (accent-lum + 0.05) >= (accent-lum + 0.05) / 0.0556 ? #ffffff : #111111);
     out property <color> bar: expressive ? m-surface-container-highest : (custom ? p.bar : (index >= 4 ? #3a3a3a : (index == 3 ? #4d4d4d : (index == 2 ? #3f3f3f : #d9d9d9))));
     out property <color> border: expressive ? m-outline-variant : (cover-border ? cover-color.with-alpha(0.85) : (custom ? p.border : (index == 3 ? #2a2a2a : (index == 2 ? #3f3f3f : #666477.with-alpha(0.5)))));
     out property <color> hover: expressive ? m-on-surface.with-alpha(0.08) : (dark ? #ffffff14 : #0000000d);
@@ -1188,7 +1192,7 @@ component Button inherits Rectangle {
         width: self.preferred-width;
         text: root.text;
         font-size: 18px * Ui.t;
-        color: root.strong ? (Theme.expressive ? Theme.m-on-primary : #ffffff) : Theme.text;
+        color: root.strong ? Theme.on-accent : Theme.text;
     }
     area := TouchArea {
         mouse-cursor: pointer;
@@ -1450,7 +1454,7 @@ component Lyrics inherits Rectangle {
                 tl := Text {
                     text: App.tr("Translation");
                     font-size: 14px * Ui.t;
-                    color: App.translate-on ? #ffffff : Theme.text;
+                    color: App.translate-on ? Theme.on-accent : Theme.text;
                 }
                 ta := TouchArea {
                     mouse-cursor: pointer;
@@ -1465,7 +1469,7 @@ component Lyrics inherits Rectangle {
                 label := Text {
                     text: name;
                     font-size: 14px * Ui.t;
-                    color: i == App.source-at ? #ffffff : Theme.text;
+                    color: i == App.source-at ? Theme.on-accent : Theme.text;
                 }
                 pa := TouchArea {
                     mouse-cursor: pointer;
@@ -2187,7 +2191,7 @@ component SearchPage inherits Page {
                 border-radius: (self.height / 2) * Theme.round;
                 background: App.search-in == wi ? Theme.accent : (wa.has-hover ? Theme.hover : Theme.raised);
                 animate background { duration: 120ms; easing: ease-out; }
-                wl := Text { text: where; font-size: 15px * Ui.t; color: App.search-in == wi ? #ffffff : Theme.text; }
+                wl := Text { text: where; font-size: 15px * Ui.t; color: App.search-in == wi ? Theme.on-accent : Theme.text; }
                 wa := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
@@ -2250,7 +2254,7 @@ component SearchPage inherits Page {
                 chip-text := Text {
                     text: chip;
                     font-size: 17px * Ui.t;
-                    color: App.results-filter == ci ? #ffffff : Theme.text;
+                    color: App.results-filter == ci ? Theme.on-accent : Theme.text;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
@@ -3173,7 +3177,7 @@ component NoirSong inherits Rectangle {
                 background: big.has-hover ? Theme.accent.brighter(0.15) : Theme.accent;
                 animate background { duration: 120ms; easing: ease-out; }
                 big := TouchArea { mouse-cursor: pointer; clicked => { App.toggle-play(); } }
-                Image { width: 20px * Ui.k; height: 20px * Ui.k; source: App.playing ? @image-url("icons/pause.svg") : @image-url("icons/play-bold.svg"); colorize: #000000; }
+                Image { width: 20px * Ui.k; height: 20px * Ui.k; source: App.playing ? @image-url("icons/pause.svg") : @image-url("icons/play-bold.svg"); colorize: Theme.on-accent; }
             }
             Icon { size: 40px * Ui.k; source: App.liked ? @image-url("icons/heart-bold.svg") : @image-url("icons/heart-linear.svg"); tint: App.liked ? Theme.accent : Theme.dim; clicked => { App.like-now(); } }
             Icon { size: 40px * Ui.k; source: @image-url("icons/share-linear.svg"); tint: Theme.dim; clicked => { App.menu("share", "now"); } }
@@ -3229,7 +3233,7 @@ component NoirBar inherits Rectangle {
                         width: 20px * Ui.k;
                         height: 20px * Ui.k;
                         source: App.playing ? @image-url("icons/pause.svg") : @image-url("icons/play-bold.svg");
-                        colorize: #000000;
+                        colorize: Theme.on-accent;
                     }
                 }
             }
@@ -4225,7 +4229,7 @@ export component AppWindow inherits Window {
         width: ftext.preferred-width + 28px;
         border-radius: (15px) * Theme.round;
         background: Theme.accent.with-alpha(0.92);
-        ftext := Text { text: App.focus-text; font-size: 14px; font-weight: 600; color: #ffffff; }
+        ftext := Text { text: App.focus-text; font-size: 14px; font-weight: 600; color: Theme.on-accent; }
     }
     // A short notice at the bottom.
     if App.toast != "": Rectangle {
