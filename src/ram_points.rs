@@ -579,7 +579,13 @@ pub fn rewind(known: &[Track]) -> Rewind {
     let notes = Notes::load();
     let now = crate::updates::now();
     let mut r = notes.rewind(known, now);
-    r.hours = crate::stats::recap().hours_month;
+    let recap = crate::stats::recap();
+    r.hours = recap.hours_month;
+    // The artist listened to most this month (by hours), like the rest of the card; the points'
+    // favorite only before any this month.
+    if let Some((a, _)) = recap.top_artists.first() {
+        r.top_artist = Some(a.clone());
+    }
     r
 }
 

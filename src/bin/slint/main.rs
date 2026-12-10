@@ -83,6 +83,8 @@ enum Ev {
     Store(anyhow::Result<Vec<rymplayer::plugins::Plugin>>),
     /// A video's picture and sound links (video plugin), and a song's direct link for VLC.
     VideoLinks(Track, anyhow::Result<(String, Option<String>)>),
+    /// The sign-in renewed in the background: the same account with its fresh cookie.
+    Renewed(Api),
     /// After a search's results: its match from all of YouTube, to go first (None: nothing).
     YouTubeHit(u64, Option<Track>),
     InVlc(u64, anyhow::Result<(String, Vec<(String, String)>)>),
@@ -655,6 +657,11 @@ fn main() {
     {
         let st = st.clone();
         slint::Timer::single_shot(Duration::from_millis(300), move || apply_app_icon(&st));
+    }
+    {
+        // A new month: last month's recap, once the window has settled.
+        let st = st.clone();
+        slint::Timer::single_shot(Duration::from_secs(4), move || month_recap(&st));
     }
     // The desktop shortcut follows the icon (when it's there; the program moved, say).
     desktop_icon(icon.as_deref(), false);
@@ -1516,7 +1523,31 @@ fn start(st: &Shared) {
             if !home.is_empty() {
                 show_home(st, home);
             }
-            post(async move { Ev::Auth(false, Api::with_cookie(cookie).await) });
+            post(async move {
+                // Renewed first, so a session that sat while RyM was closed is fresh again.
+                let cookie = match rymplayer::secret::renew_cookie().await {
+                    Ok(true) => rymplayer::secret::read_cookie().unwrap_or(cookie),
+                    _ => cookie,
+                };
+                Ev::Auth(false, Api::with_cookie(cookie).await)
+            });
+            // Then every 20 minutes, like a browser keeps it alive.
+            runtime().spawn(async {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(20 * 60)).await;
+                    match rymplayer::secret::renew_cookie().await {
+                        Ok(true) => {
+                            if let Some(cookie) = rymplayer::secret::read_cookie()
+                                && let Ok(api) = Api::with_cookie(cookie).await
+                            {
+                                send(Ev::Renewed(api));
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(e) => log(&format!("sign-in renewal: {e}")),
+                    }
+                }
+            });
         }
         None => post(async { Ev::Auth(false, Api::guest().await) }),
     }
@@ -3043,7 +3074,7 @@ const RAIN_POOL: usize = 120;
 /// off its ends. Writes every particle into one path for the window to draw at once.
 fn rain_step(s: &mut State, ash: bool, size: (f32, f32), bar_top: Option<f32>, dt: f32) {
     let (w, h) = size;
-    let mut seed = (s.rain_time.to_bits() as u64) ^ 0x9e37_79b9_7f4a_7c15;
+    let mut seed = rymplayer::player_core::frame_seed(s.rain_time);
     let mut rand = move || {
         seed ^= seed << 13;
         seed ^= seed >> 7;
@@ -3221,9 +3252,42 @@ fn ask_weekly_reset(st: &Shared) {
     });
 }
 
+/// Last month's recap, once when a new month starts (on the first start that month).
+fn month_recap(st: &Shared) {
+    let Some(r) = rymplayer::stats::last_month() else { return };
+    let seen = rymplayer::data_dir().join("recap-seen");
+    if std::fs::read_to_string(&seen).ok().as_deref() == Some(r.month.as_str()) {
+        return;
+    }
+    let _ = std::fs::write(&seen, &r.month);
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let (year, m) = r.month.split_once('-').unwrap_or_default();
+    let name = m.parse::<usize>().ok().and_then(|m| MONTHS.get(m.wrapping_sub(1))).map_or(String::new(), |n| format!("{} {year}", tr(n)));
+    let artists = r.top_artists.iter().map(|(a, h)| format!("{a} ({h:.1})")).collect::<Vec<_>>().join(", ");
+    let mut text = format!("{:.1} {}", r.hours, tr("hours listened"));
+    if !artists.is_empty() {
+        text = format!("{text}\n{}: {artists}", tr("Top artists"));
+    }
+    st.borrow_mut().confirm_for = "month-recap".into();
+    with_app(st, |a| {
+        a.set_confirm_title(format!("{} · {name}", tr("Last month in RyM")).into());
+        a.set_confirm_text(text.into());
+        a.set_confirm_yes(tr("See your stats").into());
+        a.set_confirm_no(tr("Close").into());
+        a.set_confirm_open(true);
+    });
+}
+
 fn confirm_done(st: &Shared, yes: bool) {
-    with_app(st, |a| a.set_confirm_open(false));
+    with_app(st, |a| {
+        a.set_confirm_open(false);
+        a.set_confirm_no("".into());
+    });
     let what = std::mem::take(&mut st.borrow_mut().confirm_for);
+    if yes && what == "month-recap" {
+        with_app(st, |a| a.invoke_go(6));
+        return;
+    }
     if yes && what == "ram-weekly" {
         let mut s = st.borrow_mut();
         s.config.ram_weekly_reset = true;
@@ -5166,10 +5230,11 @@ fn set_app_icon(ui: &AppWindow, choice: Option<&str>) -> bool {
     true
 }
 
-/// Windows: the icon on the desktop. The .exe's own icon can't change, so a "RyM" shortcut on the
-/// desktop carries the icon picked (made when an icon is picked; kept up to date after, when it's
-/// there). Each icon gets its own .ico file, so Explorer shows the new one at once.
-fn desktop_icon(choice: Option<&str>, create: bool) {
+/// Windows: the icon picked goes into RyM's own .exe, so the program itself shows it everywhere
+/// (no new shortcut). `picked`: just chosen; otherwise at start, it's written again only when the
+/// .exe changed (an update brings the default icon back). A "RyM" shortcut on the desktop from
+/// before follows it too.
+fn desktop_icon(choice: Option<&str>, picked: bool) {
     if !cfg!(windows) {
         return;
     }
@@ -5181,8 +5246,31 @@ fn desktop_icon(choice: Option<&str>, create: bool) {
         };
         let (Some(img), Some(dirs), Ok(exe)) = (img, directories::UserDirs::new(), std::env::current_exe()) else { return };
         let Some(desktop) = dirs.desktop_dir() else { return };
+        // Which icon is in which .exe (path and size), so starting again doesn't rewrite it.
+        let mark = rymplayer::data_dir().join("exe-icon");
+        let key = |len: u64| format!("{}|{}|{len}", choice.as_deref().unwrap_or(APP_ICONS[0].0), exe.display());
+        let had = std::fs::read_to_string(&mark).ok();
+        let len = std::fs::metadata(&exe).map_or(0, |m| m.len());
+        if picked || had.as_ref().is_some_and(|h| *h != key(len)) || (had.is_none() && choice.is_some()) {
+            let pngs: Vec<(u32, Vec<u8>)> = [256u32, 64, 48, 32, 24, 16]
+                .iter()
+                .filter_map(|&n| {
+                    let mut out = Vec::new();
+                    let small = img.resize_to_fill(n, n, image::imageops::FilterType::Lanczos3);
+                    small.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
+                    Some((n, out))
+                })
+                .collect();
+            match rymplayer::exe_icon::apply(&pngs) {
+                Ok(()) => {
+                    let len = std::fs::metadata(&exe).map_or(0, |m| m.len());
+                    let _ = std::fs::write(&mark, key(len));
+                }
+                Err(e) => log(&format!("exe icon: {e}")),
+            }
+        }
         let link = desktop.join("RyM.lnk");
-        if !create && !link.exists() {
+        if !link.exists() {
             return;
         }
         let img = img.resize_to_fill(256, 256, image::imageops::FilterType::Lanczos3);
@@ -6561,9 +6649,19 @@ fn handle(st: &Shared, ev: Ev) {
                 s.account = Some(a);
             }
         }
+        Ev::Renewed(api) => {
+            let mut s = st.borrow_mut();
+            if s.api.as_ref().is_some_and(Api::logged_in) {
+                s.api = Some(api);
+            }
+        }
         Ev::Account(Err(e)) => {
             log(&format!("account: {e}"));
             with_app(st, |app| app.set_account_name(tr("Signed in").into()));
+            // The saved session ended at Google's end: likes and playlists need a new sign-in.
+            if e.to_string().contains("no account") {
+                toast(st, tr("Your YouTube sign-in ended: sign in again in Settings"));
+            }
         }
         Ev::Avatar(Ok(bytes)) => {
             if let Some(px) = decode_square(&bytes, 128) {

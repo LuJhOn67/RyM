@@ -191,8 +191,56 @@ pub fn recap() -> Recap {
     }
 }
 
+/// A month in numbers, for the recap shown once when the next month starts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MonthRecap {
+    /// "2026-11".
+    pub month: String,
+    pub hours: f32,
+    /// The month's artists, most listened first, with hours.
+    pub top_artists: Vec<(String, f32)>,
+}
+
+/// Last month's recap; None when nothing was played then (a minute at least).
+pub fn last_month() -> Option<MonthRecap> {
+    flush();
+    month_recap(&load(), &prev_month(&month_of(crate::updates::now())))
+}
+
+fn month_recap(s: &Stats, key: &str) -> Option<MonthRecap> {
+    let m = s.months.get(key).filter(|m| m.ms >= 60_000)?;
+    let mut artists: Vec<(String, u64)> = m.artists.clone().into_iter().collect();
+    artists.sort_by_key(|a| std::cmp::Reverse(a.1));
+    Some(MonthRecap {
+        month: key.to_string(),
+        hours: m.ms as f32 / 3_600_000.0,
+        top_artists: artists.into_iter().take(5).map(|(a, ms)| (a, ms as f32 / 3_600_000.0)).collect(),
+    })
+}
+
+/// "2026-11" -> "2026-10"; January goes back to December of the year before.
+pub fn prev_month(m: &str) -> String {
+    let (y, mo) = m.split_once('-').and_then(|(y, mo)| Some((y.parse::<i32>().ok()?, mo.parse::<u32>().ok()?))).unwrap_or((1970, 1));
+    if mo <= 1 { format!("{}-12", y - 1) } else { format!("{y}-{:02}", mo - 1) }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn last_month_comes_before_this_one() {
+        assert_eq!(super::prev_month("2026-12"), "2026-11");
+        assert_eq!(super::prev_month("2027-01"), "2026-12");
+        let mut s = super::Stats::default();
+        let nov = s.months.entry("2026-11".into()).or_default();
+        nov.ms = 7_200_000;
+        nov.artists.insert("Adele".into(), 1_800_000);
+        nov.artists.insert("Fairuz".into(), 5_400_000);
+        let r = super::month_recap(&s, "2026-11").unwrap();
+        assert_eq!(r.hours, 2.0);
+        assert_eq!(r.top_artists[0].0, "Fairuz");
+        assert!(super::month_recap(&s, "2026-10").is_none());
+    }
+
     #[test]
     fn months() {
         assert_eq!(super::civil(0), (1970, 1, 1));

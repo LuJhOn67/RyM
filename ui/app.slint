@@ -424,6 +424,8 @@ export global App {
     in property <string> confirm-title;
     in property <string> confirm-text;
     in property <string> confirm-yes;
+    // The other button's text; empty: "Cancel".
+    in property <string> confirm-no;
     callback confirm-done(bool);
     callback prompt-done(bool);
     callback peer-choice(bool);
@@ -3402,6 +3404,20 @@ component ShellSide inherits Rectangle {
                     }
                 }
                 ShellSideItem { icon: @image-url("icons/chart-2-bold.svg"); text: App.tr("Your stats"); on: App.page == 6; clicked => { App.go(6); } }
+                // RyM Expressive: the account's picture and name above Settings (the picture opens its menu).
+                if Theme.expressive: HorizontalLayout {
+                    height: 52px * Ui.k;
+                    padding-left: App.side-compact ? 0px : 9px * Ui.k;
+                    padding-right: App.side-compact ? 0px : 14px * Ui.k;
+                    spacing: 12px * Ui.k;
+                    alignment: App.side-compact ? LayoutAlignment.center : LayoutAlignment.stretch;
+                    VerticalLayout { alignment: center; Account { width: 34px * Ui.k; height: 34px * Ui.k; } }
+                    if !App.side-compact: VerticalLayout {
+                        alignment: center;
+                        Text { text: App.signed-in ? App.account-name : App.tr("Not signed in"); font-size: 15px * Ui.t; font-weight: 700; color: Theme.m-on-surface; overflow: elide; horizontal-alignment: Ui.start; }
+                        if App.account-handle != "": Text { text: App.account-handle; font-size: 12px * Ui.t; color: Theme.m-on-surface-variant; overflow: elide; horizontal-alignment: Ui.start; }
+                    }
+                }
                 ShellSideItem { icon: @image-url("icons/settings-bold.svg"); text: App.tr("Settings"); on: App.page == 4; clicked => { App.go(4); } }
             }
         }
@@ -3969,7 +3985,7 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 10px;
                     alignment: LayoutAlignment.end;
-                    Button { text: App.tr("Cancel"); clicked => { App.confirm-done(false); } }
+                    Button { text: App.confirm-no != "" ? App.confirm-no : App.tr("Cancel"); clicked => { App.confirm-done(false); } }
                     Button { text: App.confirm-yes; strong: true; clicked => { App.confirm-done(true); } }
                 }
             }

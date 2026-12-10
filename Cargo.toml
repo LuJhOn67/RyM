@@ -48,6 +48,10 @@ slint = { version = "1.19.1", optional = true, features = ["renderer-skia", "ren
 # Linux: the tray icon's library (appindicator) is looked for before the tray is made: without
 # it the tray crate stops the whole program.
 # GTK 3 runs the Linux tray on its own thread (the tray's menu is GTK's; Slint's window isn't).
+# Writes the picked app icon into RyM's own .exe (src/exe_icon.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_Shell"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = { version = "0.8", optional = true }
 gtk3 = { package = "gtk", version = "0.18", optional = true }

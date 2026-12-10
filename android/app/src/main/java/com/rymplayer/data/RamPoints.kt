@@ -571,7 +571,11 @@ object RamPoints {
     data class Rewind(val topArtist: String?, val lateNight: Track?, val hours: Float, val mood: Int?)
 
     fun rewind(ctx: Context, known: List<Track>): Rewind =
-        load(ctx).rewind(known, System.currentTimeMillis()).copy(hours = com.rymplayer.data.Recent.recap(ctx).hoursMonth)
+        com.rymplayer.data.Recent.recap(ctx).let { r ->
+            // The artist listened to most this month (by hours), like the rest of the card; the
+            // points' favorite only before any this month.
+            load(ctx).rewind(known, System.currentTimeMillis()).let { it.copy(hours = r.hoursMonth, topArtist = r.topArtists.firstOrNull()?.first ?: it.topArtist) }
+        }
 
     /** What shows a song is loved, beyond playing it (the same as the PC's ram_points::Love). */
     enum class Love(val points: Float) { BackToStart(4f), Download(12f), AddToPlaylist(12f), Like(15f), Unlike(-15f) }

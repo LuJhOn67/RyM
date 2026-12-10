@@ -305,7 +305,7 @@ pub async fn install(url: &str, progress: impl Fn(f32) + Send + 'static) -> Resu
 }
 
 /// Puts `bytes` at `path`, the old file (maybe running) renamed out of the way first.
-fn replace(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+pub fn replace(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     let fresh = path.with_extension("rym-new");
     std::fs::write(&fresh, bytes)?;
     if path.exists() {
@@ -332,6 +332,12 @@ pub fn clean_old() {
 
 fn clean_old_now() {
     let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) else { return };
+    clean_old_in(dir);
+}
+
+/// Only `<name>.old<N>` next to its `<name>`: the program may sit on the desktop or in Downloads,
+/// where a file of the user's own could end in ".old".
+fn clean_old_in(dir: std::path::PathBuf) {
     let mut stack = vec![dir];
     while let Some(d) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&d) else { continue };
@@ -340,8 +346,9 @@ fn clean_old_now() {
             let name = e.file_name().to_string_lossy().to_string();
             if p.is_dir() {
                 stack.push(p);
-            } else if let Some(tail) = name.rsplit_once(".old").map(|(_, t)| t)
+            } else if let Some((stem, tail)) = name.rsplit_once(".old")
                 && tail.chars().all(|c| c.is_ascii_digit())
+                && d.join(stem).is_file()
             {
                 let _ = std::fs::remove_file(&p);
             }
@@ -563,4 +570,19 @@ mod install_tests {
         assert!(super::verify("https://elsewhere/file", b"anything").is_ok(), "no checksum given: it passes");
     }
 
+
+    #[test]
+    fn only_files_put_aside_by_an_update_are_cleaned() {
+        let dir = std::env::temp_dir().join(format!("rym-clean-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["app.exe", "app.exe.old", "app.exe.old2", "notes.old", "list.txt.old"] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        super::clean_old_in(dir.clone());
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(left, ["app.exe", "list.txt.old", "notes.old"]);
+    }
 }

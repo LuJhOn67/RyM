@@ -147,6 +147,7 @@ class MainActivity : ComponentActivity() {
     /** Opened from the "new update" notification: look again and show the patch notes. */
     private fun showUpdateFrom(intent: android.content.Intent?) {
         if (intent?.getBooleanExtra("show_update", false) == true) vm.checkUpdates(false)
+        if (intent?.getBooleanExtra("show_recap", false) == true) vm.recapOpen = true
     }
 }
 

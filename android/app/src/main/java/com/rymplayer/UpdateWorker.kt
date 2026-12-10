@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit
  */
 class UpdateWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
+        monthRecap(applicationContext)
         val prefs = applicationContext.getSharedPreferences("rym", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("auto_updates", true)) return Result.success()
         val current = runCatching { applicationContext.packageManager.getPackageInfo(applicationContext.packageName, 0).versionName }.getOrNull().orEmpty()
@@ -49,6 +50,34 @@ class UpdateWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build()
             wm.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, request)
+        }
+
+        /** Last month's recap in a notification, once when a new month starts (here, or when the app opens). */
+        fun monthRecap(ctx: Context) {
+            val r = com.rymplayer.data.Recent.lastMonth(ctx) ?: return
+            val prefs = ctx.getSharedPreferences("rym", Context.MODE_PRIVATE)
+            if (prefs.getString("recap_seen", null) == r.month) return
+            prefs.edit().putString("recap_seen", r.month).apply()
+            val months = listOf("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+            val name = months.getOrNull((r.month.substringAfter('-').toIntOrNull() ?: 0) - 1)?.let { "${tr(it)} ${r.month.substringBefore('-')}" }.orEmpty()
+            val artists = r.topArtists.joinToString(", ") { (a, h) -> "$a (%.1f)".format(java.util.Locale.US, h) }
+            val text = "%.1f ".format(java.util.Locale.US, r.hours) + tr("hours listened") + if (artists.isEmpty()) "" else "\n${tr("Top artists")}: $artists"
+            val nm = ctx.getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(NotificationChannel("recap", tr("Your recap"), NotificationManager.IMPORTANCE_DEFAULT))
+            val open = PendingIntent.getActivity(
+                ctx, 8,
+                Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP).putExtra("show_recap", true),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val n = NotificationCompat.Builder(ctx, "recap")
+                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentTitle("${tr("Last month in RyM")} · $name")
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build()
+            runCatching { nm.notify(8, n) }
         }
 
         fun notify(ctx: Context, r: Updates.Release) {

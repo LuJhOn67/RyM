@@ -1094,6 +1094,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Updates: the 12-hour background check, and a look now when it's been that long.
         UpdateWorker.schedule(app, autoUpdates)
         OfflineWorker.schedule(app, prefs.getBoolean(OfflineWorker.ON, false))
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { UpdateWorker.monthRecap(app) }
         if (autoUpdates && System.currentTimeMillis() - lastUpdateCheck > com.rymplayer.data.Updates.EVERY_MS) checkUpdates(false)
         loadStore()
     }

@@ -580,8 +580,35 @@ pub fn lean(i: usize) -> f32 {
     ((i * 37 % 17) as f32 / 16.0 - 0.5) * 0.02
 }
 
+/// A random seed for the frame at `t` seconds. The clock's bits alone barely change from frame to
+/// frame, so the first number drawn from them did too: every new raindrop or ash flake came in on
+/// the same side of the window. Mixed (splitmix64), nearby times give unrelated seeds.
+pub fn frame_seed(t: f32) -> u64 {
+    let mut z = (t.to_bits() as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (z ^ (z >> 31)) | 1
+}
+
 #[cfg(test)]
 mod wind_tests {
+    #[test]
+    fn new_drops_land_across_the_whole_width() {
+        // The first number of each frame's xorshift, as rain_step draws a new drop's place.
+        let first = |t: f32| {
+            let mut s = super::frame_seed(t);
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 11) as f32 / (1u64 << 53) as f32
+        };
+        let mut tenths = [0u32; 10];
+        for k in 1..3000 {
+            tenths[((first(k as f32 / 60.0) * 10.0) as usize).min(9)] += 1;
+        }
+        assert!(tenths.iter().all(|n| (200..400).contains(n)), "spread: {tenths:?}");
+    }
+
     #[test]
     fn the_wind_turns_both_ways() {
         let blows: Vec<f32> = (0..2000).map(|i| super::wind(i as f32 * 0.1)).collect();

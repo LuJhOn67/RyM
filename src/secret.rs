@@ -102,6 +102,55 @@ pub fn has_cookie() -> bool {
     read_cookie().is_some()
 }
 
+/// Renews the saved Google session the way a browser keeps it alive: Google's RotateCookies
+/// gives a new `__Secure-1PSIDTS` (and friends), which go into the saved cookie. Without it the
+/// session ends after a while and YouTube answers "You must be signed in". Ok(true): renewed.
+pub async fn renew_cookie() -> anyhow::Result<bool> {
+    let Some(cookie) = read_cookie() else { return Ok(false) };
+    let answer = reqwest::Client::new()
+        .post("https://accounts.google.com/RotateCookies")
+        .header("Cookie", &cookie)
+        .header("Content-Type", "application/json")
+        .header("Origin", "https://accounts.google.com")
+        .body(r#"[000,"-0000000000000000000"]"#)
+        .send()
+        .await?;
+    if !answer.status().is_success() {
+        anyhow::bail!("Google said {} to renewing the sign-in", answer.status());
+    }
+    let set: Vec<String> = answer.headers().get_all(reqwest::header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok().map(String::from)).collect();
+    let renewed = merge_set_cookies(&cookie, &set);
+    if renewed == cookie {
+        return Ok(false);
+    }
+    write_cookie(&renewed)?;
+    Ok(true)
+}
+
+/// The cookie header with the new values of the `Set-Cookie` answers it already has.
+fn merge_set_cookies(header: &str, set: &[String]) -> String {
+    let fresh: Vec<(&str, &str)> = set.iter().filter_map(|c| c.split(';').next()?.trim().split_once('=')).collect();
+    header
+        .split(';')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|pair| match pair.split_once('=') {
+            Some((name, _)) => fresh.iter().find(|(n, _)| *n == name).map_or(pair.to_string(), |(n, v)| format!("{n}={v}")),
+            None => pair.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+#[cfg(test)]
+mod renew_tests {
+    #[test]
+    fn new_values_replace_old_ones() {
+        let set = vec!["__Secure-1PSIDTS=new1; Domain=.google.com; Path=/; Secure".to_string(), "OTHER=x; Path=/".to_string()];
+        assert_eq!(super::merge_set_cookies("SID=a; __Secure-1PSIDTS=old; SAPISID=b", &set), "SID=a; __Secure-1PSIDTS=new1; SAPISID=b");
+    }
+}
+
 #[cfg(windows)]
 mod dpapi {
     #[repr(C)]
@@ -171,5 +220,17 @@ mod dpapi {
             bad[last] ^= 0xff;
             assert!(super::unprotect(&bad).is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod renew_live {
+    /// Renews the real saved sign-in, then asks for the account: `cargo test --lib renew_live -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn renew_then_account() {
+        println!("renew: {:?}", super::renew_cookie().await);
+        let api = crate::api::Api::with_cookie(super::read_cookie().unwrap()).await.unwrap();
+        println!("account: {:?}", api.account().await.map(|a| a.name.len()));
     }
 }

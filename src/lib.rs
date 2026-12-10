@@ -45,6 +45,7 @@ pub mod ram_points;
 pub mod recent;
 pub mod bgutil;
 pub mod crash;
+pub mod exe_icon;
 pub mod secret;
 pub mod session;
 pub mod song_volume;

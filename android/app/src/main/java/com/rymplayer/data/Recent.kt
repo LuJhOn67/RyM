@@ -117,6 +117,28 @@ object Recent {
         )
     }
 
+    /** A month in numbers, for the recap shown once when the next month starts (as the PC's stats::MonthRecap). */
+    data class MonthRecap(val month: String, val hours: Float, val topArtists: List<Pair<String, Float>>)
+
+    /** "2026-11" -> "2026-10"; January goes back to December of the year before. */
+    fun prevMonth(m: String): String {
+        val y = m.substringBefore('-').toIntOrNull() ?: 1970
+        val mo = m.substringAfter('-').toIntOrNull() ?: 1
+        return if (mo <= 1) "${y - 1}-12" else "%d-%02d".format(java.util.Locale.US, y, mo - 1)
+    }
+
+    /** Last month's recap; null when nothing was played then (a minute at least). */
+    fun lastMonth(ctx: Context): MonthRecap? {
+        flushListening(ctx)
+        val key = prevMonth(month())
+        val p = stats(ctx)
+        val ms = p.getLong("m:$key", 0L)
+        if (ms < 60_000) return null
+        val prefix = "a:$key:"
+        val artists = p.all.filterKeys { it.startsWith(prefix) }.map { (k, v) -> k.removePrefix(prefix) to ((v as? Long ?: 0L) / 3_600_000f) }.sortedByDescending { it.second }.take(5)
+        return MonthRecap(key, ms / 3_600_000f, artists)
+    }
+
     /** "Your recap": hours this month and in all, the most played songs (with plays), the top artists this month (with hours). */
     data class Recap(val hoursMonth: Float, val hoursTotal: Float, val topSongs: List<Pair<Track, Int>>, val topArtists: List<Pair<String, Float>>)
 
