@@ -183,6 +183,10 @@ export global Theme {
     // Text and icons on the accent: dark ink or white, whichever has the higher contrast
     // (relative luminance, gamma 2.2); RyM Expressive keeps its own on-primary.
     out property <float> accent-lum: 0.2126 * pow(accent.red / 255, 2.2) + 0.7152 * pow(accent.green / 255, 2.2) + 0.0722 * pow(accent.blue / 255, 2.2);
+    // The accent for small text (under 18 px): 35% of the text color mixed in, so it reads at
+    // 4.5:1 on a hovered row and on the video badge in every theme (worst: Dusk 5.10 and 4.67;
+    // the plain accent was 3.56 and 3.26). Expressive's primary already reads.
+    out property <color> accent-ink: expressive ? m-primary : accent.mix(text, 0.65);
     out property <color> on-accent: expressive ? m-on-primary : (1.05 / (accent-lum + 0.05) >= (accent-lum + 0.05) / 0.0556 ? #ffffff : #111111);
     out property <color> bar: expressive ? m-surface-container-highest : (custom ? p.bar : (index >= 4 ? #3a3a3a : (index == 3 ? #4d4d4d : (index == 2 ? #3f3f3f : #d9d9d9))));
     out property <color> border: expressive ? m-outline-variant : (cover-border ? cover-color.with-alpha(0.85) : (custom ? p.border : (index == 3 ? #2a2a2a : (index == 2 ? #3f3f3f : #666477.with-alpha(0.5)))));
@@ -513,6 +517,9 @@ component Icon inherits Rectangle {
         source: root.source;
         colorize: root.tint;
         image-fit: contain;
+        // Pressed: a quick dip, so the press shows before its result does.
+        transform-scale: area.pressed ? 0.88 : 1;
+        animate transform-scale { duration: 100ms * Ui.motion; easing: ease-out; }
     }
     area := TouchArea {
         mouse-cursor: pointer;
@@ -797,7 +804,7 @@ component VideoBadge inherits Rectangle {
         text: App.tr("Video");
         font-size: 12px * Ui.t;
         font-weight: 700;
-        color: Theme.accent;
+        color: Theme.accent-ink;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -886,7 +893,7 @@ component SongRow inherits Rectangle {
             HorizontalLayout {
                 alignment: end;
                 spacing: 8px * Ui.k;
-                if root.song.why != "": Text { text: root.song.why + " ·"; font-size: 14px * Ui.t; color: Theme.accent.with-alpha(0.85); overflow: elide; }
+                if root.song.why != "": Text { text: root.song.why + " ·"; font-size: 14px * Ui.t; color: Theme.accent-ink; overflow: elide; }
                 Text { text: root.song.artist; font-size: 16px * Ui.t; color: Theme.dim; overflow: elide; horizontal-alignment: right; }
                 if root.song.video: VideoBadge { }
             }
@@ -905,7 +912,7 @@ component SongRow inherits Rectangle {
                 spacing: 8px * Ui.k;
                 if root.song.video: VideoBadge { }
                 Text { text: root.song.artist; font-size: 16px * Ui.t; color: Theme.dim; overflow: elide; }
-                if root.song.why != "": Text { text: "· " + root.song.why; font-size: 14px * Ui.t; color: Theme.accent.with-alpha(0.85); overflow: elide; }
+                if root.song.why != "": Text { text: "· " + root.song.why; font-size: 14px * Ui.t; color: Theme.accent-ink; overflow: elide; }
             }
         }
         if !Ui.rtl && root.preview: VerticalLayout {
@@ -1198,6 +1205,8 @@ component Button inherits Rectangle {
     accessible-role: button;
     accessible-label: root.text;
     accessible-action-default => { root.clicked(); }
+    transform-scale: area.pressed ? 0.96 : 1;
+    animate transform-scale { duration: 100ms * Ui.motion; easing: ease-out; }
     height: 44px * Ui.k;
     width: label.preferred-width + root.ic + root.gap + 36px * Ui.k;
     border-radius: (self.height / 2) * Theme.round;
@@ -1615,6 +1624,8 @@ component Stage inherits Rectangle {
         spacing: 12px * Ui.k;
         Rectangle {
             height: root.side;
+            // A shadow needs a background to cast from (the cover hides it).
+            background: Theme.raised;
             drop-shadow-blur: 40px * Ui.k;
             drop-shadow-color: Theme.shadow;
             border-radius: 14px * Ui.k;
@@ -2023,7 +2034,7 @@ component NowPlaying inherits Rectangle {
                 y: 740px * Ui.k;
                 text: "☾ " + App.sleep-text;
                 font-size: 16px * Ui.t;
-                color: Theme.accent;
+                color: Theme.accent-ink;
             }
             Text {
                 x: 210px * Ui.k;
@@ -2372,9 +2383,9 @@ component JumpPills inherits Flickable {
     property <length> ph: 60px * Ui.k;
     property <length> gap: 8px * Ui.k;
     height: 3 * root.ph + 2 * root.gap;
-    viewport-width: ceil(root.cards.length / 3) * (root.pw + root.gap);
+    content-width: ceil(root.cards.length / 3) * (root.pw + root.gap);
     for c[i] in root.cards: Rectangle {
-        x: Ui.rtl ? root.viewport-width - (floor(i / 3) + 1) * (root.pw + root.gap) : floor(i / 3) * (root.pw + root.gap);
+        x: Ui.rtl ? root.content-width - (floor(i / 3) + 1) * (root.pw + root.gap) : floor(i / 3) * (root.pw + root.gap);
         y: mod(i, 3) * (root.ph + root.gap);
         width: root.pw;
         height: root.ph;
@@ -3013,7 +3024,7 @@ component WatchPage inherits Rectangle {
                         horizontal-alignment: Ui.start;
                         wa := TouchArea { mouse-cursor: pointer; clicked => { App.open-artist(); } }
                     }
-                    if App.sleep-text != "": Text { text: "☾ " + App.sleep-text; font-size: 14px * Ui.t; color: Theme.accent; horizontal-alignment: Ui.start; }
+                    if App.sleep-text != "": Text { text: "☾ " + App.sleep-text; font-size: 14px * Ui.t; color: Theme.accent-ink; horizontal-alignment: Ui.start; }
                 }
                 if App.lossless: VerticalLayout { alignment: center; FlacBadge { } }
                 VerticalLayout { alignment: center; SpeedButton { size: 40px * Ui.k; } }
@@ -4281,7 +4292,7 @@ export component AppWindow inherits Window {
                 visible: App.toast-action != "";
                 font-size: 16px;
                 font-weight: 700;
-                color: Theme.accent;
+                color: Theme.accent-ink;
                 vertical-alignment: center;
                 horizontal-stretch: 0;
                 TouchArea {
@@ -4497,9 +4508,7 @@ export component DeskWindow inherits Window {
             height: 100%;
             source: root.cover;
             image-fit: ImageFit.cover;
-            rotation-angle: root.turn * 1deg;
-            rotation-origin-x: self.width / 2;
-            rotation-origin-y: self.height / 2;
+            transform-rotation: root.turn * 1deg;
         }
         // The light stays put while the disc turns under it.
         Rectangle { background: @radial-gradient(circle, #ffffff20 0%, #00000000 55%, #00000060 100%); }
@@ -4611,6 +4620,7 @@ export component DeskWindow inherits Window {
                 height: 46px;
                 border-radius: 5px;
                 clip: true;
+                background: black;
                 drop-shadow-blur: 8px;
                 drop-shadow-color: Theme.shadow;
                 Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
