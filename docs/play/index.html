@@ -24,7 +24,7 @@
 </head>
 <body>
 <main>
-  <img id="cover" alt="">
+  <img id="cover" alt="" hidden>
   <h1 id="title">A song on RyM</h1>
   <p id="note">Opening RyM…</p>
   <a class="btn main" id="open" href="#">Play in RyM</a>
@@ -55,8 +55,11 @@
   }
   var web = v ? "https://music.youtube.com/watch?v=" + v : (list ? "https://music.youtube.com/playlist?list=" + list : "https://music.youtube.com/");
   document.getElementById("web").href = web;
-  if (v) document.getElementById("cover").src = "https://i.ytimg.com/vi/" + v + "/hqdefault.jpg";
-  else document.getElementById("cover").style.display = "none";
+  // Hidden until the picture loads (no empty box when there's no song or it fails).
+  var cover = document.getElementById("cover");
+  cover.alt = (arabic ? "غلاف: " : "Cover: ") + document.getElementById("title").textContent;
+  cover.onload = function () { cover.hidden = false; };
+  if (v) cover.src = "https://i.ytimg.com/vi/" + v + "/hqdefault.jpg";
 
   var query = v ? "v=" + v : (list ? "list=" + list : "");
   var ua = navigator.userAgent;
