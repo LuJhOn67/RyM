@@ -906,6 +906,8 @@ fn arabic(en: &str) -> Option<&'static str> {
         "Skip non-music parts" => "تخطّي الأجزاء غير الموسيقية",
         "SponsorBlock: a music video's intro, talk and outro are skipped" => "SponsorBlock: تُتخطّى مقدمة الكليب والكلام والخاتمة",
         "Skipped a part that isn't music (SponsorBlock)" => "تُخطّي جزء غير موسيقي (SponsorBlock)",
+        "Position" => "موضع الأغنية",
+        "Volume" => "الصوت",
         "Liked songs to load" => "عدد اللايكات اللي تنحمّل",
         "Keep played songs up to" => "الاحتفاظ بالأغاني المشغّلة حتى",
         "No limit" => "بلا حد",

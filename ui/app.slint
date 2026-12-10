@@ -470,6 +470,9 @@ component Icon inherits Rectangle {
     in property <string> tip;
     in property <color> hover: Theme.hover;
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.tip;
+    accessible-action-default => { root.clicked(); }
     width: size * Ui.btn;
     height: size * Ui.btn;
     background: area.has-hover ? root.hover : transparent;
@@ -1113,7 +1116,17 @@ component CardRow inherits Rectangle {
 // A switch in the colors of the layout.
 component Switch inherits Rectangle {
     in-out property <bool> on;
+    // What it turns on, for screen readers (the words shown next to it).
+    in property <string> label;
     callback toggled(bool);
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => {
+        root.on = !root.on;
+        root.toggled(root.on);
+    }
     width: 52px * Ui.k;
     height: 28px * Ui.k;
     border-radius: (self.height / 2) * Theme.round;
@@ -1153,6 +1166,9 @@ component Button inherits Rectangle {
     callback clicked();
     property <length> ic: root.icon.width > 0 ? 20px * Ui.k : 0;
     property <length> gap: root.ic > 0 ? 8px * Ui.k : 0;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
     height: 44px * Ui.k;
     width: label.preferred-width + root.ic + root.gap + 36px * Ui.k;
     border-radius: (self.height / 2) * Theme.round;
@@ -1188,6 +1204,9 @@ component Dot inherits Rectangle {
     in property <bool> has-icon;
     in property <string> tip;
     callback clicked();
+    accessible-role: button;
+    accessible-label: root.tip != "" ? root.tip : root.text;
+    accessible-action-default => { root.clicked(); }
     width: 30px;
     height: 30px;
     border-radius: (15px) * Theme.round;
@@ -1282,6 +1301,13 @@ component Wave inherits Rectangle {
             : Theme.bar;
     }
     TouchArea {
+        accessible-role: slider;
+        accessible-label: App.tr("Position");
+        accessible-value: App.pos-text;
+        accessible-value-minimum: 0;
+        accessible-value-maximum: App.duration;
+        accessible-action-increment => { App.seek(min(App.duration, App.position + 5)); }
+        accessible-action-decrement => { App.seek(max(0, App.position - 5)); }
         mouse-cursor: pointer;
         clicked => { App.seek(max(0, min(1, self.mouse-x / root.width)) * App.duration); }
         moved => {
@@ -1316,6 +1342,11 @@ component Volume inherits Rectangle {
         border-color: Theme.bar;
     }
     TouchArea {
+        accessible-role: slider;
+        accessible-label: App.tr("Volume");
+        accessible-value: round(App.volume * 100) + "%";
+        accessible-action-increment => { App.set-volume(min(App.volume-max, App.volume + 0.05)); }
+        accessible-action-decrement => { App.set-volume(max(0, App.volume - 0.05)); }
         y: root.top - 10px;
         height: root.span + 20px;
         mouse-cursor: pointer;
@@ -1346,6 +1377,11 @@ component FlatVolume inherits Rectangle {
         background: Theme.text;
     }
     TouchArea {
+        accessible-role: slider;
+        accessible-label: App.tr("Volume");
+        accessible-value: round(App.volume * 100) + "%";
+        accessible-action-increment => { App.set-volume(min(App.volume-max, App.volume + 0.05)); }
+        accessible-action-decrement => { App.set-volume(max(0, App.volume - 0.05)); }
         mouse-cursor: pointer;
         clicked => { App.set-volume(max(0, min(1, self.mouse-x / root.width)) * App.volume-max); }
         moved => {
@@ -1589,6 +1625,13 @@ component Stage inherits Rectangle {
                 drop-shadow-color: #00000066;
             }
             st := TouchArea {
+                accessible-role: slider;
+                accessible-label: App.tr("Position");
+                accessible-value: App.pos-text;
+                accessible-value-minimum: 0;
+                accessible-value-maximum: App.duration;
+                accessible-action-increment => { App.seek(min(App.duration, App.position + 5)); }
+                accessible-action-decrement => { App.seek(max(0, App.position - 5)); }
                 mouse-cursor: pointer;
                 clicked => { App.seek(max(0, min(1, self.mouse-x / bar.width)) * App.duration); }
                 moved => { if (self.pressed) { App.seek(max(0, min(1, self.mouse-x / bar.width)) * App.duration); } }
@@ -2605,7 +2648,7 @@ component SettingsPage inherits Page {
                 // In Arabic the control comes first (on the left).
                 if Ui.rtl && s.kind != 4: VerticalLayout {
                     alignment: center;
-                    if s.kind == 0: Switch { on: s.on; toggled(v) => { App.set-toggle(s.id, v); } }
+                    if s.kind == 0: Switch { on: s.on; label: s.title; toggled(v) => { App.set-toggle(s.id, v); } }
                     if s.kind == 3: Button { text: s.value; clicked => { App.press(s.id); } }
                 }
                 VerticalLayout {
@@ -2629,7 +2672,7 @@ component SettingsPage inherits Page {
                 }
                 if !Ui.rtl && s.kind == 0: VerticalLayout {
                     alignment: center;
-                    Switch { on: s.on; toggled(v) => { App.set-toggle(s.id, v); } }
+                    Switch { on: s.on; label: s.title; toggled(v) => { App.set-toggle(s.id, v); } }
                 }
                 if !Ui.rtl && s.kind == 3: VerticalLayout {
                     alignment: center;
@@ -3019,6 +3062,13 @@ component BottomBar inherits Rectangle {
             background: Theme.accent;
         }
         TouchArea {
+            accessible-role: slider;
+            accessible-label: App.tr("Position");
+            accessible-value: App.pos-text;
+            accessible-value-minimum: 0;
+            accessible-value-maximum: App.duration;
+            accessible-action-increment => { App.seek(min(App.duration, App.position + 5)); }
+            accessible-action-decrement => { App.seek(max(0, App.position - 5)); }
             y: -6px;
             height: 15px;
             mouse-cursor: pointer;
@@ -3203,6 +3253,13 @@ component NoirBar inherits Rectangle {
                     }
                 }
                 seek := TouchArea {
+                    accessible-role: slider;
+                    accessible-label: App.tr("Position");
+                    accessible-value: App.pos-text;
+                    accessible-value-minimum: 0;
+                    accessible-value-maximum: App.duration;
+                    accessible-action-increment => { App.seek(min(App.duration, App.position + 5)); }
+                    accessible-action-decrement => { App.seek(max(0, App.position - 5)); }
                     mouse-cursor: pointer;
                     clicked => { App.seek(max(0, min(1, self.mouse-x / self.width)) * App.duration); }
                 }
@@ -3604,6 +3661,13 @@ component ShellBar inherits Rectangle {
                     }
                 }
                 seek := TouchArea {
+                    accessible-role: slider;
+                    accessible-label: App.tr("Position");
+                    accessible-value: App.pos-text;
+                    accessible-value-minimum: 0;
+                    accessible-value-maximum: App.duration;
+                    accessible-action-increment => { App.seek(min(App.duration, App.position + 5)); }
+                    accessible-action-decrement => { App.seek(max(0, App.position - 5)); }
                     mouse-cursor: pointer;
                     clicked => { App.seek(max(0, min(1, self.mouse-x / self.width)) * App.duration); }
                 }
@@ -3997,7 +4061,7 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 10px;
                     alignment: Ui.rtl ? LayoutAlignment.end : LayoutAlignment.start;
-                    Switch { on <=> card.remember; }
+                    Switch { on <=> card.remember; label: App.tr("Remember my choice (Settings can change it)"); }
                     Text { text: App.tr("Remember my choice (Settings can change it)"); font-size: 14px; color: Theme.text; vertical-alignment: center; }
                 }
                 HorizontalLayout {
