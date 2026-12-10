@@ -33,6 +33,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** The song a menu is open for, and its place in the queue when opened from "Up next". */
@@ -1879,25 +1880,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         null
     } else downloadOnline(t, best ?: downloadBest)
 
-    private val downloads = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
-
     private fun downloadOnline(t: Track, best: Boolean) = viewModelScope.launch {
         if (waitsForWifi()) return@launch
         // Nothing in a download may close the app: every error ends as a message.
         launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { com.rymplayer.data.RamPoints.loved(getApplication(), t, com.rymplayer.data.RamPoints.Love.Download) } }
         status = "${tr("Downloading")} \"${t.title}\"..."
-        // In the app's own scope, so swiping RyM away (which ends this screen's scope) doesn't stop it.
-        // shortcut: lives as long as RyM's process (kept alive while music plays); a WorkManager job if
-        // downloads with nothing playing must survive too.
-        val saving = downloads.async { Downloads.save(getApplication(), t, com.rymplayer.data.SecureCookie.read(prefs), best) }
-        status = try {
-            saving.await()
-            tr("Saved to") + " " + Downloads.folderName(getApplication())
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            android.util.Log.w("RyM", "download of ${t.videoId} failed", e)
-            "${tr("Download failed")}: ${e.message ?: e.javaClass.simpleName}"
+        // A WorkManager job, so it finishes after RyM is swiped away, music playing or not.
+        val id = DownloadWorker.start(getApplication(), t, best)
+        val done = androidx.work.WorkManager.getInstance(getApplication()).getWorkInfoByIdFlow(id)
+            .first { it == null || it.state.isFinished }
+            ?: return@launch // the same song is already downloading
+        status = when (done.state) {
+            androidx.work.WorkInfo.State.SUCCEEDED -> tr("Saved to") + " " + Downloads.folderName(getApplication())
+            androidx.work.WorkInfo.State.FAILED -> "${tr("Download failed")}: ${done.outputData.getString(DownloadWorker.ERROR).orEmpty()}"
+            else -> tr("Download failed")
         }
     }
 

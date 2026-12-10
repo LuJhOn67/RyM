@@ -4,7 +4,6 @@ Features planned next, in the order suggested. What's already out is under "Ship
 
 ## First
 - [ ] **Arabic lyrics translation:** an Arabic line under each line of any song (English, Turkish, Korean...), not only English under Japanese. Decided: only the lyrics sites' own human translations (Musixmatch, Genius Arabic Translations), no machine translation, so a song is never mangled; songs without one show none. Fewer songs get one.
-- [ ] **Phone downloads with nothing playing:** a download goes on after RyM is swiped away only while music plays; a background job would finish it in any case. Small.
 
 ## Strong
 - [ ] **Listening party:** a room code; whoever joins hears the same song at the same second, from anywhere. Builds on Play along. Big, needs a small relay server.
@@ -22,6 +21,8 @@ Features planned next, in the order suggested. What's already out is under "Ship
 - [ ] Watch YouTube's SABR streaming and Android's developer verification for sideloaded apps.
 
 ## Shipped
+- **Phone downloads finish in the background:** a song download goes on after RyM is swiped away, music playing or not.
+- **Customizable terminal app:** your own theme colors, border style, your own keys, and Nerd Font icons, all from Settings.
 - **Search finds playlists** (PC): next to songs and videos, with a Playlists chip (7.7.3).
 - **Now playing on Discord:** an opt-in setting that posts the playing song to RyM huB's `now-playing` room, with the cover and a "Play in RyM" link, through a relay that keeps the webhook.
 - **Smart offline:** on Wi-Fi and charging, the phone downloads your top songs by RaM points by itself.

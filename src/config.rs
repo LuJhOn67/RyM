@@ -26,6 +26,141 @@ pub enum BarPlace {
     Top,
 }
 
+/// The terminal panes' frame.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Border {
+    Rounded,
+    Plain,
+    Double,
+    Thick,
+    None,
+}
+
+/// The terminal theme made in Settings > Edit theme colors: one "#rrggbb" per slot of
+/// `MY_SLOTS` (the background may be empty: the terminal's own).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MyTheme {
+    pub colors: [String; 8],
+}
+
+/// The colors a terminal theme is made of, in `MyTheme::colors`' order.
+pub const MY_SLOTS: [&str; 8] = ["Accent", "Border of the pane you're in", "Background", "Selected row", "Selected row (other pane)", "Text", "Dim text", "Faint lines"];
+
+impl MyTheme {
+    pub fn from_theme(t: &Theme) -> MyTheme {
+        let bg = t.bg.map(to_hex).unwrap_or_default();
+        MyTheme { colors: [to_hex(t.accent), to_hex(t.focus), bg, to_hex(t.cursor), to_hex(t.cursor_dim), to_hex(t.text), to_hex(t.dim), to_hex(t.faint)] }
+    }
+
+    pub fn theme(&self) -> Theme {
+        let c = |i: usize| from_hex(&self.colors[i]).unwrap_or(Color::Gray);
+        Theme { name: "My theme", accent: c(0), focus: c(1), bg: from_hex(&self.colors[2]), cursor: c(3), cursor_dim: c(4), text: c(5), dim: c(6), faint: c(7) }
+    }
+}
+
+/// "#rrggbb" for a terminal color (the named ones as the usual terminal palette has them).
+pub fn to_hex(c: Color) -> String {
+    let (r, g, b) = match c {
+        Color::Rgb(r, g, b) => (r, g, b),
+        Color::Black => (0, 0, 0),
+        Color::Red => (205, 49, 49),
+        Color::Green => (13, 188, 121),
+        Color::Yellow => (229, 229, 16),
+        Color::Blue => (36, 114, 200),
+        Color::Magenta => (188, 63, 188),
+        Color::Cyan => (17, 168, 205),
+        Color::Gray => (204, 204, 204),
+        Color::DarkGray => (118, 118, 118),
+        Color::LightRed => (241, 76, 76),
+        Color::LightGreen => (35, 209, 139),
+        Color::LightYellow => (245, 245, 67),
+        Color::LightBlue => (59, 142, 234),
+        Color::LightMagenta => (214, 112, 214),
+        Color::LightCyan => (41, 184, 219),
+        _ => (255, 255, 255),
+    };
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// A "#rrggbb" (or "rrggbb") color; None for anything else (an empty background).
+pub fn from_hex(hex: &str) -> Option<Color> {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() != 6 {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some(Color::Rgb(byte(0)?, byte(2)?, byte(4)?))
+}
+
+/// The color with its hue turned by `degrees` (the theme editor's ← →); lightness and
+/// saturation stay.
+pub fn turn_hue(hex: &str, degrees: f32) -> String {
+    let Some(Color::Rgb(r, g, b)) = from_hex(hex) else { return hex.to_string() };
+    let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d == 0.0 {
+        return hex.to_string();
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs());
+    let h = if max == r { ((g - b) / d).rem_euclid(6.0) } else if max == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 } * 60.0;
+    let h = (h + degrees).rem_euclid(360.0);
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
+    let (r, g, b) = match (h / 60.0) as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c / 2.0;
+    let to = |v: f32| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    format!("#{:02x}{:02x}{:02x}", to(r), to(g), to(b))
+}
+
+/// Keys the terminal uses for jobs not in `TERM_ACTIONS`; no action may take them.
+pub const TERM_RESERVED: &str = "0123456789<>=[]vVxKJSNOg";
+
+/// A terminal action whose key can be changed (Settings > Keys).
+pub struct TermAction {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub default: char,
+}
+
+pub const TERM_ACTIONS: &[TermAction] = &[
+    TermAction { id: "play", name: "Play / pause", default: ' ' },
+    TermAction { id: "next", name: "Next song", default: 'n' },
+    TermAction { id: "previous", name: "Previous song", default: 'p' },
+    TermAction { id: "vol-up", name: "Volume up", default: '+' },
+    TermAction { id: "vol-down", name: "Volume down", default: '-' },
+    TermAction { id: "like", name: "Like", default: 'l' },
+    TermAction { id: "radio", name: "Start radio", default: 'r' },
+    TermAction { id: "download", name: "Download", default: 'd' },
+    TermAction { id: "search", name: "Search", default: '/' },
+    TermAction { id: "history", name: "History", default: 'h' },
+    TermAction { id: "refresh", name: "Refresh", default: 'u' },
+    TermAction { id: "add", name: "Add to playlist", default: 'a' },
+    TermAction { id: "menu", name: "Song menu", default: 'o' },
+    TermAction { id: "sleep", name: "Sleep timer", default: 'z' },
+    TermAction { id: "repeat", name: "Repeat", default: 'e' },
+    TermAction { id: "recap", name: "Your recap", default: 'R' },
+    TermAction { id: "queue", name: "Up next", default: 'Q' },
+    TermAction { id: "lyrics-source", name: "Lyrics source", default: 'L' },
+    TermAction { id: "share", name: "Share", default: 's' },
+    TermAction { id: "artist", name: "Go to artist", default: 'A' },
+    TermAction { id: "download-all", name: "Download all", default: 'D' },
+    TermAction { id: "updates", name: "Updates", default: 'U' },
+    TermAction { id: "plugins", name: "Plugins", default: 'P' },
+    TermAction { id: "settings", name: "Settings", default: ',' },
+    TermAction { id: "up", name: "Move up", default: 'k' },
+    TermAction { id: "down", name: "Move down", default: 'j' },
+    TermAction { id: "quit", name: "Quit RyM", default: 'q' },
+];
+
 /// A window's place on the screen (see `Config::window`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct WindowPlace {
@@ -309,6 +444,14 @@ pub struct Config {
     pub button_size: f32,
     /// Shortcuts changed in the settings: action id -> key (see `shortcuts`).
     pub shortcuts: std::collections::HashMap<String, String>,
+    /// The terminal's own theme (Settings > Edit theme colors); it comes after all the others.
+    pub my_theme: Option<MyTheme>,
+    /// The terminal panes' frame.
+    pub border: Border,
+    /// The terminal's symbols from a Nerd Font instead of plain ones (♥ ▶ ♫).
+    pub nerd_icons: bool,
+    /// The terminal's keys changed in Settings > Keys: action id -> key (one character).
+    pub term_keys: std::collections::HashMap<String, String>,
     /// The phone can control this computer's music (play, pause, skip, seek, volume).
     pub remote_control: bool,
 }
@@ -538,12 +681,16 @@ impl Default for Config {
             glass_strength: 0.6,
             button_size: 1.0,
             shortcuts: Default::default(),
+            my_theme: None,
+            border: Border::Rounded,
+            nerd_icons: false,
+            term_keys: Default::default(),
             remote_control: true,
         }
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct Theme {
     pub name: &'static str,
     pub accent: Color,
@@ -680,6 +827,12 @@ pub const THEMES: &[Theme] = &[
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Setting {
     Theme,
+    /// Opens the theme editor.
+    EditTheme,
+    Border,
+    Icons,
+    /// Opens the keys page.
+    Keys,
     Library,
     LibraryWidth,
     Lyrics,
@@ -720,8 +873,12 @@ pub enum Setting {
     Reset,
 }
 
-pub const SETTINGS: [Setting; 30] = [
+pub const SETTINGS: [Setting; 34] = [
     Setting::Theme,
+    Setting::EditTheme,
+    Setting::Border,
+    Setting::Icons,
+    Setting::Keys,
     Setting::Library,
     Setting::LibraryWidth,
     Setting::Lyrics,
@@ -759,9 +916,49 @@ fn cycle<T: Copy + PartialEq>(options: &[T], current: T, step: i32) -> T {
 }
 
 impl Config {
-    pub fn theme(&self) -> &'static Theme {
+    pub fn theme(&self) -> Theme {
         let all = all_themes();
-        &all[self.theme.min(all.len() - 1)]
+        match &self.my_theme {
+            Some(mine) if self.theme >= all.len() => mine.theme(),
+            _ => all[self.theme.min(all.len() - 1)],
+        }
+    }
+
+    /// How many themes there are to pick from (the user's own last, once made).
+    pub fn theme_count(&self) -> usize {
+        all_themes().len() + usize::from(self.my_theme.is_some())
+    }
+
+    /// The key an action has now (the user's, or its default).
+    pub fn term_key(&self, id: &str) -> char {
+        let default = TERM_ACTIONS.iter().find(|a| a.id == id).map_or(' ', |a| a.default);
+        self.term_keys.get(id).and_then(|k| k.chars().next()).unwrap_or(default)
+    }
+
+    /// Gives `id` the key `key`; an action that had it takes `id`'s old key, so no two share one.
+    pub fn rebind_term_key(&mut self, id: &str, key: char) {
+        let old = self.term_key(id);
+        if let Some(other) = TERM_ACTIONS.iter().find(|a| a.id != id && self.term_key(a.id) == key) {
+            self.term_keys.insert(other.id.to_string(), old.to_string());
+        }
+        self.term_keys.insert(id.to_string(), key.to_string());
+        // A key back on its default needn't be kept.
+        self.term_keys.retain(|k, v| TERM_ACTIONS.iter().find(|a| a.id == k).is_some_and(|a| !v.starts_with(a.default)));
+    }
+
+    /// The key press as the keys' defaults see it: a changed key becomes its action's default
+    /// key, and a default key given to another action does nothing (None).
+    pub fn term_key_press(&self, c: char) -> Option<char> {
+        if self.term_keys.is_empty() {
+            return Some(c);
+        }
+        if let Some(a) = TERM_ACTIONS.iter().find(|a| self.term_key(a.id) == c) {
+            return Some(a.default);
+        }
+        if TERM_ACTIONS.iter().any(|a| a.default == c) {
+            return None;
+        }
+        Some(c)
     }
 
     pub fn load() -> Config {
@@ -790,6 +987,10 @@ impl Config {
     pub fn label(s: Setting) -> &'static str {
         tr(match s {
             Setting::Theme => "Theme",
+            Setting::EditTheme => "Edit theme colors",
+            Setting::Border => "Borders",
+            Setting::Icons => "Icons",
+            Setting::Keys => "Keys",
             Setting::Library => "Library panel",
             Setting::LibraryWidth => "Library width",
             Setting::Lyrics => "Lyrics panel",
@@ -824,7 +1025,17 @@ impl Config {
 
     pub fn value(&self, s: Setting) -> String {
         match s {
-            Setting::Theme => self.theme().name.to_string(),
+            Setting::Theme => tr(self.theme().name).to_string(),
+            Setting::EditTheme | Setting::Keys => "Enter".to_string(),
+            Setting::Border => tr(match self.border {
+                Border::Rounded => "Rounded",
+                Border::Plain => "Plain",
+                Border::Double => "Double",
+                Border::Thick => "Thick",
+                Border::None => "None",
+            })
+            .to_string(),
+            Setting::Icons => tr(if self.nerd_icons { "Nerd Font" } else { "Plain" }).to_string(),
             Setting::Library => place(&format!("{:?}", self.library)),
             Setting::LibraryWidth => format!("{} {}", self.library_width, tr("columns")),
             Setting::Lyrics => place(&format!("{:?}", self.lyrics)),
@@ -864,7 +1075,11 @@ impl Config {
     /// Moves a setting to its next (`step` 1) or previous (-1) value.
     pub fn change(&mut self, s: Setting, step: i32) {
         match s {
-            Setting::Theme => self.theme = (self.theme as i32 + step).rem_euclid(all_themes().len() as i32) as usize,
+            Setting::Theme => self.theme = (self.theme as i32 + step).rem_euclid(self.theme_count() as i32) as usize,
+            // Opened by the terminal app (they're pages, not values).
+            Setting::EditTheme | Setting::Keys => {}
+            Setting::Border => self.border = cycle(&[Border::Rounded, Border::Plain, Border::Double, Border::Thick, Border::None], self.border, step),
+            Setting::Icons => self.nerd_icons = !self.nerd_icons,
             Setting::Library => self.library = cycle(&[Side::Left, Side::Right, Side::Hidden], self.library, step),
             Setting::LibraryWidth => self.library_width = (self.library_width as i32 + 2 * step).clamp(18, 44) as u16,
             Setting::Lyrics => {
@@ -913,7 +1128,7 @@ impl Config {
             }
             // Keeps the theme, puts every panel back where it started.
             Setting::Reset => {
-                *self = Config { theme: self.theme, gui_theme: self.gui_theme, gui_icon: self.gui_icon.take(), source: self.source, download_best: self.download_best, download_connections: self.download_connections, download_piece_mb: self.download_piece_mb, play_in_vlc: self.play_in_vlc, arabic: self.arabic, auto_update_check: self.auto_update_check, beta_updates: self.beta_updates, last_update_check: self.last_update_check, plugins: std::mem::take(&mut self.plugins), crossfade: self.crossfade, music_engine: self.music_engine, automix: self.automix, link_auto: self.link_auto, cross_ears: self.cross_ears, lyrics_translation: self.lyrics_translation, lyrics_font: self.lyrics_font, skip_silence: self.skip_silence, eq_preset: self.eq_preset, eq_custom: self.eq_custom, normalize: self.normalize, speed: self.speed, pitch: self.pitch, reverb: self.reverb, discord: self.discord, discord_app_id: std::mem::take(&mut self.discord_app_id), hub_share: self.hub_share, hub_name: std::mem::take(&mut self.hub_name), hub_key: std::mem::take(&mut self.hub_key), lyrics_overlay: self.lyrics_overlay, overlay_click_through: self.overlay_click_through, ui_zoom: self.ui_zoom, only_kind: std::mem::take(&mut self.only_kind), discovery: self.discovery, vocals_off: self.vocals_off, eq_by_device: std::mem::take(&mut self.eq_by_device), accent_from_cover: self.accent_from_cover, visualizer: self.visualizer, romaji: self.romaji, karaoke: self.karaoke, alarm_on: self.alarm_on, alarm_time: std::mem::take(&mut self.alarm_time), alarm_rang: std::mem::take(&mut self.alarm_rang), lastfm_key: std::mem::take(&mut self.lastfm_key), lastfm_secret: std::mem::take(&mut self.lastfm_secret), lastfm_session: std::mem::take(&mut self.lastfm_session), lastfm_user: std::mem::take(&mut self.lastfm_user), ai_provider: std::mem::take(&mut self.ai_provider), ai_model: std::mem::take(&mut self.ai_model), ai_base: std::mem::take(&mut self.ai_base), ai_kinds: self.ai_kinds, ai_up_next: self.ai_up_next, ai_picks: self.ai_picks, ytdlp_nightly: self.ytdlp_nightly, link_announce: self.link_announce, close_action: std::mem::take(&mut self.close_action), ytdlp_auto_update: self.ytdlp_auto_update, ytdlp_updated_at: self.ytdlp_updated_at, sponsorblock: self.sponsorblock, gapless: self.gapless, cache_limit_gb: self.cache_limit_gb, remote_control: self.remote_control, ..Config::default() }
+                *self = Config { theme: self.theme, gui_theme: self.gui_theme, gui_icon: self.gui_icon.take(), source: self.source, download_best: self.download_best, download_connections: self.download_connections, download_piece_mb: self.download_piece_mb, play_in_vlc: self.play_in_vlc, arabic: self.arabic, auto_update_check: self.auto_update_check, beta_updates: self.beta_updates, last_update_check: self.last_update_check, plugins: std::mem::take(&mut self.plugins), crossfade: self.crossfade, music_engine: self.music_engine, automix: self.automix, link_auto: self.link_auto, cross_ears: self.cross_ears, lyrics_translation: self.lyrics_translation, lyrics_font: self.lyrics_font, skip_silence: self.skip_silence, eq_preset: self.eq_preset, eq_custom: self.eq_custom, normalize: self.normalize, speed: self.speed, pitch: self.pitch, reverb: self.reverb, discord: self.discord, discord_app_id: std::mem::take(&mut self.discord_app_id), hub_share: self.hub_share, hub_name: std::mem::take(&mut self.hub_name), hub_key: std::mem::take(&mut self.hub_key), lyrics_overlay: self.lyrics_overlay, overlay_click_through: self.overlay_click_through, ui_zoom: self.ui_zoom, only_kind: std::mem::take(&mut self.only_kind), discovery: self.discovery, vocals_off: self.vocals_off, eq_by_device: std::mem::take(&mut self.eq_by_device), accent_from_cover: self.accent_from_cover, visualizer: self.visualizer, romaji: self.romaji, karaoke: self.karaoke, alarm_on: self.alarm_on, alarm_time: std::mem::take(&mut self.alarm_time), alarm_rang: std::mem::take(&mut self.alarm_rang), lastfm_key: std::mem::take(&mut self.lastfm_key), lastfm_secret: std::mem::take(&mut self.lastfm_secret), lastfm_session: std::mem::take(&mut self.lastfm_session), lastfm_user: std::mem::take(&mut self.lastfm_user), ai_provider: std::mem::take(&mut self.ai_provider), ai_model: std::mem::take(&mut self.ai_model), ai_base: std::mem::take(&mut self.ai_base), ai_kinds: self.ai_kinds, ai_up_next: self.ai_up_next, ai_picks: self.ai_picks, ytdlp_nightly: self.ytdlp_nightly, link_announce: self.link_announce, close_action: std::mem::take(&mut self.close_action), ytdlp_auto_update: self.ytdlp_auto_update, ytdlp_updated_at: self.ytdlp_updated_at, sponsorblock: self.sponsorblock, gapless: self.gapless, cache_limit_gb: self.cache_limit_gb, remote_control: self.remote_control, my_theme: self.my_theme.take(), border: self.border, nerd_icons: self.nerd_icons, term_keys: std::mem::take(&mut self.term_keys), shortcuts: std::mem::take(&mut self.shortcuts), ..Config::default() }
             }
         }
     }
@@ -926,6 +1141,37 @@ fn path() -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_swap_and_map_back() {
+        let mut c = Config::default();
+        assert_eq!(c.term_key_press('n'), Some('n'));
+        // "next" takes "p": "previous" gets "n", so no key is lost.
+        c.rebind_term_key("next", 'p');
+        assert_eq!((c.term_key("next"), c.term_key("previous")), ('p', 'n'));
+        assert_eq!(c.term_key_press('p'), Some('n'));
+        assert_eq!(c.term_key_press('n'), Some('p'));
+        // A key no action has passes through; back on the defaults, nothing is kept.
+        assert_eq!(c.term_key_press('x'), Some('x'));
+        c.rebind_term_key("next", 'n');
+        assert!(c.term_keys.is_empty());
+        // A default key moved to an unused key does nothing any more.
+        c.rebind_term_key("like", 'x');
+        assert_eq!(c.term_key_press('l'), None);
+        assert_eq!(c.term_key_press('x'), Some('l'));
+    }
+
+    #[test]
+    fn my_theme_colors() {
+        assert_eq!(to_hex(from_hex("#FF0033").unwrap()), "#ff0033");
+        assert_eq!(from_hex("#12345"), None);
+        assert_eq!(turn_hue("#ff0000", 120.0), "#00ff00");
+        assert_eq!(turn_hue("#808080", 90.0), "#808080");
+        let mut c = Config::default();
+        c.my_theme = Some(MyTheme::from_theme(&c.theme()));
+        c.theme = all_themes().len();
+        assert_eq!(c.theme().name, "My theme");
+    }
 
     #[test]
     fn cycles_and_round_trips() {

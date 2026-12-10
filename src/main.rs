@@ -77,6 +77,8 @@ enum Input {
     DownloadCount,
     /// Video plugin: a link from YouTube or any site to download.
     Link,
+    /// Settings > Edit theme colors: "#rrggbb" for the chosen color.
+    ThemeColor,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -268,6 +270,11 @@ struct App {
     config: Config,
     /// Selected row while the settings screen is open.
     settings: Option<usize>,
+    /// Settings > Edit theme colors open, on this color.
+    theme_edit: Option<usize>,
+    /// Settings > Keys open, on this action; `keys_wait` = the next key press becomes its key.
+    keys_edit: Option<usize>,
+    keys_wait: bool,
     /// Selected row while the add-to-playlist picker is open.
     picker: Option<usize>,
     /// Selected row while the song menu is open, and the song it's for.
@@ -352,6 +359,9 @@ impl App {
             areas: ui::Areas::default(),
             config: Config::default(),
             settings: None,
+            theme_edit: None,
+            keys_edit: None,
+            keys_wait: false,
             picker: None,
             song_menu: None,
             menu_song: None,
@@ -881,6 +891,14 @@ impl App {
             }
             return true;
         }
+        if let Some(sel) = self.keys_edit {
+            self.keys_key(sel, k.code);
+            return true;
+        }
+        if let Some(sel) = self.theme_edit {
+            self.theme_key(sel, k.code);
+            return true;
+        }
         if let Some(sel) = self.settings {
             self.settings_key(sel, k.code);
             return true;
@@ -937,6 +955,14 @@ impl App {
             return true;
         }
 
+        // Keys changed in Settings > Keys: the match below sees each action's default key.
+        let k = match k.code {
+            KeyCode::Char(c) => match self.config.term_key_press(c) {
+                Some(c) => KeyEvent { code: KeyCode::Char(c), ..k },
+                None => return true,
+            },
+            _ => k,
+        };
         match k.code {
             KeyCode::Char('q') => return false,
             KeyCode::Char('/') => {
@@ -1082,6 +1108,16 @@ impl App {
             }
             return;
         }
+        if input == Input::ThemeColor {
+            let (Some(sel), Some(mine)) = (self.theme_edit, self.config.my_theme.as_mut()) else { return };
+            match rymplayer::config::from_hex(&text) {
+                Some(c) => mine.colors[sel] = rymplayer::config::to_hex(c),
+                None if text.is_empty() && sel == 2 => mine.colors[sel].clear(),
+                None => self.status = tr("Write the color as #rrggbb").into(),
+            }
+            self.config.save();
+            return;
+        }
         if input == Input::DownloadCount {
             self.download_all(text.parse::<usize>().ok().filter(|n| *n > 0).unwrap_or(5000));
             return;
@@ -1137,7 +1173,7 @@ impl App {
                     Event::Tracks(Page::Search, s(r))
                 });
             }
-            Input::DownloadCount | Input::Link => {}
+            Input::DownloadCount | Input::Link | Input::ThemeColor => {}
             Input::SaveQueue => {
                 let Some(api) = self.api.clone() else { return };
                 let from = self.q.current.unwrap_or(0);
@@ -1390,7 +1426,80 @@ impl App {
         }
     }
 
+    /// Settings > Edit theme colors: ↑↓ a color, ←→ turns its hue, Enter types it, Del clears it.
+    fn theme_key(&mut self, sel: usize, code: KeyCode) {
+        let last = rymplayer::config::MY_SLOTS.len() - 1;
+        let Some(mine) = self.config.my_theme.as_mut() else {
+            self.theme_edit = None;
+            return;
+        };
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') => self.theme_edit = None,
+            KeyCode::Up | KeyCode::Char('k') => self.theme_edit = Some(sel.saturating_sub(1)),
+            KeyCode::Down | KeyCode::Char('j') => self.theme_edit = Some((sel + 1).min(last)),
+            KeyCode::Left | KeyCode::Right => {
+                let turn = if code == KeyCode::Left { -10.0 } else { 10.0 };
+                mine.colors[sel] = rymplayer::config::turn_hue(&mine.colors[sel], turn);
+            }
+            KeyCode::Enter => {
+                self.buffer = mine.colors[sel].clone();
+                self.input = Some(Input::ThemeColor);
+            }
+            // Only the background may be empty (the terminal's own).
+            KeyCode::Delete | KeyCode::Backspace if sel == 2 => mine.colors[sel].clear(),
+            _ => {}
+        }
+        self.config.save();
+    }
+
+    /// Settings > Keys: ↑↓ an action, Enter then the new key, Del puts the default back.
+    fn keys_key(&mut self, sel: usize, code: KeyCode) {
+        let actions = rymplayer::config::TERM_ACTIONS;
+        if self.keys_wait {
+            self.keys_wait = false;
+            if let KeyCode::Char(c) = code {
+                // Keys with their own job outside the list (seek digits, video, queue, speed...).
+                if rymplayer::config::TERM_RESERVED.contains(c) {
+                    self.status = format!("{} {c}", tr("This key already does something else:"));
+                    return;
+                }
+                self.config.rebind_term_key(actions[sel].id, c);
+                self.config.save();
+            }
+            return;
+        }
+        match code {
+            KeyCode::Esc => self.keys_edit = None,
+            KeyCode::Up => self.keys_edit = Some(sel.saturating_sub(1)),
+            KeyCode::Down => self.keys_edit = Some((sel + 1).min(actions.len() - 1)),
+            KeyCode::Enter => self.keys_wait = true,
+            KeyCode::Delete | KeyCode::Backspace => {
+                self.config.rebind_term_key(actions[sel].id, actions[sel].default);
+                self.config.save();
+            }
+            _ => {}
+        }
+    }
+
     fn change_setting(&mut self, i: usize, step: i32) {
+        use rymplayer::config::Setting;
+        match SETTINGS[i] {
+            Setting::EditTheme => {
+                // Starts from the theme in use, and "My theme" becomes the one in use.
+                if self.config.my_theme.is_none() {
+                    self.config.my_theme = Some(rymplayer::config::MyTheme::from_theme(&self.config.theme()));
+                }
+                self.config.theme = rymplayer::config::all_themes().len();
+                self.config.save();
+                self.theme_edit = Some(0);
+                return;
+            }
+            Setting::Keys => {
+                self.keys_edit = Some(0);
+                return;
+            }
+            _ => {}
+        }
         self.config.change(SETTINGS[i], step);
         // The EQ changed by hand: it's this output device's from now on.
         if SETTINGS[i] == rymplayer::config::Setting::Equalizer {
@@ -1624,6 +1733,10 @@ impl App {
         let inside = |r: ratatui::layout::Rect| {
             m.column >= r.x && m.column < r.x + r.width && m.row >= r.y && m.row < r.y + r.height
         };
+        // The theme editor and keys page are keys only; the settings rows under them mustn't take clicks.
+        if self.theme_edit.is_some() || self.keys_edit.is_some() {
+            return;
+        }
         if m.kind == MouseEventKind::Down(MouseButton::Left) {
             // Popups are drawn last, so their buttons are at the end and win.
             if let Some((_, click)) = a.buttons.iter().rev().find(|(r, _)| inside(*r)) {

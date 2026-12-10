@@ -9,7 +9,8 @@ use ratatui::widgets::{
 };
 
 use crate::api::Link;
-use crate::config::{BarPlace, Config, LyricsPlace, SETTINGS, Side, Theme};
+use crate::config::{BarPlace, Border, Config, LyricsPlace, MY_SLOTS, SETTINGS, Side, TERM_ACTIONS, Theme};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use crate::{App, Focus, Input, Mode, NavItem, Page, fmt_time, lyrics};
 use rymplayer::i18n;
 
@@ -77,14 +78,32 @@ fn cursor_style(th: &Theme, focused: bool) -> Style {
 }
 
 fn pane(th: &Theme, title: &str, focused: bool) -> Block<'static> {
+    let kind = match BORDER.load(Ordering::Relaxed) {
+        x if x == Border::Plain as u8 => Some(BorderType::Plain),
+        x if x == Border::Double as u8 => Some(BorderType::Double),
+        x if x == Border::Thick as u8 => Some(BorderType::Thick),
+        x if x == Border::None as u8 => None,
+        _ => Some(BorderType::Rounded),
+    };
     Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .borders(if kind.is_some() { Borders::ALL } else { Borders::NONE })
+        .border_type(kind.unwrap_or(BorderType::Plain))
         .border_style(Style::new().fg(if focused { th.focus } else { th.faint }))
         .title(Span::styled(format!(" {} ", show(title)), Style::new().fg(th.text).bold()))
 }
 
+/// The panes' frame and the symbols, set from the settings at each draw (one thread draws).
+static BORDER: AtomicU8 = AtomicU8::new(0);
+static NERD: AtomicBool = AtomicBool::new(false);
+
+/// A symbol: the plain one, or the Nerd Font one when the setting is on.
+fn ic(plain: &'static str, nerd: &'static str) -> &'static str {
+    if NERD.load(Ordering::Relaxed) { nerd } else { plain }
+}
+
 pub fn draw(f: &mut Frame, app: &mut App) {
+    BORDER.store(app.config.border as u8, Ordering::Relaxed);
+    NERD.store(app.config.nerd_icons, Ordering::Relaxed);
     if let Some(bg) = app.config.theme().bg {
         f.render_widget(Block::default().style(Style::new().bg(bg)), f.area());
     }
@@ -95,7 +114,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 }
 
 fn draw_login(f: &mut Frame, app: &App) {
-    let th = app.config.theme();
+    let th = &app.config.theme();
     let area = centered(f.area(), 64, 14);
     let key = |k: &'static str| format!("  {k} ").fg(th.accent).bold();
     let mut lines = vec![
@@ -122,7 +141,7 @@ fn draw_login(f: &mut Frame, app: &App) {
 }
 
 fn draw_main(f: &mut Frame, app: &mut App) {
-    let th = app.config.theme();
+    let th = &app.config.theme();
     let cfg = app.config.clone();
     app.areas.buttons.clear();
     app.areas.popup = Rect::default();
@@ -183,6 +202,12 @@ fn draw_main(f: &mut Frame, app: &mut App) {
     draw_bar(f, app, th, bar);
     if let Some(sel) = app.settings {
         draw_settings(f, app, th, sel);
+    }
+    if let Some(sel) = app.theme_edit {
+        draw_theme_edit(f, app, th, sel);
+    }
+    if let Some(sel) = app.keys_edit {
+        draw_keys(f, app, th, sel);
     }
     if let Some(sel) = app.picker {
         draw_picker(f, app, th, sel);
@@ -358,12 +383,12 @@ fn draw_nav(f: &mut Frame, app: &mut App, th: &Theme, area: Rect) {
         .nav
         .iter()
         .map(|item| match item {
-            NavItem::ForYou => ListItem::new(Line::from(vec!["★ ".fg(th.accent), t("For you").fg(th.text)])),
-            NavItem::History => ListItem::new(Line::from(vec!["⏱ ".fg(th.accent), t("History").fg(th.text)])),
-            NavItem::Local => ListItem::new(Line::from(vec!["♫ ".fg(th.accent), t("On this device").fg(th.text)])),
+            NavItem::ForYou => ListItem::new(Line::from(vec![ic("★ ", "\u{f005} ").fg(th.accent), t("For you").fg(th.text)])),
+            NavItem::History => ListItem::new(Line::from(vec![ic("⏱ ", "\u{f017} ").fg(th.accent), t("History").fg(th.text)])),
+            NavItem::Local => ListItem::new(Line::from(vec![ic("♫ ", "\u{f108} ").fg(th.accent), t("On this device").fg(th.text)])),
             NavItem::NewPlaylist => ListItem::new(Line::from(vec!["＋ ".fg(th.accent), t("New playlist").fg(th.dim)])),
             NavItem::Playlist(p) if p.id == crate::api::LIKED_ID => {
-                ListItem::new(Line::from(vec!["♥ ".fg(th.accent), t("Liked songs").fg(th.text)]))
+                ListItem::new(Line::from(vec![ic("♥ ", "\u{f004} ").fg(th.accent), t("Liked songs").fg(th.text)]))
             }
             NavItem::Playlist(p) => ListItem::new(show(&p.title).fg(th.text)),
         })
@@ -372,7 +397,7 @@ fn draw_nav(f: &mut Frame, app: &mut App, th: &Theme, area: Rect) {
     let list = List::new(items)
         .block(pane(th, i18n::tr("Library"), focused))
         .highlight_style(cursor_style(th, focused))
-        .highlight_symbol(if focused { "▶ " } else { "› " })
+        .highlight_symbol(if focused { ic("▶ ", "\u{f054} ") } else { "› " })
         .highlight_spacing(HighlightSpacing::Always);
     f.render_stateful_widget(list, area, &mut app.nav_state);
 }
@@ -386,7 +411,7 @@ fn draw_tracks(f: &mut Frame, app: &mut App, th: &Theme, area: Rect) {
         .map(|(i, t)| {
             let is_current = playing.as_deref() == Some(t.video_id.as_str());
             let title_style = if is_current { Style::new().fg(th.accent).bold() } else { Style::new().fg(th.text) };
-            let mark = if app.liked.contains(&t.video_id) { "♥" } else { "" };
+            let mark = if app.liked.contains(&t.video_id) { ic("♥", "\u{f004}") } else { "" };
             // Home feed rows that open something show what they are instead of a length.
             let time = match &t.link {
                 Some(Link::Playlist(_)) => "list".to_string(),
@@ -396,7 +421,7 @@ fn draw_tracks(f: &mut Frame, app: &mut App, th: &Theme, area: Rect) {
             };
             Row::new(vec![
                 if is_current {
-                    Cell::from("♪").fg(th.accent).bold()
+                    Cell::from(ic("♪", "\u{f001}")).fg(th.accent).bold()
                 } else {
                     Cell::from(format!("{}", i + 1)).fg(th.dim)
                 },
@@ -437,7 +462,7 @@ fn draw_tracks(f: &mut Frame, app: &mut App, th: &Theme, area: Rect) {
         .block(block)
         .column_spacing(1)
         .row_highlight_style(cursor_style(th, focused))
-        .highlight_symbol(if focused { "▶ " } else { "› " })
+        .highlight_symbol(if focused { ic("▶ ", "\u{f054} ") } else { "› " })
         .highlight_spacing(HighlightSpacing::Always);
     f.render_stateful_widget(table, area, &mut app.track_state);
 }
@@ -513,9 +538,9 @@ fn draw_bar(f: &mut Frame, app: &mut App, th: &Theme, area: Rect) {
     let icon = if app.loading {
         "…"
     } else if app.is_playing() {
-        "▶"
+        ic("▶", "\u{f04b}")
     } else {
-        "⏸"
+        ic("⏸", "\u{f04c}")
     };
     let mut spans = match app.now_playing() {
         Some(t) => vec![
@@ -529,7 +554,7 @@ fn draw_bar(f: &mut Frame, app: &mut App, th: &Theme, area: Rect) {
     if let Some(t) = app.now_playing()
         && app.liked.contains(&t.video_id)
     {
-        spans.push("  ♥".fg(th.accent));
+        spans.push(format!("  {}", ic("♥", "\u{f004}")).fg(th.accent));
     }
     if app.loading {
         spans.push(format!("  {}", t("downloading...")).fg(th.dim));
@@ -555,7 +580,7 @@ fn draw_bar(f: &mut Frame, app: &mut App, th: &Theme, area: Rect) {
     }
     let vol = format!("{} {:.0}%", t("vol"), app.volume * 100.0);
     let keys = [
-        ("space", "pause"),
+        (" ", "pause"),
         ("n/p", "next/prev"),
         ("←→ 0-9", "seek"),
         ("+/-", vol.as_str()),
@@ -584,6 +609,17 @@ fn draw_bar(f: &mut Frame, app: &mut App, th: &Theme, area: Rect) {
     ];
     let mut help_spans = Vec::new();
     for (k, v) in keys {
+        // A changed key shows as itself ("n/p" with next on "j": "j/p").
+        // "/" (search) is a key itself, not two halves.
+        let parts: Vec<&str> = if k.chars().count() == 1 { vec![k] } else { k.split('/').collect() };
+        let k: String = parts
+            .into_iter()
+            .map(|part| match part.chars().collect::<Vec<_>>()[..] {
+                [c] => TERM_ACTIONS.iter().find(|a| a.default == c).map_or(part.to_string(), |a| key_name(app.config.term_key(a.id))),
+                _ => part.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("/");
         let v = if v == vol { vol.clone() } else { show(i18n::tr(word(v))) };
         help_spans.push(format!(" {k} ").fg(th.accent));
         help_spans.push(format!("{v} ").fg(th.dim));
@@ -603,8 +639,9 @@ fn draw_settings(f: &mut Frame, app: &mut App, th: &Theme, sel: usize) {
 
     // Theme swatches across the top: the accents of every theme, current one marked.
     let mut swatch = vec![" ".into()];
-    for (i, t) in crate::config::all_themes().iter().enumerate() {
-        let mark = if i == app.config.theme { "◆" } else { "●" };
+    let mine = app.config.my_theme.as_ref().map(|m| m.theme());
+    for (i, t) in crate::config::all_themes().iter().chain(mine.iter()).enumerate() {
+        let mark = if i == app.config.theme.min(app.config.theme_count() - 1) { "◆" } else { "●" };
         swatch.push(format!("{mark} ").fg(t.accent));
     }
     f.render_widget(Paragraph::new(Line::from(swatch)), Rect::new(inner.x, inner.y, inner.width, 1));
@@ -626,6 +663,62 @@ fn draw_settings(f: &mut Frame, app: &mut App, th: &Theme, sel: usize) {
         let style = if selected { cursor_style(th, true) } else { Style::new() };
         f.render_widget(Paragraph::new(line).style(style), r);
         app.areas.buttons.push((r, Click::Setting(i)));
+    }
+}
+
+/// A key as the hints and the keys page write it.
+pub fn key_name(c: char) -> String {
+    if c == ' ' { t("space") } else { c.to_string() }
+}
+
+/// Settings > Edit theme colors: each color of "My theme", its swatch and "#rrggbb".
+fn draw_theme_edit(f: &mut Frame, app: &mut App, th: &Theme, sel: usize) {
+    let area = centered(f.area(), 62, MY_SLOTS.len() as u16 + 4);
+    popup_bg(f, th, area);
+    let block = pane(th, i18n::tr("My theme"), true)
+        .title_bottom(Line::from(format!(" {} ", t("↑↓ choose  ←→ color  Enter type #rrggbb  Del none  Esc done")).fg(th.dim)));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    app.areas.popup = area;
+    let Some(mine) = app.config.my_theme.clone() else { return };
+    for (i, slot) in MY_SLOTS.iter().enumerate() {
+        let r = Rect::new(inner.x, inner.y + 1 + i as u16, inner.width, 1);
+        let hex = &mine.colors[i];
+        let swatch = match crate::config::from_hex(hex) {
+            Some(c) => "████".fg(c),
+            None => "····".fg(th.faint),
+        };
+        let value = if hex.is_empty() { t("the terminal's own") } else { hex.clone() };
+        let line = Line::from(vec![format!(" {:<34}", show(i18n::tr(slot))).fg(th.text), swatch, format!("  {value}").fg(th.accent)]);
+        let style = if i == sel { cursor_style(th, true) } else { Style::new() };
+        f.render_widget(Paragraph::new(line).style(style), r);
+    }
+    if app.input == Some(Input::ThemeColor) {
+        let area = centered(f.area(), 40, 3);
+        popup_bg(f, th, area);
+        f.render_widget(typed(app, th).block(pane(th, i18n::tr("Color #rrggbb (Enter / Esc)"), true)), area);
+    }
+}
+
+/// Settings > Keys: every action and its key; Enter waits for the new one.
+fn draw_keys(f: &mut Frame, app: &mut App, th: &Theme, sel: usize) {
+    let h = (TERM_ACTIONS.len() as u16 + 4).min(f.area().height);
+    let area = centered(f.area(), 56, h);
+    popup_bg(f, th, area);
+    let hint = if app.keys_wait { t("Press the new key (Esc cancels)") } else { t("↑↓ choose  Enter change  Del default  Esc done") };
+    let block = pane(th, i18n::tr("Keys"), true).title_bottom(Line::from(format!(" {hint} ").fg(th.dim)));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    app.areas.popup = area;
+    let rows = inner.height.saturating_sub(1).max(1) as usize;
+    let first = sel.saturating_sub(rows - 1);
+    for (i, a) in TERM_ACTIONS.iter().enumerate().skip(first).take(rows) {
+        let r = Rect::new(inner.x, inner.y + 1 + (i - first) as u16, inner.width, 1);
+        let key = if i == sel && app.keys_wait { "…".to_string() } else { key_name(app.config.term_key(a.id)) };
+        let changed = app.config.term_keys.contains_key(a.id);
+        let line = Line::from(vec![format!(" {:<34}", show(i18n::tr(a.name))).fg(th.text), key.fg(if changed { th.accent } else { th.dim }).bold()]);
+        let style = if i == sel { cursor_style(th, true) } else { Style::new() };
+        f.render_widget(Paragraph::new(line).style(style), r);
     }
 }
 
