@@ -766,6 +766,7 @@ fn build(ui: &AppWindow, config: Config) -> Shared {
     paint(&ui.global::<Theme>(), current_colors(&config).as_ref());
     ui.global::<Theme>().set_aurora(config.aurora);
     ui.global::<Theme>().set_vinyl(config.vinyl);
+    ui.global::<Ui>().set_calm(config.less_motion);
     ui.global::<Ui>().set_rtl(config.arabic);
     app.set_karaoke(config.karaoke);
     app.set_queue(ModelRc::from(m.queue.clone()));
@@ -2162,6 +2163,7 @@ fn fill_settings(st: &Shared) {
         choice("palette", "Colors", if c.palette.is_empty() { t("The layout's own") } else { c.palette.clone() }),
         switch("aurora", "Liquid Aurora", "The cover's colors move behind everything with the bass", c.aurora),
         switch("vinyl", "Vinyl record", "The cover turns like a record: faster with Nightcore, slower with Slowed", c.vinyl),
+        switch("less-motion", "Less motion", "No moving backgrounds, turning record or needles, and instant transitions", c.less_motion),
         choice("glass-blur", "Glass blur", format!("{}", c.glass_blur.round())),
         // Windows: its own glass (Mica / Acrylic) behind the window. Linux: the window goes
         // see-through and the desktop shows behind it (the compositor draws it).
@@ -2395,6 +2397,7 @@ fn set_toggle(st: &Shared, id: &str, on: bool) {
             "ram-weekly" if !on => c.ram_weekly_reset = false,
             "ram-weekly" => {}
             "vinyl" => c.vinyl = on,
+            "less-motion" => c.less_motion = on,
             "visualizer" => c.visualizer = on,
             "arabic" => c.arabic = on,
             "automix" => c.automix = on,
@@ -2476,6 +2479,17 @@ fn set_toggle(st: &Shared, id: &str, on: bool) {
             if let Some(ui) = st.borrow().ui.upgrade() {
                 ui.global::<Theme>().set_vinyl(on);
             }
+        }
+        "less-motion" => {
+            if let Some(ui) = st.borrow().ui.upgrade() {
+                ui.global::<Ui>().set_calm(on);
+                // Still where the motion stopped: the pulse and the needles at rest.
+                let t = ui.global::<Theme>();
+                t.set_energy(0.0);
+                t.set_vu_l(0.0);
+                t.set_vu_r(0.0);
+            }
+            animations(st);
         }
         "romaji" | "translate" => {
             let l = st.borrow().lyrics.clone();
@@ -3017,7 +3031,7 @@ fn animations(st: &Shared) {
             let t = ui.global::<Theme>();
             t.get_falling() || t.get_vinyl() || t.get_vu()
         });
-        (playing, wants && !unseen(window.as_ref()), smooth, s.config.fps_cap, s.config.perf_badge)
+        (playing, wants && !unseen(window.as_ref()) && !s.config.less_motion, smooth, s.config.fps_cap, s.config.perf_badge)
     };
     let covered = unseen(st.borrow().ui.upgrade().as_ref());
     let saving = st.borrow().saving;
@@ -5028,7 +5042,7 @@ fn extras(st: &Shared) {
         let clock = s.clock_every.is_some();
         // The heartbeat (Remorse) beats with the bass like Liquid Aurora.
         let (aurora, vu) = (theme.get_aurora() || theme.get_heartbeat() || theme.get_falling(), theme.get_vu());
-        if aurora || vu {
+        if (aurora || vu) && !s.config.less_motion {
             let (bass, left, right) = if playing { s.audio.as_ref().map(Audio::bands).unwrap_or_default() } else { (0.0, 0.0, 0.0) };
             if aurora {
                 s.bass_peak = (s.bass_peak * 0.995).max(bass).max(0.01);
