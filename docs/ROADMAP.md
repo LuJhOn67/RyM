@@ -6,15 +6,13 @@ Features planned next, in the order suggested. What's already out is under "Ship
 - [ ] **Arabic lyrics translation:** an Arabic line under each line of any song (English, Turkish, Korean...), not only English under Japanese. Decided: only the lyrics sites' own human translations (Musixmatch, Genius Arabic Translations), no machine translation, so a song is never mangled; songs without one show none. Fewer songs get one.
 
 ## Strong
-- [ ] **Listening party:** a room code; whoever joins hears the same song at the same second, from anywhere. Builds on Play along. Big, needs a small relay server.
+- [ ] **Listening party:** a room code opens a link between two RyMs over the internet; whatever either one plays shows and plays on the other, at the same second. Builds on Play along (which needs the same Wi-Fi and account). Needs a relay.
 
 ## Nice
 - [ ] **Workout mode:** songs at a chosen BPM (the automix already measures it). Medium.
 
 ## Later
-- [ ] Chromecast and DLNA.
 - [ ] macOS build (needs the `workflow` permission on GitHub).
-- [ ] Wear OS.
 
 ## Upkeep
 - [ ] Split `src/bin/slint/main.rs` and `src/bin/gtk/main.rs` by page.
