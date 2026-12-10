@@ -3,7 +3,7 @@
 # RyM
 
 **An ad-free YouTube Music player for Windows, Linux and Android, written in Rust.**
-Your own account and library, synced lyrics, smart suggestions, twelve color themes, and a sound
+Your own account and library, synced lyrics, smart suggestions, eight color themes, and a sound
 engine that mixes songs like a DJ.
 
 [**العربية**](#بالعربية) · [**Download**](../../releases/latest) · [**Discord**](https://discord.gg/MruRQzuSrd) · [Screenshots](#screenshots) · [Build](#build)
@@ -16,7 +16,7 @@ engine that mixes songs like a DJ.
 
 | App | Platform | What it is |
 |---|---|---|
-| **RyM Slint** | Windows, Linux | The main window app: the playing song beside Up next, similar songs and the artist's songs. Five layouts (Dusk, Noir, Flow, Top, Side), twelve color themes and Liquid Glass. |
+| **RyM Slint** | Windows, Linux | The main window app: the playing song beside Up next, similar songs and the artist's songs. Five layouts (Dusk, Noir, Flow, Top, Side), eight color themes and Liquid Glass. |
 | **RyM for Android** | Android 10+ | The phone app (Kotlin, Jetpack Compose), in `android/`. |
 | **RyM GTK** | Linux | A GTK 4 window app, with the same color themes. |
 | **RyM** | Windows, Linux | The same player in the terminal. |
@@ -40,17 +40,15 @@ settings and plugins.
 |---|---|
 | ![Lyrics](docs/screenshots/slint-lyrics.jpg) | ![Home](docs/screenshots/slint-home.jpg) |
 
-### The twelve color themes
+### The eight color themes
 
 | OLED Black | Frosted Glass | Tactical Beige |
 |---|---|---|
 | ![OLED Black](docs/screenshots/theme-oled-black.jpg) | ![Frosted Glass](docs/screenshots/theme-frosted-glass.jpg) | ![Tactical Beige](docs/screenshots/theme-tactical-beige.jpg) |
-| **Stellar Neon** | **Dot Matrix** | **Hi-Fi Rack** |
-| ![Stellar Neon](docs/screenshots/theme-stellar-neon.jpg) | ![Dot Matrix](docs/screenshots/theme-dot-matrix.jpg) | ![Hi-Fi Rack](docs/screenshots/theme-hi-fi-rack.jpg) |
-| **Cyber HUD** | **Lo-Fi Rain** | **Aqua Glass** |
-| ![Cyber HUD](docs/screenshots/theme-cyber-hud.jpg) | ![Lo-Fi Rain](docs/screenshots/theme-lo-fi-rain.jpg) | ![Aqua Glass](docs/screenshots/theme-aqua-glass.jpg) |
-| **Manga Ink** | **Tactical Olive** | **Ashen Remorse** |
-| ![Manga Ink](docs/screenshots/theme-manga-ink.jpg) | ![Tactical Olive](docs/screenshots/theme-tactical-olive.jpg) | ![Ashen Remorse](docs/screenshots/theme-remorse.jpg) |
+| **Stellar Neon** | **Lo-Fi Rain** | **Aqua Glass** |
+| ![Stellar Neon](docs/screenshots/theme-stellar-neon.jpg) | ![Lo-Fi Rain](docs/screenshots/theme-lo-fi-rain.jpg) | ![Aqua Glass](docs/screenshots/theme-aqua-glass.jpg) |
+| **Manga Ink** | **Ashen Remorse** | |
+| ![Manga Ink](docs/screenshots/theme-manga-ink.jpg) | ![Ashen Remorse](docs/screenshots/theme-remorse.jpg) | |
 
 ### Extras
 
@@ -60,9 +58,9 @@ settings and plugins.
 
 ### On the phone
 
-| OLED Black | Hi-Fi Rack | Dot Matrix | Lo-Fi Rain |
+| OLED Black | Lo-Fi Rain | | |
 |---|---|---|---|
-| ![](docs/screenshots/phone-player-oled-black.jpg) | ![](docs/screenshots/phone-player-hi-fi-rack.jpg) | ![](docs/screenshots/phone-player-dot-matrix.jpg) | ![](docs/screenshots/phone-player-lo-fi-rain.jpg) |
+| ![](docs/screenshots/phone-player-oled-black.jpg) | ![](docs/screenshots/phone-player-lo-fi-rain.jpg) | | |
 | **Frosted Glass** | **Vinyl record** | **Liquid Aurora** | **Search, Aqua Glass** |
 | ![](docs/screenshots/phone-player-frosted-glass.jpg) | ![](docs/screenshots/phone-player-vinyl.jpg) | ![](docs/screenshots/phone-player-aurora.jpg) | ![](docs/screenshots/phone-search-aqua-glass.jpg) |
 
@@ -97,13 +95,13 @@ settings and plugins.
 - Plays songs as YouTube sends them (Opus first, the best format it has), with no re-encoding.
 
 **Looks**
-- Five layouts on the PC (Dusk, Noir, Flow, Top, Side) and **twelve color themes**: OLED Black, Frosted Glass, Tactical Beige, Stellar Neon, Dot Matrix, Hi-Fi Rack, Cyber HUD, Lo-Fi Rain, Aqua Glass, Manga Ink, Tactical Olive and Ashen Remorse. The phone has nine of them (all but Tactical Beige, Cyber HUD and Manga Ink).
+- Five layouts on the PC (Dusk, Noir, Flow, Top, Side) and eight color themes: OLED Black, Frosted Glass, Tactical Beige, Stellar Neon, Lo-Fi Rain, Aqua Glass, Manga Ink and Ashen Remorse. The phone has six of them (all but Tactical Beige and Manga Ink).
 - **Liquid Glass** (PC and phone): see-through glass tinted by the cover, with a lit rim, over the blurred cover; on the panels only or everywhere. On Windows 11 it works with Windows' own Acrylic; on the phone the blur is real on Android 12 and newer.
 - **RyM Material** on the phone: Material You colors from your wallpaper, the song's cover or a color you pick; light, dark or like the phone; Tonal, Vibrant or Greys, and pure black.
 - **RyM Expressive** on the phone: RyM Material's colors with rounder, bolder shapes: a floating tab bar, recent songs as tinted pills and a week of listening on Home, and a player in the cover's colors with big rounded buttons.
 - **Liquid Aurora**: the cover's four main colors glow behind everything and pulse with the bass.
 - **Vinyl record**: the cover turns like a record, faster with Nightcore and slower with Slowed.
-- Needle meters (Hi-Fi Rack), dot-matrix digits (Dot Matrix), frosted glass over the cover, and glowing frames in the cover's color.
+- Frosted glass over the cover, and glowing frames in the cover's color.
 - Themes travel as `.json` files: export one on the PC and import it on the phone, or the other way round.
 - English and Arabic: short modern Arabic, proper Arabic plurals, Western digits, and the layout right to left while the seekbar, time and playback buttons stay left to right. On Windows the title bar follows the system's light or dark mode.
 
@@ -118,7 +116,7 @@ settings and plugins.
   - **Update parsers:** brings yt-dlp and ytmusicapi to their newest and clears saved answers.
 - On the PC it runs on your Python and installs ytmusicapi by itself the first time. On the phone it comes with the app, and Auto asks the built-in engine first: ytmusicapi (Python) starts only when that fails, which saves memory and battery.
 
-**Your sign-in stays yours**
+**Sign-in security**
 - **Windows:** your Google sign-in is encrypted with DPAPI, tied to your Windows account. Copied to another PC or opened from another Windows account, it can't be read.
 - **Android:** it's encrypted with a key kept in the Android Keystore, which never leaves the phone.
 - **Linux:** the file is readable only by your user.
@@ -215,7 +213,7 @@ cd android && ./gradlew assembleRelease                                         
 ## بالعربية
 
 **RyM** مشغّل لـ YouTube Music بلا إعلانات، يعمل على ويندوز ولينكس وأندرويد، ومكتوب بلغة Rust. يتيح لك
-حسابك ومكتبتك، وكلمات أغانٍ متزامنة، واقتراحات ذكية، واثني عشر ثيمًا لونيًا، ومحرّك صوت يدمج الأغاني
+حسابك ومكتبتك، وكلمات أغانٍ متزامنة، واقتراحات ذكية، وثمانية ثيمات لونية، ومحرّك صوت يدمج الأغاني
 كما يفعل منسّقو الموسيقى. ويضمّ أيضًا تشغيلًا بلا فواصل بين الأغاني، وLast.fm، و«الموسيقى المتصلة» التي تنقل
 الأغنية بين الهاتف والحاسوب.
 
@@ -225,7 +223,7 @@ cd android && ./gradlew assembleRelease                                         
 
 | التطبيق | النظام | الوصف |
 |---|---|---|
-| **RyM Slint** | ويندوز، لينكس | التطبيق الرئيسي: الأغنية الحالية بجانب قائمة «التالي» والأغاني المشابهة وأغاني الفنان نفسه، بخمس واجهات (Dusk وNoir وFlow وTop وSide) واثني عشر ثيمًا لونيًا وLiquid Glass. |
+| **RyM Slint** | ويندوز، لينكس | التطبيق الرئيسي: الأغنية الحالية بجانب قائمة «التالي» والأغاني المشابهة وأغاني الفنان نفسه، بخمس واجهات (Dusk وNoir وFlow وTop وSide) وثمانية ثيمات لونية وLiquid Glass. |
 | **RyM للهاتف** | أندرويد 10 فأحدث | تطبيق الهاتف (Kotlin وJetpack Compose)، في مجلد `android/`. |
 | **RyM GTK** | لينكس | تطبيق نوافذ بـ GTK 4، بالثيمات اللونية نفسها. |
 | **RyM** | ويندوز، لينكس | المشغّل نفسه داخل الطرفية. |
@@ -264,13 +262,13 @@ cd android && ./gradlew assembleRelease                                         
 - يشغّل الأغاني كما يرسلها YouTube (بصيغة Opus أولًا، وهي أفضل ما يقدّمه) دون إعادة ترميز.
 
 **المظهر**
-- خمس واجهات على الحاسوب (Dusk وNoir وFlow وTop وSide)، و**اثنا عشر ثيمًا لونيًا**: OLED Black وFrosted Glass وTactical Beige وStellar Neon وDot Matrix وHi-Fi Rack وCyber HUD وLo-Fi Rain وAqua Glass وManga Ink وTactical Olive وAshen Remorse. وعلى الهاتف تسعة منها (كلها عدا Tactical Beige وCyber HUD وManga Ink).
+- خمس واجهات على الحاسوب (Dusk وNoir وFlow وTop وSide)، و**ثمانية ثيمات لونية**: OLED Black وFrosted Glass وTactical Beige وStellar Neon وLo-Fi Rain وAqua Glass وManga Ink وAshen Remorse. وعلى الهاتف ستة منها (كلها عدا Tactical Beige وManga Ink).
 - **Liquid Glass** (الحاسوب والهاتف): زجاج شفاف ملوّن بلون الغلاف، بحافة لامعة، فوق الغلاف المضبّب؛ على اللوحات فقط أو في كل مكان. على ويندوز 11 يعمل مع زجاج Acrylic من ويندوز نفسه، وعلى الهاتف الضبابية حقيقية في أندرويد 12 وأحدث.
 - **RyM Material** على الهاتف: ألوان Material You من خلفية الشاشة أو غلاف الأغنية أو لون تختاره؛ فاتح أو داكن أو مثل الهاتف؛ هادئ أو حيوي أو رمادي، وأسود خالص.
 - **RyM Expressive** على الهاتف: ألوان RyM Material بأشكال أكثر استدارة وجرأة: شريط تبويبات عائم، وآخر الأغاني كحبات ملوّنة وأسبوع من الاستماع في الرئيسية، ومشغّل بألوان الغلاف وأزرار كبيرة مدوّرة.
 - **الشفق السائل (Liquid Aurora)**: تتوهج ألوان الغلاف الأربعة الرئيسية خلف الواجهة وتنبض مع الجهير.
 - **الأسطوانة**: يدور الغلاف كأسطوانة، أسرع مع Nightcore وأبطأ مع Slowed.
-- عدّادات بإبرة (Hi-Fi Rack)، وأرقام نقطية (Dot Matrix)، وزجاج ضبابي فوق الغلاف، وإطارات متوهجة بلون الغلاف.
+- زجاج ضبابي فوق الغلاف، وإطارات متوهجة بلون الغلاف.
 - تنتقل الثيمات كملفات `.json`: صدّر ثيمًا من الحاسوب واستورده في الهاتف، أو العكس.
 - العربية والإنجليزية: عربية عصرية مختصرة، وجمع عربي صحيح، وأرقام 0-9، والواجهة من اليمين إلى اليسار مع بقاء شريط التقدّم والوقت وأزرار التشغيل من اليسار إلى اليمين. وعلى ويندوز يتبع شريط العنوان الوضع الفاتح أو الداكن للنظام.
 

@@ -7,10 +7,10 @@ import org.junit.Test
 
 class ThemesTest {
     @Test
-    fun ninePresetsWithGoodColors() {
-        // Tactical Beige, Cyber HUD and Manga Ink were taken off the phone.
-        assertEquals(9, Themes.presets.size)
-        for (gone in listOf("Tactical Beige", "Cyber HUD", "Manga Ink")) assertEquals(null, Themes.preset(gone))
+    fun sixPresetsWithGoodColors() {
+        // Tactical Beige and Manga Ink were taken off the phone; Dot Matrix, Hi-Fi Rack, Cyber HUD and Tactical Olive off everything.
+        assertEquals(6, Themes.presets.size)
+        for (gone in listOf("Tactical Beige", "Cyber HUD", "Manga Ink", "Dot Matrix", "Hi-Fi Rack", "Tactical Olive")) assertEquals(null, Themes.preset(gone))
         val remorse = Themes.preset("Remorse")!!
         assertTrue(remorse.muted && remorse.vignette && remorse.heartbeat && remorse.style == "ash")
         assertEquals("#8c2d38", remorse.accent)

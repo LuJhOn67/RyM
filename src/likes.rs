@@ -25,14 +25,14 @@ pub struct Reading {
 impl Reading {
     /// The read to do now (hand it the list read before): the whole list when it's due or nothing
     /// was read yet.
-    pub fn read(&mut self, api: crate::api::Api, before: Vec<crate::api::Track>) -> impl std::future::Future<Output = anyhow::Result<Vec<crate::api::Track>>> + Send + use<> {
+    pub fn read(&mut self, api: crate::api::Api, before: Vec<crate::api::Track>, limit: usize) -> impl std::future::Future<Output = anyhow::Result<Vec<crate::api::Track>>> + Send + use<> {
         let full = before.is_empty() || self.full_at.is_none_or(|t| t.elapsed() >= FULL_EVERY);
         if full {
             self.full_at = Some(Instant::now());
         }
         async move {
             if full {
-                return api.playlist_all(crate::api::LIKED_ID.into(), usize::MAX).await;
+                return api.playlist_all(crate::api::LIKED_ID.into(), limit).await;
             }
             let top = api.playlist_tracks(crate::api::LIKED_ID.into()).await?;
             Ok(merge_top(top, &before, |t| t.video_id.as_str()))
@@ -153,9 +153,15 @@ fn kept_path() -> std::path::PathBuf {
 /// The liked songs and the changes not shown by the account yet, kept for the next start (the
 /// hearts show at once, and a like made just before closing isn't lost).
 pub fn save(tracks: &[crate::api::Track], likes: &Likes) {
-    let kept = serde_json::json!({ "tracks": tracks, "pending": likes.pending() });
+    // Written straight from the songs: a json! copy first is 5 times slower (this runs on the window's thread).
+    #[derive(serde::Serialize)]
+    struct Kept<'a, P: serde::Serialize> {
+        tracks: &'a [crate::api::Track],
+        pending: P,
+    }
+    let Ok(kept) = serde_json::to_string(&Kept { tracks, pending: likes.pending() }) else { return };
     let _ = std::fs::create_dir_all(crate::data_dir());
-    let _ = crate::write_atomic(&kept_path(), kept.to_string());
+    let _ = crate::write_atomic(&kept_path(), kept);
 }
 
 /// What [`save`] kept: the liked songs and the changes not shown yet.
@@ -258,3 +264,4 @@ mod tests {
         assert!(!l.contains("new"));
     }
 }
+

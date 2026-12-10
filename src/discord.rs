@@ -181,3 +181,35 @@ mod play_link_tests {
         assert!(super::play_link("aaaaaaaaaaa", &"x".repeat(900), "y").len() < 512);
     }
 }
+
+#[cfg(test)]
+mod live {
+    /// Sends a song to the Discord running here for 5 seconds and says what Discord answered:
+    /// `cargo test --lib discord::live -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn discord_takes_the_song() {
+        use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
+        let mut c = DiscordIpcClient::new(crate::config::DISCORD_APP_ID);
+        println!("connect: {:?}", c.connect());
+        // The last song played, as the app sends it.
+        let t = crate::recent::tracks().into_iter().find(|t| crate::is_youtube(&t.video_id) && t.thumb.is_some()).unwrap();
+        let cover = crate::api::thumb_sized(t.thumb.as_ref().unwrap(), 512);
+        println!("cover ({} chars): {cover}", cover.len());
+        let link = super::play_link(&t.video_id, &t.title, &t.artist);
+        let now = crate::updates::now() as i64;
+        let a = super::Activity::new()
+            .activity_type(super::ActivityType::Listening)
+            .status_display_type(super::StatusDisplayType::Details)
+            .details(t.title.as_str())
+            .state(t.artist.as_str())
+            .assets(super::Assets::new().large_text(t.title.as_str()).large_image(cover.as_str()))
+            .buttons(vec![super::Button::new("Play this song", link.as_str()), super::Button::new("Get RyM", super::GET_RYM)])
+            .timestamps(super::Timestamps::new().start(now - 30).end(now + 150));
+        println!("set: {:?}", c.set_activity(a));
+        println!("answer: {:?}", c.recv());
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        println!("clear: {:?}", c.clear_activity());
+        let _ = c.close();
+    }
+}

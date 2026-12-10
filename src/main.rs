@@ -2259,7 +2259,7 @@ impl App {
         if self.logged_in() && self.likes_synced.elapsed() > SYNC_EVERY {
             self.likes_synced = Instant::now();
             if let Some(api) = self.api.clone() {
-                let read = self.likes_reading.read(api, self.liked_tracks.clone());
+                let read = self.likes_reading.read(api, self.liked_tracks.clone(), self.config.liked_limit);
                 self.spawn(async move { Event::Liked(s(read.await)) });
             }
         }

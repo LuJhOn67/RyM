@@ -1001,17 +1001,7 @@ fn wire(ui: &AppWindow, st: &Shared) {
         let songs: Vec<Track> = st.borrow().list.iter().filter(|t| t.link.is_none()).cloned().collect();
         play_list(st, songs, 0);
     }));
-    app.on_sign_in(w(|st| {
-        toast(st, tr("A Google window opens: sign in there"));
-        post(async {
-            let r = async {
-                let cookie = login::sign_in().await?;
-                Api::with_cookie(cookie).await
-            }
-            .await;
-            Ev::Auth(true, r)
-        });
-    }));
+    app.on_sign_in(w(sign_in));
     app.on_sign_out(w(sign_out));
     app.on_float_lyrics(w(|st| {
         let on = !st.borrow().config.lyrics_overlay;
@@ -2159,6 +2149,13 @@ fn fill_settings(st: &Shared) {
     } else {
         button("lastfm", "Last.fm", t("Songs you play go into your Last.fm profile (needs an API key and secret from last.fm/api)"), "Connect")
     };
+    let account = match (s.api.as_ref().is_some_and(Api::logged_in), s.account.as_ref()) {
+        (true, a) => vec![
+            button("sign-out", "Account", a.map_or_else(|| t("Signed in"), |a| format!("{} {}", a.name, a.handle)), "Sign out"),
+            button("switch-account", "Another account", t("Sign out and sign in with a different Google account"), "Switch"),
+        ],
+        (false, _) => vec![button("sign-in", "Account", t("Sign in to see your liked songs and playlists"), "Sign in")],
+    };
     let rows = vec![
         head("Look"),
         choice("theme", "Theme", THEMES[theme_slot(c.gui_theme)].0.to_string()),
@@ -2258,6 +2255,7 @@ fn fill_settings(st: &Shared) {
         choice("button-size", "Button size", t(match (c.button_size * 10.0).round() as i32 { 14 => "Biggest", 12 => "Bigger", _ => "Normal" })),
         choice("volume-max", "Volume up to", format!("{}%", (c.volume_max.clamp(1.0, 3.0) * 100.0).round())),
         choice("talk-speed", "Long talks' speed", format!("{}×", c.talk_speed)),
+        choice("liked-limit", "Liked songs to load", c.liked_limit.to_string()),
         choice("cache", "Keep played songs up to", if c.cache_limit_gb == 0 { t("No limit") } else { format!("{} GB", c.cache_limit_gb) }),
         button("cache-clear", "Clear cache", format!("{}: {}", t("Played songs kept on this PC"), stream::size_text(stream::cache_size())), "Clear"),
         button("innertube", "YouTube's ways", {
@@ -2335,6 +2333,7 @@ fn fill_settings(st: &Shared) {
         button("open-github", "RyM on GitHub", t("The code, releases and bug reports"), "Open"),
     ];
     let mut rows = rows;
+    rows.splice(0..0, std::iter::once(head("Account")).chain(account));
     // Linux: RyM's own glass title bar, or the desktop's (after a restart).
     if cfg!(target_os = "linux") {
         let at = rows.iter().position(|r| r.id == "window-glass").map_or(rows.len(), |i| i + 1);
@@ -2725,6 +2724,13 @@ fn choose(st: &Shared, id: &str, step: i32) {
             if talk && let Some(a) = &s.audio {
                 a.set_speed(s.config.talk_speed);
             }
+        }
+        "liked-limit" => {
+            const COUNTS: [usize; 6] = [1_000, 5_000, 10_000, 25_000, 50_000, 100_000];
+            let mut s = st.borrow_mut();
+            let at = COUNTS.iter().position(|n| *n == s.config.liked_limit).unwrap_or(4);
+            s.config.liked_limit = COUNTS[cycle(at, COUNTS.len())];
+            s.config.save();
         }
         "cache" => {
             const SIZES: [u32; 7] = [0, 1, 2, 5, 10, 20, 50];
@@ -3188,7 +3194,7 @@ fn clock_tick(st: &Shared) {
     // The window first, its borrow let go: held through the block, the state's borrow below
     // panicked ("RefCell already borrowed") on every frame of rain or ash.
     let window = st.borrow().ui.upgrade();
-    if let (Some(ash), Some(ui)) = (falling, window) {
+    if let (Some(ash), Some(ui)) = (falling, window.as_ref()) {
         let win = ui.window();
         let scale = win.scale_factor().max(0.1);
         let size = (win.size().width as f32 / scale, win.size().height as f32 / scale);
@@ -3203,6 +3209,14 @@ fn clock_tick(st: &Shared) {
         };
         ui.global::<App>().set_drops_ash(ash);
         ui.global::<App>().set_drops(text);
+    } else if let Some(ui) = window.as_ref()
+        && !ui.global::<App>().get_drops().is_empty()
+    {
+        // Colors without rain or ash: the last frame's drops went on standing still over the window.
+        ui.global::<App>().set_drops(SharedString::new());
+        let mut s = st.borrow_mut();
+        s.rain_path.clear();
+        s.rain_size = (0.0, 0.0);
     }
     // The pulse and the needles ease toward the sound (quick for the needles, slow for the heartbeat).
     let window = st.borrow().ui.upgrade();
@@ -3410,6 +3424,15 @@ fn press(st: &Shared, id: &str) {
             }
         }
         // The system's folder window, off the window's thread (it waits for the user).
+        "sign-in" => sign_in(st),
+        "sign-out" => {
+            sign_out(st);
+            fill_settings(st);
+        }
+        "switch-account" => {
+            sign_out(st);
+            sign_in(st);
+        }
         "local-add" => {
             let title = tr("Pick a music folder");
             std::thread::spawn(move || send(Ev::FolderPicked(rfd::FileDialog::new().set_title(title).pick_folder())));
@@ -3624,6 +3647,8 @@ fn set_colors(st: &Shared, name: &str) {
     if let Some(ui) = st.borrow().ui.upgrade() {
         paint(&ui.global::<Theme>(), colors.as_ref());
     }
+    // Rain or ash start (or stop) now, not at the next tick.
+    animations(st);
     toast(st, if name.is_empty() { tr("The layout's own") } else { name });
     fill_settings(st);
 }
@@ -3680,6 +3705,22 @@ fn set_zoom(st: &Shared, z: f32) {
 
 
 // ---------------------------------------------------------------- account, home, search
+
+/// The Google window, in a fresh profile (so any account can sign in).
+fn sign_in(st: &Shared) {
+    toast(st, tr("A Google window opens: sign in there"));
+    post(async {
+        let r = async {
+            let cookie = login::sign_in().await?;
+            Api::with_cookie(cookie).await
+        }
+        .await;
+        if let Err(e) = &r {
+            log(&format!("sign-in: {e}"));
+        }
+        Ev::Auth(true, r)
+    });
+}
 
 fn sign_out(st: &Shared) {
     rymplayer::innertube::forget_account();
@@ -3940,8 +3981,8 @@ fn open_card(st: &Shared, key: &str) {
         let Some(api) = st.borrow().api.clone() else { return };
         match rest {
             "liked" => {
-                let liked = st.borrow().liked_tracks.clone();
-                open_list(st, tr("Liked songs").into(), async move { if liked.is_empty() { api.playlist_all(LIKED_ID.into(), usize::MAX).await } else { Ok(liked) } });
+                let (liked, limit) = { let s = st.borrow(); (s.liked_tracks.clone(), s.config.liked_limit) };
+                open_list(st, tr("Liked songs").into(), async move { if liked.is_empty() { api.playlist_all(LIKED_ID.into(), limit).await } else { Ok(liked) } });
             }
             "history" => open_list(st, tr("History").into(), api.history()),
             _ => {
@@ -4231,7 +4272,8 @@ fn sync_with_account(st: &Shared) {
         let read = {
             let mut s = st.borrow_mut();
             let before = s.liked_tracks.clone();
-            s.likes_reading.read(api.clone(), before)
+            let limit = s.config.liked_limit;
+            s.likes_reading.read(api.clone(), before, limit)
         };
         post(async move { Ev::Liked(read.await) });
         post(async move { Ev::History(api.history().await) });
@@ -6657,10 +6699,14 @@ fn handle(st: &Shared, ev: Ev) {
         }
         Ev::Account(Err(e)) => {
             log(&format!("account: {e}"));
-            with_app(st, |app| app.set_account_name(tr("Signed in").into()));
-            // The saved session ended at Google's end: likes and playlists need a new sign-in.
+            // The saved session ended at Google's end (nothing works with it, renewing included):
+            // signed out, so every place offers "Sign in" instead of a "Signed in" that does nothing.
             if e.to_string().contains("no account") {
+                sign_out(st);
+                fill_settings(st);
                 toast(st, tr("Your YouTube sign-in ended: sign in again in Settings"));
+            } else {
+                with_app(st, |app| app.set_account_name(tr("Signed in").into()));
             }
         }
         Ev::Avatar(Ok(bytes)) => {

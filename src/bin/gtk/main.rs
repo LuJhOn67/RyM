@@ -5148,7 +5148,8 @@ fn sync_likes(ui: &Shared) {
         let mut s = ui.borrow_mut();
         s.likes_synced = Instant::now();
         let before = s.liked_tracks.clone();
-        s.likes_reading.read(api, before)
+        let limit = s.config.liked_limit;
+        s.likes_reading.read(api, before, limit)
     };
     post(ui, async move { Ev::Liked(read.await) });
 }

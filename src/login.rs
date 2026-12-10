@@ -146,6 +146,9 @@ fn sign_in_program() -> anyhow::Result<std::path::PathBuf> {
 /// Opens the sign-in window and waits; returns the cookie header on success.
 pub async fn sign_in() -> anyhow::Result<String> {
     let exe = sign_in_program()?;
+    // A fresh window each time: the Google session kept from last time (maybe ended, maybe
+    // another account) signed straight back in with it and closed the window.
+    let _ = std::fs::remove_dir_all(crate::data_dir().join("webview-signin"));
     let status = tokio::process::Command::new(exe)
         .arg("--login")
         .stdin(std::process::Stdio::null())

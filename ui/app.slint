@@ -757,6 +757,7 @@ component SongRow inherits Rectangle {
     height: max(cover-size, (title-size + 16px * Ui.t) * 1.35 + 12px * Ui.k) + 24px * Ui.k;
     border-radius: (8px * Ui.k) * Theme.round;
     background: dragged != 0 ? Theme.accent.with-alpha(0.25) : (song.playing || area.has-hover ? Theme.hover : transparent);
+    animate background { duration: 120ms; easing: ease-out; }
     area := TouchArea {
         mouse-cursor: pointer;
         clicked => { App.play(root.song.key); }
@@ -932,6 +933,7 @@ component CardItem inherits VerticalLayout {
         Rectangle {
             border-radius: (6px * Ui.k) * Theme.round;
             background: area.has-hover ? #00000030 : transparent;
+            animate background { duration: 120ms; easing: ease-out; }
         }
         area := TouchArea {
             mouse-cursor: pointer;
@@ -1115,6 +1117,7 @@ component Button inherits Rectangle {
     width: label.preferred-width + root.ic + root.gap + 36px * Ui.k;
     border-radius: (self.height / 2) * Theme.round;
     background: strong ? (area.has-hover ? Theme.accent.darker(0.1) : Theme.accent) : (area.has-hover ? Theme.hover : transparent);
+    animate background { duration: 120ms; easing: ease-out; }
     border-width: strong ? 0 : 1px;
     border-color: Theme.border;
     if root.ic > 0: Image {
@@ -1150,6 +1153,7 @@ component Dot inherits Rectangle {
     border-width: 1px;
     border-color: Theme.border;
     background: zt.has-hover ? Theme.hover : transparent;
+    animate background { duration: 120ms; easing: ease-out; }
     if !root.has-icon: Text { text: root.text; font-size: 18px; color: Theme.dim; }
     if root.has-icon: Image { width: 18px; height: 18px; source: root.icon; colorize: Theme.dim; }
     zt := TouchArea {
@@ -1364,6 +1368,7 @@ component Lyrics inherits Rectangle {
                 width: tl.preferred-width + 22px * Ui.k;
                 border-radius: (self.height / 2) * Theme.round;
                 background: App.translate-on ? Theme.accent : (ta.has-hover ? Theme.hover : Theme.raised.with-alpha(0.7));
+                animate background { duration: 120ms; easing: ease-out; }
                 tl := Text {
                     text: App.tr("Translation");
                     font-size: 14px * Ui.t;
@@ -1378,6 +1383,7 @@ component Lyrics inherits Rectangle {
                 width: label.preferred-width + 22px * Ui.k;
                 border-radius: (self.height / 2) * Theme.round;
                 background: i == App.source-at ? Theme.accent : (pa.has-hover ? Theme.hover : Theme.raised.with-alpha(0.7));
+                animate background { duration: 120ms; easing: ease-out; }
                 label := Text {
                     text: name;
                     font-size: 14px * Ui.t;
@@ -1630,6 +1636,7 @@ component SpeedButton inherits Rectangle {
     border-width: 1px;
     border-color: App.speed-text == "1×" ? Theme.border : Theme.accent;
     background: area.has-hover ? Theme.hover : transparent;
+    animate background { duration: 120ms; easing: ease-out; }
     label := Text {
         text: App.speed-text;
         font-size: root.size * 0.36;
@@ -1662,6 +1669,7 @@ component SpeedButton inherits Rectangle {
                     height: 36px;
                     border-radius: (8px) * Theme.round;
                     background: oa.has-hover ? Theme.hover : transparent;
+                    animate background { duration: 120ms; easing: ease-out; }
                     Text {
                         x: 12px;
                         text: o.label;
@@ -2093,6 +2101,7 @@ component SearchPage inherits Page {
                 width: wl.preferred-width + 26px * Ui.k;
                 border-radius: (self.height / 2) * Theme.round;
                 background: App.search-in == wi ? Theme.accent : (wa.has-hover ? Theme.hover : Theme.raised);
+                animate background { duration: 120ms; easing: ease-out; }
                 wl := Text { text: where; font-size: 15px * Ui.t; color: App.search-in == wi ? #ffffff : Theme.text; }
                 wa := TouchArea {
                     mouse-cursor: pointer;
@@ -2108,6 +2117,7 @@ component SearchPage inherits Page {
             height: 52px * Ui.k;
             border-radius: (10px * Ui.k) * Theme.round;
             background: pick.has-hover ? Theme.hover : transparent;
+            animate background { duration: 120ms; easing: ease-out; }
             pick := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { App.pick-suggestion(i); }
@@ -2230,6 +2240,7 @@ component QuickPicks inherits Rectangle {
         height: root.tile-h;
         border-radius: 6px * Ui.k;
         background: ta.has-hover ? #ffffff26 : #ffffff14;
+        animate background { duration: 120ms; easing: ease-out; }
         clip: true;
         HorizontalLayout {
             spacing: 12px * Ui.k;
@@ -2255,6 +2266,7 @@ component JumpPills inherits Flickable {
         height: root.ph;
         border-radius: self.height / 2;
         background: pa.has-hover ? Theme.m-secondary-container : Theme.m-surface-container-highest;
+        animate background { duration: 120ms; easing: ease-out; }
         HorizontalLayout {
             padding: 6px * Ui.k;
             padding-left: (Ui.rtl ? 16px : 6px) * Ui.k;
@@ -2664,6 +2676,7 @@ component WideTop inherits Rectangle {
             width: 180px * Ui.k;
             border-radius: 10px * Ui.k;
             background: on ? Theme.bg : (tab.has-hover ? Theme.hover : transparent);
+            animate background { duration: 120ms; easing: ease-out; }
             tab := TouchArea { mouse-cursor: pointer; clicked => { App.go(item.page); } }
             HorizontalLayout {
                 padding-left: 15px * Ui.k;
@@ -2713,6 +2726,7 @@ component WideSide inherits Rectangle {
             border-radius: (10px * Ui.k) * Theme.round;
             property <bool> on: App.page == item.page || (item.page == 2 && App.page == 5);
             background: on ? (Theme.noir ? Theme.bg : Theme.raised) : (pick.has-hover ? Theme.hover : transparent);
+            animate background { duration: 120ms; easing: ease-out; }
             pick := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { App.go(item.page); }
@@ -2753,6 +2767,7 @@ component UpNextSide inherits Page {
             height: 88px * Ui.k;
             border-radius: (8px * Ui.k) * Theme.round;
             background: ca.has-hover ? Theme.hover : transparent;
+            animate background { duration: 120ms; easing: ease-out; }
             ca := TouchArea { mouse-cursor: pointer; clicked => { App.open-card(c.key); } }
             ContextMenuArea {
                 Menu {
@@ -2901,6 +2916,7 @@ component WatchPage inherits Rectangle {
                     width: pill.preferred-width + 28px * Ui.k;
                     border-radius: (self.height / 2) * Theme.round;
                     background: pa.has-hover ? Theme.handle : Theme.raised;
+                    animate background { duration: 120ms; easing: ease-out; }
                     pill := HorizontalLayout {
                         x: 14px * Ui.k;
                         spacing: 8px * Ui.k;
@@ -3063,6 +3079,7 @@ component NoirSong inherits Rectangle {
                 height: 40px * Ui.k;
                 border-radius: self.width / 2;
                 background: big.has-hover ? Theme.accent.brighter(0.15) : Theme.accent;
+                animate background { duration: 120ms; easing: ease-out; }
                 big := TouchArea { mouse-cursor: pointer; clicked => { App.toggle-play(); } }
                 Image { width: 20px * Ui.k; height: 20px * Ui.k; source: App.playing ? @image-url("icons/pause.svg") : @image-url("icons/play-bold.svg"); colorize: #000000; }
             }
@@ -3114,6 +3131,7 @@ component NoirBar inherits Rectangle {
                     height: 38px * Ui.k;
                     border-radius: self.width / 2;
                     background: play.has-hover ? Theme.accent.brighter(0.15) : Theme.accent;
+                    animate background { duration: 120ms; easing: ease-out; }
                     play := TouchArea { mouse-cursor: pointer; clicked => { App.toggle-play(); } }
                     Image {
                         width: 20px * Ui.k;
@@ -3139,6 +3157,7 @@ component NoirBar inherits Rectangle {
                         width: parent.width * root.done;
                         border-radius: 2px;
                         background: seek.has-hover ? Theme.accent : #e0e0e0;
+                        animate background { duration: 120ms; easing: ease-out; }
                     }
                 }
                 seek := TouchArea {
@@ -3387,6 +3406,7 @@ component ShellSide inherits Rectangle {
                             height: 60px * Ui.k;
                             border-radius: 6px * Ui.k;
                             background: pa.has-hover ? Theme.hover : transparent;
+                            animate background { duration: 120ms; easing: ease-out; }
                             HorizontalLayout {
                                 padding: 8px * Ui.k;
                                 spacing: 12px * Ui.k;
@@ -3474,6 +3494,7 @@ component ShellBar inherits Rectangle {
                     height: self.width;
                     border-radius: self.width / 2;
                     background: pp.has-hover ? #ffffff : #f0f0f0;
+                    animate background { duration: 120ms; easing: ease-out; }
                     Image { width: parent.width * 0.48; height: self.width; source: App.playing ? @image-url("icons/pause.svg") : @image-url("icons/play-bold.svg"); colorize: #000000; }
                     pp := TouchArea { mouse-cursor: pointer; clicked => { App.toggle-play(); } }
                 }
@@ -3488,6 +3509,7 @@ component ShellBar inherits Rectangle {
                     height: 42px * Ui.k * Ui.btn;
                     border-radius: 16px * Ui.k;
                     background: ep.has-hover ? Theme.m-secondary-container.brighter(0.08) : Theme.m-secondary-container;
+                    animate background { duration: 120ms; easing: ease-out; }
                     Image { width: 20px * Ui.k * Ui.btn; height: self.width; source: @image-url("icons/previous.svg"); colorize: Theme.m-on-secondary-container; }
                     ep := TouchArea { mouse-cursor: pointer; clicked => { App.previous(); } }
                 }
@@ -3500,6 +3522,7 @@ component ShellBar inherits Rectangle {
                     border-radius: (App.playing ? 14px : 23px) * Ui.k * Ui.btn;
                     animate border-radius { duration: 320ms; easing: ease-out-back; }
                     background: eq.has-hover ? Theme.m-primary.brighter(0.08) : Theme.m-primary;
+                    animate background { duration: 120ms; easing: ease-out; }
                     Image { width: 22px * Ui.k * Ui.btn; height: self.width; source: App.playing ? @image-url("icons/pause.svg") : @image-url("icons/play-bold.svg"); colorize: Theme.m-on-primary; }
                     eq := TouchArea { mouse-cursor: pointer; clicked => { App.toggle-play(); } }
                 }
@@ -3511,6 +3534,7 @@ component ShellBar inherits Rectangle {
                     height: 42px * Ui.k * Ui.btn;
                     border-radius: 16px * Ui.k;
                     background: en.has-hover ? Theme.m-secondary-container.brighter(0.08) : Theme.m-secondary-container;
+                    animate background { duration: 120ms; easing: ease-out; }
                     Image { width: 20px * Ui.k * Ui.btn; height: self.width; source: @image-url("icons/next.svg"); colorize: Theme.m-on-secondary-container; }
                     en := TouchArea { mouse-cursor: pointer; clicked => { App.next(); } }
                 }
@@ -3532,6 +3556,7 @@ component ShellBar inherits Rectangle {
                         width: parent.width * root.done;
                         border-radius: 2px * Ui.k;
                         background: seek.has-hover || Theme.expressive ? Theme.accent : #ffffff;
+                        animate background { duration: 120ms; easing: ease-out; }
                     }
                 }
                 seek := TouchArea {
@@ -3776,6 +3801,7 @@ component TitleButton inherits Rectangle {
     width: 44px * Ui.k;
     border-radius: 8px * Ui.k * Theme.round;
     background: tb.has-hover ? (root.kind == 2 ? #e81123 : Theme.hover) : transparent;
+    animate background { duration: 120ms; easing: ease-out; }
     property <color> ink: tb.has-hover && root.kind == 2 ? #ffffff : Theme.text;
     if root.kind == 0: Rectangle { width: 11px * Ui.k; height: 1.4px * Ui.k; background: root.ink; }
     if root.kind == 1: Rectangle { width: 10px * Ui.k; height: 10px * Ui.k; border-width: 1.4px * Ui.k; border-color: root.ink; border-radius: 2px * Ui.k; }
@@ -4254,6 +4280,7 @@ component DeskButton inherits Rectangle {
     height: 28px;
     border-radius: 14px;
     background: on ? #ffffff55 : (ta.has-hover ? #ffffff40 : #ffffff22);
+    animate background { duration: 120ms; easing: ease-out; }
     border-width: 1px;
     border-color: #ffffff30;
     Image { width: 15px; height: 15px; source: root.icon; colorize: #ffffff; }
@@ -4385,6 +4412,7 @@ export component DeskWindow inherits Window {
             height: self.d;
             border-radius: self.d / 2;
             background: hit.has-hover ? #000000c0 : #00000090;
+            animate background { duration: 120ms; easing: ease-out; }
             border-width: 1px;
             border-color: #ffffff40;
             drop-shadow-blur: 8px;
@@ -4527,6 +4555,7 @@ export component ShareWindow inherits Window {
             width: lbl.preferred-width + 30px;
             border-radius: (19px) * Theme.round;
             background: ba.has-hover ? root.accent.darker(0.1) : root.accent;
+            animate background { duration: 120ms; easing: ease-out; }
             lbl := Text { text: b.label; font-size: 15px; color: #ffffff; }
             ba := TouchArea {
                 mouse-cursor: pointer;

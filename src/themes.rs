@@ -138,13 +138,9 @@ pub fn presets() -> Vec<Theme> {
         Theme { glass: 0.55, ..theme("Frosted Glass", true, ["#141826", "#ffffff1c", "#ffffff", "#d3d9ea", "#f2f4fa", "#9ad0ff", "#d4ecff", "#ffffff40", "#ffffff33"], Glass, 1.0) },
         theme("Tactical Beige", false, ["#dad4bb", "#cdc8b0", "#4e4b42", "#6b675b", "#4e4b42", "#4e4b42", "#8a8574", "#b5af98", "#4e4b4299"], Grid, 0.0),
         Theme { glow: true, ..theme("Stellar Neon", true, ["#070b1a", "#0e1530", "#e8f6ff", "#8fa3c7", "#bfefff", "#00e1ff", "#ffc857", "#1c2a4d", "#00e1ff40"], Stars, 0.8) },
-        Theme { dot_clock: true, ..theme("Dot Matrix", true, ["#000000", "#111111", "#f2f2f2", "#8c8c8c", "#f2f2f2", "#d71921", "#ff5a60", "#2a2a2a", "#2a2a2a"], Dots, 1.0) },
-        Theme { vu: true, ..theme("Hi-Fi Rack", true, ["#1a1b1d", "#2a2c2f", "#e9e4d8", "#a39d90", "#d8d2c4", "#ffb000", "#ffd27a", "#3a3c40", "#45484d"], Metal, 0.35) },
-        Theme { glow: true, cut: true, ..theme("Cyber HUD", true, ["#0a0a12", "#14141f", "#f5f5f5", "#9aa0b4", "#00f0ff", "#fcee09", "#00f0ff", "#23233a", "#00f0ff55"], Hud, 0.0) },
         theme("Lo-Fi Rain", true, ["#1a1530", "#251e42", "#f3e9ff", "#b3a6d6", "#e8dcff", "#ffb347", "#ffd59a", "#3a2f63", "#4a3d7a80"], Rain, 1.0),
         Theme { glass: 0.35, ..theme("Aqua Glass", false, ["#dff6ff", "#ffffffb0", "#073b4c", "#2f6f80", "#0b6e8a", "#00b894", "#48dbfb", "#a8e6f0", "#ffffffcc"], Aqua, 1.0) },
         theme("Manga Ink", false, ["#ffffff", "#f2f2f2", "#000000", "#333333", "#000000", "#000000", "#555555", "#cccccc", "#000000"], Halftone, 0.0),
-        theme("Tactical Olive", true, ["#1d2117", "#2a2f22", "#d9dcc6", "#9aa08a", "#c8cdb0", "#8fbf3f", "#c3e86a", "#3b4230", "#5b6448"], Scanlines, 0.3),
         // Sadness and guilt: an abyssal slate night, cold mist, dried crimson like an old wound, ash
         // falling slowly, darkened edges, a slow heavy heartbeat, and covers that lost their color.
         Theme {
@@ -414,9 +410,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn eleven_presets_with_good_colors_and_patterns() {
+    fn eight_presets_with_good_colors_and_patterns() {
         let all = presets();
-        assert_eq!(all.len(), 12);
+        assert_eq!(all.len(), 8);
         for t in &all {
             let checked = t.clone().check().unwrap_or_else(|e| panic!("{}: {e}", t.name));
             assert_eq!(&checked, t);
@@ -429,7 +425,7 @@ mod tests {
 
     #[test]
     fn json_round_trip_and_bad_files() {
-        let t = preset("Cyber HUD").unwrap();
+        let t = preset("Stellar Neon").unwrap();
         assert_eq!(Theme::from_json(&t.to_json()).unwrap(), t);
         // Missing fields take the defaults; a bad color is refused with its name.
         let partial = Theme::from_json(r##"{"name": "Mine", "accent": "#ff0000", "round": 3}"##).unwrap();
