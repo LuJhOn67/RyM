@@ -189,6 +189,27 @@ export global Theme {
     out property <color> hover: expressive ? m-on-surface.with-alpha(0.08) : (dark ? #ffffff14 : #0000000d);
     out property <color> wave-from: expressive ? m-tertiary-container : (cover-accent ? cover-color.brighter(0.5) : (custom ? p.accent2 : (index == 3 ? #5ff08f : (index == 2 ? #ff8a80 : #f9d19e))));
     out property <color> wave-to: expressive ? m-primary : (cover-accent ? cover-color : (custom ? p.accent : (index == 3 ? #1ed760 : (index == 2 ? #ff0033 : #d53a0c))));
+    // Fixed colors that stay the same in every theme.
+    // Plain white: text and icons over pictures, and the white play buttons.
+    out property <color> white: #ffffff;
+    // Second lines over pictures (artist).
+    out property <color> on-image-soft: #ffffffb0;
+    // Times and next lines over pictures.
+    out property <color> on-image-faint: #ffffffa0;
+    // A button's hover over pictures.
+    out property <color> on-image-hover: #ffffff24;
+    // Black scrims that dim what is under a card or panel.
+    out property <color> scrim: #00000090;
+    out property <color> scrim-light: #00000070;
+    out property <color> scrim-heavy: #000000b0;
+    // Drop shadows.
+    out property <color> shadow: #00000080;
+    // The needle meter: its paper face, ink, red zone and needle.
+    out property <color> vu-face-top: #f4ecd4;
+    out property <color> vu-face-bottom: #ddd0ad;
+    out property <color> vu-ink: #2b2b2b;
+    out property <color> vu-red: #c0392b;
+    out property <color> vu-needle: #161616;
 }
 
 // The scale of the 1600 x 1024 layout to the window, the size picked in the app, and Arabic.
@@ -720,7 +741,7 @@ component VuMeter inherits Rectangle {
     border-radius: 6px * Ui.k * Theme.round;
     border-width: 2px * Ui.k;
     border-color: #0d0d0d;
-    background: @linear-gradient(180deg, #f4ecd4 0%, #ddd0ad 100%);
+    background: @linear-gradient(180deg, Theme.vu-face-top 0%, Theme.vu-face-bottom 100%);
     clip: true;
     for i in 11: Rectangle {
         property <angle> a: -50deg + i * 10deg;
@@ -729,7 +750,7 @@ component VuMeter inherits Rectangle {
         x: root.width / 2 + Math.sin(self.a) * root.height * 0.8 - self.width / 2;
         y: root.height * 0.96 - Math.cos(self.a) * root.height * 0.8 - self.height / 2;
         transform-rotation: self.a;
-        background: i >= 8 ? #c0392b : #2b2b2b;
+        background: i >= 8 ? Theme.vu-red : Theme.vu-ink;
     }
     Text {
         y: root.height * 0.42;
@@ -738,7 +759,7 @@ component VuMeter inherits Rectangle {
         text: "VU";
         font-size: 12px * Ui.t;
         font-weight: 700;
-        color: #2b2b2b;
+        color: Theme.vu-ink;
     }
     Text {
         x: 8px * Ui.k;
@@ -752,7 +773,7 @@ component VuMeter inherits Rectangle {
         height: root.height * 0.86;
         x: root.width / 2 - self.width / 2;
         y: root.height * 0.96 - self.height;
-        background: #161616;
+        background: Theme.vu-needle;
         transform-origin: { x: self.width / 2, y: self.height };
         transform-rotation: -50deg + root.l * 100deg;
     }
@@ -762,7 +783,7 @@ component VuMeter inherits Rectangle {
         x: root.width / 2 - self.width / 2;
         y: root.height * 0.96 - self.height / 2;
         border-radius: self.width / 2;
-        background: #161616;
+        background: Theme.vu-needle;
     }
 }
 
@@ -1146,7 +1167,7 @@ component Switch inherits Rectangle {
         border-radius: (self.width / 2) * Theme.round;
         y: 3px * Ui.k;
         x: root.on ? parent.width - self.width - 3px * Ui.k : 3px * Ui.k;
-        background: #ffffff;
+        background: Theme.white;
         animate x { duration: 150ms * Ui.motion; easing: ease-out; }
     }
     TouchArea {
@@ -1426,7 +1447,7 @@ component Lyrics inherits Rectangle {
     // The stage: no box behind them, bigger, white over the cover's colors.
     in property <bool> bare;
     in property <float> grow: 1;
-    property <color> ink: bare ? #ffffff : Theme.text;
+    property <color> ink: bare ? Theme.white : Theme.text;
     border-radius: (6px * Ui.k) * Theme.round;
     background: bare ? transparent : (Theme.dark ? #00000040 : #ffffff80);
     clip: true;
@@ -1581,7 +1602,7 @@ component Stage inherits Rectangle {
         opacity: 0.95;
     }
     // Darker toward the edges, so white reads on any cover.
-    Rectangle { background: @linear-gradient(90deg, #00000070 0%, #00000030 50%, #00000060 100%); }
+    Rectangle { background: @linear-gradient(90deg, Theme.scrim-light 0%, #00000030 50%, #00000060 100%); }
     TouchArea { }
     property <length> gap: 56px * Ui.k;
     property <length> side: min(root.width * 0.34, root.height * 0.55);
@@ -1595,13 +1616,13 @@ component Stage inherits Rectangle {
         Rectangle {
             height: root.side;
             drop-shadow-blur: 40px * Ui.k;
-            drop-shadow-color: #00000080;
+            drop-shadow-color: Theme.shadow;
             border-radius: 14px * Ui.k;
             Cover { width: 100%; height: 100%; source: App.cover; fade: true; radius: 14px * Ui.k; NowMenu { } }
         }
         Rectangle { height: 6px * Ui.k; }
-        Text { text: App.title; font-size: 24px * Ui.t; font-weight: 700; color: #ffffff; overflow: elide; horizontal-alignment: Ui.start; }
-        Text { text: App.artist; font-size: 17px * Ui.t; color: sa.has-hover ? #ffffff : #ffffffb0; overflow: elide; horizontal-alignment: Ui.start; sa := TouchArea { mouse-cursor: pointer; clicked => { App.open-artist(); } } }
+        Text { text: App.title; font-size: 24px * Ui.t; font-weight: 700; color: Theme.white; overflow: elide; horizontal-alignment: Ui.start; }
+        Text { text: App.artist; font-size: 17px * Ui.t; color: sa.has-hover ? Theme.white : Theme.on-image-soft; overflow: elide; horizontal-alignment: Ui.start; sa := TouchArea { mouse-cursor: pointer; clicked => { App.open-artist(); } } }
         // The progress: click or drag to seek.
         bar := Rectangle {
             height: 14px * Ui.k;
@@ -1628,7 +1649,7 @@ component Stage inherits Rectangle {
                 x: bar.width * bar.done - self.width / 2;
                 y: (bar.height - self.height) / 2;
                 border-radius: self.width / 2;
-                background: #ffffff;
+                background: Theme.white;
                 drop-shadow-blur: 6px * Ui.k;
                 drop-shadow-color: #00000066;
             }
@@ -1646,36 +1667,36 @@ component Stage inherits Rectangle {
             }
         }
         HorizontalLayout {
-            Text { text: App.pos-text; font-size: 13px * Ui.t; color: #ffffffa0; }
+            Text { text: App.pos-text; font-size: 13px * Ui.t; color: Theme.on-image-faint; }
             Rectangle { }
-            Text { text: App.len-text; font-size: 13px * Ui.t; color: #ffffffa0; }
+            Text { text: App.len-text; font-size: 13px * Ui.t; color: Theme.on-image-faint; }
         }
         HorizontalLayout {
             alignment: center;
             spacing: 26px * Ui.k;
-            VerticalLayout { alignment: center; Icon { size: 44px * Ui.k; tint: #ffffff; hover: #ffffff24; source: @image-url("icons/previous.svg"); clicked => { App.previous(); } } }
+            VerticalLayout { alignment: center; Icon { size: 44px * Ui.k; tint: Theme.white; hover: Theme.on-image-hover; source: @image-url("icons/previous.svg"); clicked => { App.previous(); } } }
             VerticalLayout {
                 alignment: center;
                 Rectangle {
                     width: 62px * Ui.k * Ui.btn;
                     height: self.width;
                     border-radius: self.width / 2;
-                    background: sp.pressed ? #d8d8d8 : (sp.has-hover ? #ffffff : #f0f0f0);
+                    background: sp.pressed ? #d8d8d8 : (sp.has-hover ? Theme.white : #f0f0f0);
                     animate background { duration: 120ms * Ui.motion; }
                     drop-shadow-blur: sp.has-hover ? 18px * Ui.k : 8px * Ui.k;
-                    drop-shadow-color: #00000070;
+                    drop-shadow-color: Theme.scrim-light;
                     Image { width: parent.width * 0.44; height: self.width; source: App.playing ? @image-url("icons/pause.svg") : @image-url("icons/play-bold.svg"); colorize: #000000; }
                     sp := TouchArea { mouse-cursor: pointer; clicked => { App.toggle-play(); } }
                 }
             }
-            VerticalLayout { alignment: center; Icon { size: 44px * Ui.k; tint: #ffffff; hover: #ffffff24; source: @image-url("icons/next.svg"); clicked => { App.next(); } } }
+            VerticalLayout { alignment: center; Icon { size: 44px * Ui.k; tint: Theme.white; hover: Theme.on-image-hover; source: @image-url("icons/next.svg"); clicked => { App.next(); } } }
             // Like the playing song.
             VerticalLayout {
                 alignment: center;
                 Icon {
                     size: 40px * Ui.k;
                     tint: App.liked ? Theme.accent : #ffffffd0;
-                    hover: #ffffff24;
+                    hover: Theme.on-image-hover;
                     tip: App.tr("Like");
                     source: App.liked ? @image-url("icons/heart-bold.svg") : @image-url("icons/heart-linear.svg");
                     clicked => { App.like-now(); }
@@ -1697,7 +1718,7 @@ component Stage inherits Rectangle {
         y: 18px * Ui.k;
         size: 40px * Ui.k;
         tint: #ffffffc0;
-        hover: #ffffff24;
+        hover: Theme.on-image-hover;
         tip: App.tr("Leave full screen (Esc)");
         source: @image-url("icons/full-screen-linear.svg");
         clicked => { App.stage = false; }
@@ -2616,7 +2637,7 @@ component StatsPage inherits Page {
                 padding: 24px * Ui.k;
                 spacing: 10px * Ui.k;
                 HorizontalLayout {
-                    Text { text: App.wrapped-title; font-size: 30px * Ui.t; font-weight: 700; color: #ffffff; horizontal-alignment: Ui.start; horizontal-stretch: 1; vertical-alignment: center; }
+                    Text { text: App.wrapped-title; font-size: 30px * Ui.t; font-weight: 700; color: Theme.white; horizontal-alignment: Ui.start; horizontal-stretch: 1; vertical-alignment: center; }
                     Button { text: App.tr("Share"); strong: true; clicked => { App.share-wrapped(); } }
                 }
                 Text { text: App.wrapped-text; font-size: 18px * Ui.t; color: #ffffffd0; wrap: word-wrap; horizontal-alignment: Ui.start; }
@@ -3153,7 +3174,7 @@ component NoirSong inherits Rectangle {
         source: App.cover;
         fade: true;
         drop-shadow-blur: 30px * Ui.k;
-        drop-shadow-color: #00000080;
+        drop-shadow-color: Theme.shadow;
         NowMenu { }
     }
     VerticalLayout {
@@ -3602,7 +3623,7 @@ component ShellBar inherits Rectangle {
                     width: 40px * Ui.k * Ui.btn;
                     height: self.width;
                     border-radius: self.width / 2;
-                    background: pp.has-hover ? #ffffff : #f0f0f0;
+                    background: pp.has-hover ? Theme.white : #f0f0f0;
                     animate background { duration: 120ms * Ui.motion; easing: ease-out; }
                     Image { width: parent.width * 0.48; height: self.width; source: App.playing ? @image-url("icons/pause.svg") : @image-url("icons/play-bold.svg"); colorize: #000000; }
                     pp := TouchArea { mouse-cursor: pointer; clicked => { App.toggle-play(); } }
@@ -3664,7 +3685,7 @@ component ShellBar inherits Rectangle {
                         x: 0; // time runs left to right in Arabic too
                         width: parent.width * root.done;
                         border-radius: 2px * Ui.k;
-                        background: seek.has-hover || Theme.expressive ? Theme.accent : #ffffff;
+                        background: seek.has-hover || Theme.expressive ? Theme.accent : Theme.white;
                         animate background { duration: 120ms * Ui.motion; easing: ease-out; }
                     }
                 }
@@ -3918,7 +3939,7 @@ component TitleButton inherits Rectangle {
     border-radius: 8px * Ui.k * Theme.round;
     background: tb.has-hover ? (root.kind == 2 ? #e81123 : Theme.hover) : transparent;
     animate background { duration: 120ms * Ui.motion; easing: ease-out; }
-    property <color> ink: tb.has-hover && root.kind == 2 ? #ffffff : Theme.text;
+    property <color> ink: tb.has-hover && root.kind == 2 ? Theme.white : Theme.text;
     if root.kind == 0: Rectangle { width: 11px * Ui.k; height: 1.4px * Ui.k; background: root.ink; }
     if root.kind == 1: Rectangle { width: 10px * Ui.k; height: 10px * Ui.k; border-width: 1.4px * Ui.k; border-color: root.ink; border-radius: 2px * Ui.k; }
     if root.kind == 2: Path {
@@ -4051,7 +4072,7 @@ export component AppWindow inherits Window {
     }
     // The X: close, or keep playing in the background (by the clock), and maybe remember it.
     if App.close-ask: Rectangle {
-        background: #00000090;
+        background: Theme.scrim;
         TouchArea { }
         card := Rectangle {
             width: min(root.width - 40px, 460px);
@@ -4099,7 +4120,7 @@ export component AppWindow inherits Window {
         width: ptext.preferred-width + 16px;
         height: ptext.preferred-height + 8px;
         border-radius: 6px;
-        background: #000000b0;
+        background: Theme.scrim-heavy;
         ptext := Text {
             text: App.perf-text;
             font-size: 12px;
@@ -4110,7 +4131,7 @@ export component AppWindow inherits Window {
     }
     // A yes/no question with its explanation (turning on the weekly reset).
     if App.confirm-open: Rectangle {
-        background: #00000090;
+        background: Theme.scrim;
         TouchArea { }
         Rectangle {
             width: min(root.width - 40px, 480px);
@@ -4135,7 +4156,7 @@ export component AppWindow inherits Window {
     }
     // A question with a text box (a playlist's name, a link to download).
     if App.prompt-open: Rectangle {
-        background: #00000090;
+        background: Theme.scrim;
         TouchArea { }
         Rectangle {
             width: min(root.width - 40px, 480px);
@@ -4177,7 +4198,7 @@ export component AppWindow inherits Window {
     }
     // Seamless Music, asked first: play the phone's song here?
     if App.peer-ask: Rectangle {
-        background: #00000070;
+        background: Theme.scrim-light;
         TouchArea { }
         Rectangle {
             width: min(root.width - 40px, 440px);
@@ -4201,7 +4222,7 @@ export component AppWindow inherits Window {
     }
     // Headphones or Bluetooth connected with nothing playing: go on, or Road Radio?
     if App.phones-ask: Rectangle {
-        background: #00000070;
+        background: Theme.scrim-light;
         TouchArea { }
         Rectangle {
             width: min(root.width - 40px, 460px);
@@ -4250,7 +4271,7 @@ export component AppWindow inherits Window {
             note := Text {
                 text: App.toast;
                 font-size: 16px;
-                color: #ffffff;
+                color: Theme.white;
                 overflow: elide;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
@@ -4363,8 +4384,8 @@ export component FloatWindow inherits Window {
         padding: 14px;
         spacing: 6px;
         alignment: center;
-        Text { text: root.now; font-size: 30px; font-weight: 700; color: #ffffff; horizontal-alignment: center; overflow: elide; }
-        Text { text: root.next; font-size: 19px; color: #ffffffa0; horizontal-alignment: center; overflow: elide; }
+        Text { text: root.now; font-size: 30px; font-weight: 700; color: Theme.white; horizontal-alignment: center; overflow: elide; }
+        Text { text: root.next; font-size: 19px; color: Theme.on-image-faint; horizontal-alignment: center; overflow: elide; }
     }
     Text {
         x: parent.width - 26px;
@@ -4381,7 +4402,7 @@ component DeskText inherits Rectangle {
     in property <string> text;
     in property <length> size: 14px;
     in property <int> weight: 400;
-    in property <color> ink: #ffffff;
+    in property <color> ink: Theme.white;
     height: t.preferred-height;
     Text { x: 1px; y: 1px; width: parent.width; text: root.text; font-size: root.size; font-weight: root.weight; color: #000000a0; overflow: elide; }
     t := Text { width: parent.width; text: root.text; font-size: root.size; font-weight: root.weight; color: root.ink; overflow: elide; }
@@ -4399,7 +4420,7 @@ component DeskButton inherits Rectangle {
     animate background { duration: 120ms * Ui.motion; easing: ease-out; }
     border-width: 1px;
     border-color: #ffffff30;
-    Image { width: 15px; height: 15px; source: root.icon; colorize: #ffffff; }
+    Image { width: 15px; height: 15px; source: root.icon; colorize: Theme.white; }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
@@ -4468,7 +4489,7 @@ export component DeskWindow inherits Window {
         opacity: root.glow;
         border-radius: self.width / 2;
         drop-shadow-blur: 26px;
-        drop-shadow-color: #000000b0;
+        drop-shadow-color: Theme.scrim-heavy;
         background: #00000040;
         clip: true;
         Image {
@@ -4527,16 +4548,16 @@ export component DeskWindow inherits Window {
             width: self.d;
             height: self.d;
             border-radius: self.d / 2;
-            background: hit.has-hover ? #000000c0 : #00000090;
+            background: hit.has-hover ? #000000c0 : Theme.scrim;
             animate background { duration: 120ms * Ui.motion; easing: ease-out; }
             border-width: 1px;
             border-color: #ffffff40;
             drop-shadow-blur: 8px;
-            drop-shadow-color: #00000080;
+            drop-shadow-color: Theme.shadow;
             Image {
                 width: parent.d * 0.5;
                 height: self.width;
-                colorize: #ffffff;
+                colorize: Theme.white;
                 source: b.kind == 0 ? @image-url("icons/previous.svg") : (b.kind == 2 ? @image-url("icons/next.svg") : (root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play-bold.svg")));
             }
             hit := TouchArea {
@@ -4566,7 +4587,7 @@ export component DeskWindow inherits Window {
         height: 24px;
         border-radius: 12px;
         background: #000000a0;
-        name := Text { text: root.song; font-size: 12px; font-weight: 700; color: #ffffff; overflow: elide; }
+        name := Text { text: root.song; font-size: 12px; font-weight: 700; color: Theme.white; overflow: elide; }
     }
     if !root.cd-only: VerticalLayout {
         x: 210px;
@@ -4582,7 +4603,7 @@ export component DeskWindow inherits Window {
             DeskButton { icon: @image-url("icons/lock-linear.svg"); on: root.locked; clicked => { root.lock(); } }
             DeskButton { icon: @image-url("icons/close-circle-linear.svg"); clicked => { root.close-widget(); } }
         }
-        DeskText { text: App.tr("NOW PLAYING"); size: 10px; weight: 700; ink: #ffffffb0; }
+        DeskText { text: App.tr("NOW PLAYING"); size: 10px; weight: 700; ink: Theme.on-image-soft; }
         HorizontalLayout {
             spacing: 10px;
             Rectangle {
@@ -4591,7 +4612,7 @@ export component DeskWindow inherits Window {
                 border-radius: 5px;
                 clip: true;
                 drop-shadow-blur: 8px;
-                drop-shadow-color: #00000080;
+                drop-shadow-color: Theme.shadow;
                 Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
             }
             VerticalLayout {
@@ -4614,7 +4635,7 @@ export component DeskWindow inherits Window {
             VerticalLayout {
                 alignment: center;
                 DeskText { text: s.title; size: 14px; weight: 800; }
-                DeskText { text: s.artist; size: 11px; ink: #ffffffb0; }
+                DeskText { text: s.artist; size: 11px; ink: Theme.on-image-soft; }
             }
         }
     }
@@ -4649,8 +4670,8 @@ export component ShareWindow inherits Window {
             clip: true;
             Image { width: 100%; height: 100%; source: root.cover; image-fit: ImageFit.cover; }
         }
-        Text { text: root.song; font-size: 30px; font-weight: 700; color: #ffffff; overflow: elide; }
-        Text { text: root.artist; font-size: 20px; color: #ffffffb0; overflow: elide; }
+        Text { text: root.song; font-size: 30px; font-weight: 700; color: Theme.white; overflow: elide; }
+        Text { text: root.artist; font-size: 20px; color: Theme.on-image-soft; overflow: elide; }
         if root.line != "": Text { text: root.card ? root.line : "“" + root.line + "”"; font-size: root.card ? 24px : 18px; font-weight: root.card ? 700 : 400; color: root.accent; wrap: word-wrap; }
     }
     Text {
@@ -4660,7 +4681,7 @@ export component ShareWindow inherits Window {
         font-size: 18px;
         font-weight: 300;
         letter-spacing: 2px;
-        color: #ffffffa0;
+        color: Theme.on-image-faint;
     }
     if !root.capturing: HorizontalLayout {
         x: 20px;
@@ -4672,7 +4693,7 @@ export component ShareWindow inherits Window {
             border-radius: (19px) * Theme.round;
             background: ba.has-hover ? root.accent.darker(0.1) : root.accent;
             animate background { duration: 120ms * Ui.motion; easing: ease-out; }
-            lbl := Text { text: b.label; font-size: 15px; color: #ffffff; }
+            lbl := Text { text: b.label; font-size: 15px; color: Theme.white; }
             ba := TouchArea {
                 mouse-cursor: pointer;
                 clicked => {
