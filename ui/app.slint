@@ -433,6 +433,36 @@ export global App {
 
 // ---------------------------------------------------------------- small parts
 
+// Keyboard reach for a clickable control: Tab lands on it (a click doesn't, so Space stays the
+// window's shortcut), Enter or Space presses it, and other keys still reach the shortcuts. An
+// accent ring just outside the control shows where the focus is.
+component KeyFocus inherits FocusScope {
+    in property <length> radius;
+    callback activate();
+    width: 100%;
+    height: 100%;
+    focus-on-click: false;
+    key-pressed(e) => {
+        if (e.text == Key.Return || e.text == " ") {
+            root.activate();
+            return accept;
+        }
+        if (App.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift)) {
+            return accept;
+        }
+        reject
+    }
+    if root.has-focus: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: root.radius + 3px;
+    }
+}
+
 component Icon inherits Rectangle {
     in property <image> source;
     in property <length> size: 48px * Ui.k;
@@ -456,6 +486,7 @@ component Icon inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    KeyFocus { radius: root.border-radius; activate => { root.clicked(); } }
 }
 
 // A picture that crossfades to the next one (the playing song's cover and backdrop): the new one
@@ -762,6 +793,7 @@ component SongRow inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { App.play(root.song.key); }
     }
+    KeyFocus { radius: root.border-radius; activate => { App.play(root.song.key); } }
     ContextMenuArea {
         Menu {
             MenuItem { title: App.tr("Play next"); activated => { App.menu("next", root.song.key); } }
@@ -939,6 +971,7 @@ component CardItem inherits VerticalLayout {
             mouse-cursor: pointer;
             clicked => { App.open-card(root.card.key); }
         }
+        KeyFocus { radius: (6px * Ui.k) * Theme.round; activate => { App.open-card(root.card.key); } }
         ContextMenuArea {
             Menu {
                 MenuItem { title: App.tr("Play next"); activated => { App.menu("next", root.card.key); } }
@@ -1102,6 +1135,13 @@ component Switch inherits Rectangle {
             root.toggled(root.on);
         }
     }
+    KeyFocus {
+        radius: root.border-radius;
+        activate => {
+            root.on = !root.on;
+            root.toggled(root.on);
+        }
+    }
 }
 
 component Button inherits Rectangle {
@@ -1138,6 +1178,7 @@ component Button inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    KeyFocus { radius: root.border-radius; activate => { root.clicked(); } }
 }
 
 // A small round button with a letter (- / + / theme).
@@ -1160,6 +1201,7 @@ component Dot inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    KeyFocus { radius: root.border-radius; activate => { root.clicked(); } }
 }
 
 // A page that scrolls, with the scrollbar of the layout (a track with a rounded thumb).
@@ -3258,6 +3300,7 @@ component ShellTab inherits Rectangle {
         background: Theme.accent;
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    KeyFocus { radius: 4px * Ui.k; activate => { root.clicked(); } }
 }
 
 // Liquid Glass's light on a surface: a bright top-left sheen fading out (the curved, liquid look).
@@ -3347,6 +3390,7 @@ component ShellSideItem inherits Rectangle {
         if !App.side-compact: Text { text: root.text; font-size: 15px * Ui.t; font-weight: 700; color: Theme.expressive && root.on ? Theme.m-on-secondary-container : (root.on ? Theme.text : Theme.dim); vertical-alignment: center; overflow: elide; horizontal-alignment: Ui.start; }
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    KeyFocus { radius: root.border-radius; activate => { root.clicked(); } }
 }
 
 // The library on the left (RyM Side): the pages, then the playlists with their covers.
