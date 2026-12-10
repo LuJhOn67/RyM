@@ -278,9 +278,11 @@ impl Api {
     pub async fn search_paged(self, query: String) -> Result<Paged> {
         let cookie = self.cookie();
         let q = query.clone();
+        let q_lead = query.clone();
         let new = async move {
             let (songs, videos) = tokio::join!(crate::ytmusicapi::search(q.clone(), "songs", cookie.clone()), crate::ytmusicapi::search(q, "videos", cookie));
             let mut tracks = songs?;
+            let song_count = tracks.len();
             let seen: std::collections::HashSet<String> = tracks.iter().map(|t| t.video_id.clone()).collect();
             let found: Vec<Track> = videos.unwrap_or_default().into_iter().filter(|t| !seen.contains(&t.video_id)).map(video_row).collect();
             if let Ok(mut v) = video_ids().lock() {
@@ -290,9 +292,23 @@ impl Api {
                 v.extend(found.iter().map(|t| t.video_id.clone()));
             }
             tracks.extend(found);
+            lead_with_video(&q_lead, &mut tracks, song_count);
             Ok(Paged { tracks, more: None })
         };
         crate::ytmusicapi::fastest("search", new, self.builtin_search_paged(query)).await
+    }
+
+    /// [`search_paged`](Self::search_paged), then [`youtube_match`] first when YouTube Music
+    /// has no row searched for (the apps that show the results only once).
+    pub async fn search_with_youtube(self, query: String) -> Result<Paged> {
+        let mut page = self.search_paged(query.clone()).await?;
+        if needs_youtube(&query, &page.tracks)
+            && let Some(t) = youtube_match(query).await
+        {
+            page.tracks.retain(|r| r.video_id != t.video_id);
+            page.tracks.insert(0, t);
+        }
+        Ok(page)
     }
 
     /// Playlists for a search (the unfiltered search page's playlist rows), at most 10.
@@ -325,7 +341,9 @@ impl Api {
                 }
                 v.extend(found.iter().map(|t| t.video_id.clone()));
             }
+            let song_count = tracks.len();
             tracks.extend(found);
+            lead_with_video(&query, &mut tracks, song_count);
         }
         if tracks.is_empty() {
             songs?;
@@ -967,6 +985,64 @@ pub fn plays_of(video_id: &str) -> Option<String> {
 }
 
 /// A video found by search: its line has the views where a song has its album.
+/// A song only YouTube has as a video: when no song row is the one searched for (all the query's
+/// words in its title and artist) and a video row is, that video goes first, before the songs
+/// YouTube Music suggests instead. `songs`: how many rows at the start are songs.
+fn lead_with_video(query: &str, tracks: &mut Vec<Track>, songs: usize) {
+    let words = search_words(query);
+    if words.is_empty() {
+        return;
+    }
+    let is_it = |t: &Track| is_searched(&words, t);
+    if tracks[..songs.min(tracks.len())].iter().any(is_it) {
+        return;
+    }
+    if let Some(i) = (songs..tracks.len()).find(|&i| is_it(&tracks[i])) {
+        let video = tracks.remove(i);
+        tracks.insert(0, video);
+    }
+}
+
+/// No row is the one searched for: it isn't on YouTube Music, as a song or a video.
+pub fn needs_youtube(query: &str, rows: &[Track]) -> bool {
+    let words = search_words(query);
+    !words.is_empty() && !rows.iter().any(|t| is_searched(&words, t))
+}
+
+/// The same search on all of YouTube: its first row that is the one searched for (it plays as
+/// a song like any other row). At most 8 s; None when slow, failed or not found.
+pub async fn youtube_match(query: String) -> Option<Track> {
+    let words = search_words(&query);
+    let found = tokio::time::timeout(std::time::Duration::from_secs(8), crate::video::search_youtube(&query)).await.ok()?.ok()?;
+    let t = found.into_iter().find(|t| is_searched(&words, t))?;
+    if let Ok(mut v) = video_ids().lock() {
+        v.insert(t.video_id.clone());
+    }
+    Some(t)
+}
+
+/// The row is the one searched for: every word of the search in its title and artist.
+fn is_searched(words: &[String], t: &Track) -> bool {
+    let have = search_words(&format!("{} {}", t.title, t.artist));
+    words.iter().all(|w| have.contains(w))
+}
+
+/// Lowercase words, with Arabic letters that are written several ways made one (أ إ آ → ا, ة → ه, ى → ي).
+fn search_words(text: &str) -> Vec<String> {
+    let folded: String = text
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'أ' | 'إ' | 'آ' => 'ا',
+            'ة' => 'ه',
+            'ى' => 'ي',
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
+        })
+        .collect();
+    folded.split_whitespace().map(String::from).collect()
+}
+
 fn video_row(mut t: Track) -> Track {
     if t.album.ends_with("views") || t.album.ends_with("view") {
         t.album.clear();
@@ -1480,5 +1556,29 @@ mod playlist_row_tests {
         // An album or an artist isn't a playlist.
         let album = serde_json::json!({ "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_x" } } });
         assert!(playlist_row(&album).is_none());
+    }
+}
+
+#[cfg(test)]
+mod lead_tests {
+    use super::*;
+
+    fn row(id: &str, title: &str, artist: &str) -> Track {
+        Track { video_id: id.into(), title: title.into(), artist: artist.into(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None }
+    }
+
+    #[test]
+    fn a_song_only_on_video_leads() {
+        let mut t = vec![row("s1", "Other song", "Someone"), row("s2", "Another", "Else"), row("v1", "Lost Track (Live)", "Band"), row("v2", "Lost Track", "Band")];
+        lead_with_video("band lost track", &mut t, 2);
+        assert_eq!(t[0].video_id, "v1");
+        // The song is there as a song: nothing moves.
+        let mut t = vec![row("s1", "Lost Track", "Band"), row("v1", "Lost Track", "Band")];
+        lead_with_video("lost track", &mut t, 1);
+        assert_eq!(t[0].video_id, "s1");
+        // Arabic written two ways still matches.
+        let mut t = vec![row("s1", "غيرها", "س"), row("v1", "أغنية الحياة", "ف")];
+        lead_with_video("اغنيه الحياه", &mut t, 1);
+        assert_eq!(t[0].video_id, "v1");
     }
 }

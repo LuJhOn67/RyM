@@ -139,16 +139,80 @@ class MusicApi(private val cookie: String?) {
      * (songs that are only on YouTube, not on YouTube Music), each once. Both asked at once; one
      * failing still gives the other.
      */
-    suspend fun searchPaged(q: String): Paged = YtMusicApi.fastest("search", { it.tracks.isNotEmpty() }, {
+    suspend fun searchPaged(q: String): Paged = withYouTube(q, ytmSearchPaged(q))
+
+    private suspend fun ytmSearchPaged(q: String): Paged = YtMusicApi.fastest("search", { it.tracks.isNotEmpty() }, {
         kotlinx.coroutines.coroutineScope {
             val songs = async { YtMusicApi.search(q, "songs", cookie) }
             val videos = async { runCatching { YtMusicApi.search(q, "videos", cookie) }.getOrDefault(emptyList()) }
             val found = songs.await().toMutableList()
+            val songCount = found.size
             val seen = found.map { it.videoId }.toHashSet()
             videos.await().filter { seen.add(it.videoId) }.forEach { found += if (it.album.endsWith("views") || it.album.endsWith("view")) it.copy(album = "") else it }
+            leadWithVideo(q, found, songCount)
             Paged(found, null)
         }
     }) { builtinSearchPaged(q) }
+
+    /**
+     * A song only YouTube has as a video: when no song row is the one searched for (all the
+     * query's words in its title and artist) and a video row is, that video goes first. The
+     * same as the PC's `lead_with_video`.
+     */
+    /**
+     * Not on YouTube Music at all, as a song or a video: the same search on all of YouTube, its
+     * match first (it plays as a song like any other row). The same as the PC's search_paged.
+     */
+    private suspend fun withYouTube(q: String, page: Paged): Paged {
+        val words = searchWords(q)
+        if (words.isEmpty() || page.tracks.any { isSearched(words, it) }) return page
+        val hit = kotlinx.coroutines.withTimeoutOrNull(8_000) { runCatching { youtubeSearch(q) }.getOrNull() }
+            ?.firstOrNull { isSearched(words, it) } ?: return page
+        return page.copy(tracks = listOf(hit) + page.tracks.filter { it.videoId != hit.videoId })
+    }
+
+    /** YouTube's own search (any upload), the first page, the way NewPipe searches. */
+    private suspend fun youtubeSearch(q: String): List<Track> = withContext(Dispatchers.IO) {
+        com.rymplayer.playback.Streams.initNewPipe()
+        val search = org.schabi.newpipe.extractor.ServiceList.YouTube.getSearchExtractor(q, listOf("videos"), "")
+        search.fetchPage()
+        search.initialPage.items.filterIsInstance<org.schabi.newpipe.extractor.stream.StreamInfoItem>().mapNotNull { v ->
+            val id = v.url.substringAfter("v=", "").take(11).takeIf { it.length == 11 } ?: return@mapNotNull null
+            val secs = v.duration
+            Track(
+                videoId = id,
+                title = v.name,
+                artist = v.uploaderName.orEmpty(),
+                duration = when {
+                    secs >= 3600 -> "%d:%02d:%02d".format(secs / 3600, secs / 60 % 60, secs % 60)
+                    secs > 0 -> "%d:%02d".format(secs / 60, secs % 60)
+                    else -> ""
+                },
+                thumb = v.thumbnails.maxByOrNull { it.height }?.url,
+            )
+        }
+    }
+
+    private fun isSearched(words: List<String>, t: Track) = searchWords("${t.title} ${t.artist}").containsAll(words)
+
+    private fun leadWithVideo(q: String, found: MutableList<Track>, songs: Int) {
+        val words = searchWords(q)
+        if (words.isEmpty()) return
+        fun isIt(t: Track) = isSearched(words, t)
+        if (found.take(songs).any(::isIt)) return
+        val i = (songs until found.size).firstOrNull { isIt(found[it]) } ?: return
+        found.add(0, found.removeAt(i))
+    }
+
+    private fun searchWords(text: String): List<String> =
+        text.lowercase().map { c ->
+            when (c) {
+                'أ', 'إ', 'آ' -> 'ا'
+                'ة' -> 'ه'
+                'ى' -> 'ي'
+                else -> if (c.isLetterOrDigit()) c else ' '
+            }
+        }.joinToString("").split(' ').filter { it.isNotEmpty() }
 
     /** The built-in engine's search results (InnerTube), with their next pages. */
     suspend fun builtinSearchPaged(q: String): Paged = kotlinx.coroutines.coroutineScope {
@@ -157,8 +221,10 @@ class MusicApi(private val cookie: String?) {
         val songPage = songs.await()
         val videoPage = videos.await()
         val found = songPage.getOrNull()?.let { songRows(it) }.orEmpty().toMutableList()
+        val songCount = found.size
         val seen = found.map { it.videoId }.toHashSet()
         videoPage.getOrNull()?.let { page -> songRows(page).filter { seen.add(it.videoId) }.forEach { v -> val t = v.copy(title = Radio.cleanTitle(v.title, v.artist)); found += if (t.album.endsWith("views") || t.album.endsWith("view")) t.copy(album = "") else t } }
+        leadWithVideo(q, found, songCount)
         if (found.isEmpty()) songPage.getOrThrow().also { videoPage.getOrThrow() }
         Paged(found, songPage.getOrNull()?.let { nextToken(it) }?.let { More.Search(q, it) })
     }

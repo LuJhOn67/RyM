@@ -83,6 +83,8 @@ enum Ev {
     Store(anyhow::Result<Vec<rymplayer::plugins::Plugin>>),
     /// A video's picture and sound links (video plugin), and a song's direct link for VLC.
     VideoLinks(Track, anyhow::Result<(String, Option<String>)>),
+    /// After a search's results: its match from all of YouTube, to go first (None: nothing).
+    YouTubeHit(u64, Option<Track>),
     InVlc(u64, anyhow::Result<(String, Vec<(String, String)>)>),
     /// Up next saved as a playlist (what to say), a song added to one.
     SavedQueue(anyhow::Result<String>),
@@ -3757,16 +3759,21 @@ fn search(st: &Shared, q: String) {
     });
     // An artist's name: their page (their songs, the most played first), not songs like theirs.
     post(async move {
+        let asked = q.clone();
         let (artist, page, lists) = tokio::join!(api.clone().artist_named(q.clone()), api.clone().search_paged(q.clone()), tokio::time::timeout(Duration::from_secs(4), api.search_playlists(q)));
-        match artist {
-            Ok(Some((name, channel))) => Ev::ArtistSearch(id, name, channel),
-            // Playlists after the songs (the "Playlists" chip shows them alone).
-            _ => Ev::Search(id, page.map(|mut p| {
-                // Slow or failed: the songs come without them.
-                p.tracks.extend(lists.ok().and_then(Result::ok).unwrap_or_default());
-                p
-            })),
+        if let Ok(Some((name, channel))) = artist {
+            return Ev::ArtistSearch(id, name, channel);
         }
+        // Playlists after the songs (the "Playlists" chip shows them alone); slow or failed:
+        // the songs come without them.
+        let page = page.map(|mut p| {
+            p.tracks.extend(lists.ok().and_then(Result::ok).unwrap_or_default());
+            p
+        });
+        let look = page.as_ref().is_ok_and(|p| rymplayer::api::needs_youtube(&asked, &p.tracks));
+        // The results show now; a match from all of YouTube joins them when it comes.
+        send(Ev::Search(id, page));
+        Ev::YouTubeHit(id, if look { rymplayer::api::youtube_match(asked).await } else { None })
     });
 }
 
@@ -6721,6 +6728,19 @@ fn handle(st: &Shared, ev: Ev) {
                 Err(e) => toast(st, &format!("{}: {e}", tr("Search failed"))),
             }
         }
+        Ev::YouTubeHit(id, Some(t)) => {
+            {
+                let mut s = st.borrow_mut();
+                if s.search_id != id {
+                    return;
+                }
+                s.results.retain(|r| r.video_id != t.video_id);
+                s.results.insert(0, t);
+            }
+            show_songs(st, 'r');
+            mark_playing(st);
+        }
+        Ev::YouTubeHit(_, None) => {}
         Ev::Suggestions(asked, Ok(list)) => {
             if st.borrow().suggest_for.as_deref() != Some(asked.as_str()) {
                 return;

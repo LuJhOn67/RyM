@@ -1164,7 +1164,7 @@ impl App {
                             let words = rymplayer::lyrics::lyrics_query(&text).unwrap_or_default().to_string();
                             api.search_by_lyrics(words).await
                         }
-                        (_, _, _, Some(api)) => api.search_paged(text).await.map(|p| {
+                        (_, _, _, Some(api)) => api.search_with_youtube(text).await.map(|p| {
                             let _ = tx.send(Event::Goes(Page::Search, p.more));
                             p.tracks
                         }),

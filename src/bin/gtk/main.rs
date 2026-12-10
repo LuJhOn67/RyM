@@ -3682,7 +3682,7 @@ fn search_songs(ui: &Shared, q: String) {
         ui.borrow_mut().from_search = true;
         return;
     }
-    open_paged(ui, format!("{} \"{q}\"", tr("Results for")), api.search_paged(q));
+    open_paged(ui, format!("{} \"{q}\"", tr("Results for")), api.search_with_youtube(q));
     ui.borrow_mut().from_search = true;
 }
 

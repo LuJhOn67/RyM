@@ -66,6 +66,38 @@ pub async fn download_at(url: &str, height: Option<u32>) -> Result<PathBuf> {
     out.lines().map(str::trim).rfind(|l| !l.is_empty()).map(PathBuf::from).ok_or_else(|| anyhow!("yt-dlp saved nothing"))
 }
 
+/// YouTube's own search (any upload, not only YouTube Music's), the first 5: for a song
+/// YouTube Music doesn't have.
+pub async fn search_youtube(query: &str) -> Result<Vec<crate::api::Track>> {
+    let mut cmd = ytdlp()?;
+    cmd.args(["--flat-playlist", "-J"]).arg(format!("ytsearch5:{query}"));
+    let found: serde_json::Value = serde_json::from_str(&run(cmd).await?)?;
+    Ok(youtube_rows(&found))
+}
+
+/// yt-dlp's search entries as rows: title, channel, length and picture.
+fn youtube_rows(found: &serde_json::Value) -> Vec<crate::api::Track> {
+    let entries = found["entries"].as_array().map(Vec::as_slice).unwrap_or_default();
+    entries
+        .iter()
+        .filter_map(|e| {
+            let id = e["id"].as_str().filter(|id| id.len() == 11)?;
+            let secs = e["duration"].as_f64().unwrap_or(0.0) as u64;
+            Some(crate::api::Track {
+                video_id: id.into(),
+                title: e["title"].as_str().unwrap_or_default().into(),
+                artist: e["channel"].as_str().or(e["uploader"].as_str()).unwrap_or_default().into(),
+                album: String::new(),
+                duration: if secs >= 3600 { format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60) } else if secs > 0 { format!("{}:{:02}", secs / 60, secs % 60) } else { String::new() },
+                thumb: e["thumbnails"].as_array().and_then(|t| t.last()).and_then(|t| t["url"].as_str()).map(String::from),
+                album_id: None,
+                artist_id: None,
+                link: None,
+            })
+        })
+        .collect()
+}
+
 /// yt-dlp with the signed-in account (YouTube) and Node.js for YouTube's player code.
 fn ytdlp() -> Result<tokio::process::Command> {
     let mut cmd = tokio::process::Command::new("yt-dlp");
@@ -89,6 +121,20 @@ async fn run(mut cmd: tokio::process::Command) -> Result<String> {
         return Err(anyhow!("{}", err.lines().rev().find(|l| l.contains("ERROR")).unwrap_or("yt-dlp failed").trim()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn youtube_rows() {
+        let found = serde_json::json!({"entries": [
+            {"id": "dQw4w9WgXcQ", "title": "A video", "channel": "Someone", "duration": 3725.0, "thumbnails": [{"url": "a"}, {"url": "b"}]},
+            {"id": "UCchannel-not-a-video", "title": "A channel"},
+        ]});
+        let rows = super::youtube_rows(&found);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].artist.as_str(), rows[0].duration.as_str(), rows[0].thumb.as_deref()), ("Someone", "1:02:05", Some("b")));
+    }
 }
 
 #[cfg(test)]
