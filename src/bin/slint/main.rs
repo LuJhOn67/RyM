@@ -435,13 +435,92 @@ fn post(task: impl Future<Output = Ev> + Send + 'static) {
     });
 }
 
+/// The answer's name, for the slow-step log (which answer held the window).
+fn ev_name(ev: &Ev) -> &'static str {
+    match ev {
+        Ev::FolderPicked { .. } => "FolderPicked",
+        Ev::IconPicked { .. } => "IconPicked",
+        Ev::Auth { .. } => "Auth",
+        Ev::Account { .. } => "Account",
+        Ev::Avatar { .. } => "Avatar",
+        Ev::Home { .. } => "Home",
+        Ev::HomeMore { .. } => "HomeMore",
+        Ev::Playlists { .. } => "Playlists",
+        Ev::Liked { .. } => "Liked",
+        Ev::List { .. } => "List",
+        Ev::ListPaged { .. } => "ListPaged",
+        Ev::ListMore { .. } => "ListMore",
+        Ev::Search { .. } => "Search",
+        Ev::Suggestions { .. } => "Suggestions",
+        Ev::Cover { .. } => "Cover",
+        Ev::Art { .. } => "Art",
+        Ev::Fetched { .. } => "Fetched",
+        Ev::Lyrics { .. } => "Lyrics",
+        Ev::Translated { .. } => "Translated",
+        Ev::Radio { .. } => "Radio",
+        Ev::NewDirection { .. } => "NewDirection",
+        Ev::LinkSongs { .. } => "LinkSongs",
+        Ev::Incoming { .. } => "Incoming",
+        Ev::Handed { .. } => "Handed",
+        Ev::Similar { .. } => "Similar",
+        Ev::SameArtist { .. } => "SameArtist",
+        Ev::ArtistFound { .. } => "ArtistFound",
+        Ev::Rated { .. } => "Rated",
+        Ev::Downloaded { .. } => "Downloaded",
+        Ev::Update { .. } => "Update",
+        Ev::Installed { .. } => "Installed",
+        Ev::MediaKey { .. } => "MediaKey",
+        Ev::Store { .. } => "Store",
+        Ev::VideoLinks { .. } => "VideoLinks",
+        Ev::Renewed { .. } => "Renewed",
+        Ev::YouTubeHit { .. } => "YouTubeHit",
+        Ev::InVlc { .. } => "InVlc",
+        Ev::SavedQueue { .. } => "SavedQueue",
+        Ev::AddedTo { .. } => "AddedTo",
+        Ev::History { .. } => "History",
+        Ev::ResultsMore { .. } => "ResultsMore",
+        Ev::TrayShow => "TrayShow",
+        Ev::TrayMenu { .. } => "TrayMenu",
+        Ev::Sources { .. } => "Sources",
+        Ev::Romaji { .. } => "Romaji",
+        Ev::YtDlp { .. } => "YtDlp",
+        Ev::Parsers { .. } => "Parsers",
+        Ev::Bgutil { .. } => "Bgutil",
+        Ev::AiTested { .. } => "AiTested",
+        Ev::AiTaste { .. } => "AiTaste",
+        Ev::AiModels { .. } => "AiModels",
+        Ev::AiOrder { .. } => "AiOrder",
+        Ev::ParsersStatus { .. } => "ParsersStatus",
+        Ev::LastFmToken { .. } => "LastFmToken",
+        Ev::LastFmSession { .. } => "LastFmSession",
+        Ev::Batch { .. } => "Batch",
+        Ev::LinkPause => "LinkPause",
+        Ev::Peer { .. } => "Peer",
+        Ev::Remote { .. } => "Remote",
+        Ev::Segments { .. } => "Segments",
+        Ev::YtDlpStatus { .. } => "YtDlpStatus",
+        Ev::TookOver { .. } => "TookOver",
+        Ev::Blended { .. } => "Blended",
+        Ev::Preview { .. } => "Preview",
+        Ev::FocusSongs { .. } => "FocusSongs",
+        Ev::PointsFile { .. } => "PointsFile",
+        Ev::HubLinked { .. } => "HubLinked",
+        Ev::ArtistSearch { .. } => "ArtistSearch",
+        Ev::AutoEq { .. } => "AutoEq",
+        Ev::RoadSongs { .. } => "RoadSongs",
+        Ev::CacheCleared { .. } => "CacheCleared",
+        Ev::Done => "Done",
+    }
+}
+
 /// Hands an answer from another thread to the window's thread.
 fn send(ev: Ev) {
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(st) = STATE.with(|s| s.borrow().clone()) {
             let at = Instant::now();
+            let name = ev_name(&ev);
             handle(&st, ev);
-            slow("an answer", at);
+            slow(name, at);
         }
     });
 }
@@ -993,6 +1072,7 @@ fn wire(ui: &AppWindow, st: &Shared) {
                 let first = first.max(0) as usize;
                 if s.list_first != first {
                     s.list_first = first;
+                    list_covers(&mut s);
                     list_window(&s);
                 }
             });
@@ -1716,6 +1796,18 @@ fn slow(what: &'static str, at: Instant) {
     }
 }
 
+/// The open list's covers, for the rows on screen only (a list of 1,500 likes asked for all 1,500
+/// at once, each answer then going over every row): ones already in go straight into their row.
+fn list_covers(s: &mut State) {
+    let first = s.list_first.min(s.list.len());
+    let end = (first + LIST_WINDOW).min(s.list.len());
+    for i in first..end {
+        let thumb = s.list[i].thumb.clone();
+        let img = cover(s, thumb.as_ref(), ROW_PX);
+        fill_song(&s.m.list, i, (!empty(&img)).then_some(img));
+    }
+}
+
 /// Covers that came in go into the rows still waiting for them.
 fn fill_covers(st: &Shared) {
     let s = st.borrow();
@@ -1725,11 +1817,12 @@ fn fill_covers(st: &Shared) {
     for (i, t) in s.q.songs.iter().skip(start).take(QUEUE_SHOWN).enumerate() {
         fill_song(&s.m.queue, i, get(t, ROW_PX));
     }
-    let list: Vec<&Track> = s.list.iter().collect();
-    for (model, tracks) in [(&s.m.list, list), (&s.m.results, shown_results(&s))] {
-        for (i, t) in tracks.iter().enumerate() {
-            fill_song(model, i, get(t, ROW_PX));
-        }
+    let first = s.list_first.min(s.list.len());
+    for (i, t) in s.list.iter().enumerate().skip(first).take(LIST_WINDOW) {
+        fill_song(&s.m.list, i, get(t, ROW_PX));
+    }
+    for (i, t) in shown_results(&s).iter().enumerate() {
+        fill_song(&s.m.results, i, get(t, ROW_PX));
     }
     list_window(&s);
     for (model, tracks) in [(&s.m.similar, &s.similar), (&s.m.same, &s.same)] {
@@ -1777,12 +1870,17 @@ fn fill_card(model: &VecModel<Card>, i: usize, img: Option<Image>) {
 }
 
 fn song_item(s: &mut State, key: String, t: &Track) -> Song {
+    song_row(s, key, t, true)
+}
+
+/// A song's row; `ask_cover`: fetch its cover when it isn't in yet (else only a cover already in).
+fn song_row(s: &mut State, key: String, t: &Track, ask_cover: bool) -> Song {
     let playing = s.q.now().is_some_and(|n| n.video_id == t.video_id);
     Song {
         key: key.into(),
         title: t.title.clone().into(),
         artist: t.artist.clone().into(),
-        cover: cover(s, t.thumb.as_ref(), ROW_PX),
+        cover: if ask_cover { cover(s, t.thumb.as_ref(), ROW_PX) } else { t.thumb.as_ref().and_then(|u| s.covers.get(&rymplayer::api::thumb_sized(u, ROW_PX)).cloned()).unwrap_or_default() },
         liked: s.liked.contains(&t.video_id),
         playing,
         video: rymplayer::api::found_as_video(&t.video_id),
@@ -1905,8 +2003,9 @@ fn show_songs(st: &Shared, which: char) {
     let mut s = st.borrow_mut();
     if which == 'l' {
         let tracks = s.list.clone();
-        let items: Vec<Song> = tracks.iter().enumerate().map(|(i, t)| song_item(&mut s, format!("l:{i}"), t)).collect();
+        let items: Vec<Song> = tracks.iter().enumerate().map(|(i, t)| song_row(&mut s, format!("l:{i}"), t, false)).collect();
         s.m.list.set_vec(items);
+        list_covers(&mut s);
         list_window(&s);
         return;
     }
