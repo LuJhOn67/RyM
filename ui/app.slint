@@ -177,7 +177,8 @@ export global Theme {
     out property <color> dim: expressive ? m-on-surface-variant : (custom ? p.dim : (index >= 4 ? #aaaaaa : (index == 3 ? #898989 : (index == 2 ? #aaaaaa : #c6c6c6))));
     out property <color> faint: expressive ? m-on-surface-variant : (custom ? p.dim : (index >= 4 ? #8f8f8f : (index == 3 ? #898989 : (index == 2 ? #9a9a9a : #d5d5d5))));
     out property <color> icon: expressive ? m-on-surface : (custom ? p.icon : (index >= 4 ? #ffffff : (index == 3 ? #e0e0e0 : (index == 2 ? #f1f1f1 : #e4e3e3))));
-    out property <color> handle: expressive ? m-outline-variant : (custom ? p.dim.with-alpha(0.7) : (index >= 4 ? #5a5a5a : (index == 3 ? #535353 : (index == 2 ? #717171 : #666477))));
+    // At least 3:1 against bg (WCAG non-text contrast): Flow/Top/Side 3.10, Noir 3.10, Wide 3.93, Dusk 3.07.
+    out property <color> handle: expressive ? m-outline-variant : (custom ? p.dim.with-alpha(0.7) : (index >= 4 ? #616161 : (index == 3 ? #626262 : (index == 2 ? #717171 : #7f7d90))));
     out property <color> accent: expressive ? m-primary : (cover-accent ? cover-color : (custom ? p.accent : index >= 4 ? #ff5533 : (index == 3 ? #1ed760 : (index == 2 ? #ff4e45 : #ea814a))));
     // Text and icons on the accent: dark ink or white, whichever has the higher contrast
     // (relative luminance, gamma 2.2); RyM Expressive keeps its own on-primary.
