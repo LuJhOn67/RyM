@@ -91,6 +91,9 @@ pub fn read_named(name: &str) -> Option<String> {
 pub fn forget_cookie() {
     let _ = std::fs::remove_file(sealed_path());
     let _ = std::fs::remove_file(crate::cookie_path());
+    // The plain copy yt-dlp reads, and the sign-in window's profile: both hold the session too.
+    let _ = std::fs::remove_file(crate::data_dir().join("cookies-ytdlp.txt"));
+    let _ = std::fs::remove_dir_all(crate::data_dir().join("webview-signin"));
 }
 
 /// [`read_cookie`] shaped like `fs::read_to_string` (NotFound when signed out).

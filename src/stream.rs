@@ -535,6 +535,12 @@ pub(crate) fn write_cookie_file(header: &str, path: &Path) -> Result<()> {
         out.push_str(&format!(".youtube.com\tTRUE\t/\tTRUE\t2147483647\t{name}\t{value}\n"));
     }
     std::fs::write(path, out)?;
+    // Owner-only, like the saved sign-in itself (other users on Linux could read it).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
     Ok(())
 }
 

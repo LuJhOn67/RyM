@@ -691,7 +691,7 @@ impl Default for Config {
             border: Border::Rounded,
             nerd_icons: false,
             term_keys: Default::default(),
-            remote_control: true,
+            remote_control: false,
         }
     }
 }
