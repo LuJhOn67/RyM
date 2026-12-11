@@ -396,6 +396,8 @@ fun SongSheet(vm: AppViewModel, m: MenuFor, onDismiss: () -> Unit) {
     // "Download": what to download, and only that.
     if (askDownload) {
         val video = vm.hasVideo && com.rymplayer.data.isYouTube(t.videoId)
+        // The song's link is looked up while the choice is read, so the download starts at once.
+        LaunchedEffect(t.videoId) { if (com.rymplayer.data.isYouTube(t.videoId)) com.rymplayer.playback.Streams.prefetchLink(t.videoId) }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { askDownload = false; onDismiss() },
             title = { Text(tr("What to download?")) },

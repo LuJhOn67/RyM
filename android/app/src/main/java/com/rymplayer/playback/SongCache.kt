@@ -52,6 +52,31 @@ object SongCache {
             .onFailure { if (it !is java.io.InterruptedIOException) android.util.Log.w("RyM", "song cache: $key not kept (${it.message})") }
     }
 
+    /**
+     * Writes a song kept whole here into [dir] (no internet needed); null if it isn't all there,
+     * or, with [best], if it isn't the 256 kbps stream.
+     */
+    fun saveTo(ctx: Context, videoId: String, dir: File, best: Boolean): File? {
+        val c = get(ctx)
+        val key = c.keys.firstOrNull { it.startsWith("$videoId/") && whole(c, it) && (!best || it.endsWith("/774")) } ?: return null
+        val out = File(dir, "$videoId.${if (key.substringAfter('/') in setOf("139", "140", "141")) "m4a" else "webm"}")
+        val src = androidx.media3.datasource.cache.CacheDataSource(c, null)
+        src.open(androidx.media3.datasource.DataSpec.Builder().setUri(OFFLINE + key).setKey(key).build())
+        try {
+            out.outputStream().use { o ->
+                val buf = ByteArray(1 shl 16)
+                while (true) {
+                    val n = src.read(buf, 0, buf.size)
+                    if (n == androidx.media3.common.C.RESULT_END_OF_INPUT) break
+                    o.write(buf, 0, n)
+                }
+            }
+        } finally {
+            src.close()
+        }
+        return out
+    }
+
     @Volatile private var writing: androidx.media3.datasource.cache.CacheWriter? = null
 
     private fun whole(c: SimpleCache, key: String): Boolean {

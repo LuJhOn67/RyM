@@ -251,18 +251,23 @@ object Streams {
         if (com.rymplayer.data.SoundCloud.isSoundCloud(videoId)) {
             return com.rymplayer.data.YtDlp.downloadAudio(ctx, com.rymplayer.data.SoundCloud.url(videoId), dir(ctx), videoId).also { trim(ctx) }
         }
-        val found = cachedLink(videoId)
-        val (url, ext) = found.url to found.ext
         val part = File(dir(ctx), "$videoId.part")
-        val done = File(dir(ctx), "$videoId.$ext")
-        try {
-            // The stream wants the user agent of the client that made the link; a browser's otherwise.
-            runCatching { save(url, userAgentFor(url), part) }.getOrElse { save(url, OkDownloader.UA, part) }
+        // The stream wants the user agent of the client that made the link; a browser's otherwise.
+        fun get(l: Link) = runCatching { save(l.url, userAgentFor(l.url), part) }.getOrElse { save(l.url, OkDownloader.UA, part) }
+        val ext = try {
+            val found = cachedLink(videoId)
+            runCatching { get(found) }.map { found.ext }.getOrElse {
+                // A kept link YouTube now refuses: once more with a new one.
+                android.util.Log.w("RyM", "kept link for $videoId refused (${it.message}), looking it up again")
+                forgetLink(videoId)
+                cachedLink(videoId).also(::get).ext
+            }
         } catch (e: Exception) {
             part.delete()
             android.util.Log.w("RyM", "download failed for $videoId", e)
             throw e
         }
+        val done = File(dir(ctx), "$videoId.$ext")
         check(part.renameTo(done)) { "can't keep the downloaded song" }
         trim(ctx)
         return done
@@ -373,6 +378,19 @@ object Streams {
             url = YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(videoId, url)
         }
         return url to (if (best.optString("mimeType").contains("mp4")) "m4a" else "webm")
+    }
+
+    /** The account's best audio (256 kbps with Premium) from YouTube Music's own player, saved in [dir]. Blocking. */
+    fun bestFile(videoId: String, dir: File): File {
+        val (url, ext) = premiumLink(videoId)
+        val file = File(dir, "$videoId.$ext")
+        try {
+            runCatching { save(url, userAgentFor(url), file) }.getOrElse { save(url, OkDownloader.UA, file) }
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+        return file
     }
 
     private fun link(videoId: String): Pair<String, String> {

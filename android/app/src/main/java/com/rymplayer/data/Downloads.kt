@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
+import java.io.File
 import com.rymplayer.playback.Streams
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -117,60 +118,71 @@ object Downloads {
 
     suspend fun save(ctx: Context, t: Track, cookie: String?, best: Boolean): String = withContext(Dispatchers.IO) {
         uriFor(ctx, t.videoId)?.let { return@withContext "already saved" }
-        // Best: yt-dlp with the account (256 kbps for Premium, slow on a phone); if it fails, or
-        // in fast mode, the file playback uses (about 160 kbps, in seconds).
-        val audio = if (best && isYouTube(t.videoId)) {
-            runCatching { YtDlp.download(ctx, t.videoId, cookie) }
-                .onFailure { android.util.Log.w("RyM", "yt-dlp download of ${t.videoId} failed, using the player's file", it) }
-                .getOrElse { Streams.audioFile(ctx, t.videoId) }
-        } else {
-            Streams.audioFile(ctx, t.videoId)
-        }
-        val mp4 = audio.extension == "m4a"
-        val base = safeName("${t.artist} - ${t.title}")
-        // Some phones refuse ".webm" in Music (they take it for video); Matroska is the same container.
-        val kinds = if (mp4) listOf("m4a" to "audio/mp4") else listOf("webm" to "audio/webm", "mka" to "audio/x-matroska")
-        val resolver = ctx.contentResolver
-        var name = ""
-        var refused: Exception? = null
-        // A folder picked in the settings (an SD card's too): the file goes there.
-        folder(ctx)?.let { tree ->
-            val parent = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, android.provider.DocumentsContract.getTreeDocumentId(tree))
-            val (ext, mime) = kinds.first()
-            name = "$base.$ext"
-            val doc = android.provider.DocumentsContract.createDocument(resolver, parent, mime, name) ?: error("can't create the file in ${folderName(ctx)}")
+        // A song heard before is copied from the song cache (no internet). Best: YouTube Music's
+        // own player with the account (256 kbps for Premium), then yt-dlp (slow on a phone); if
+        // both fail, or in fast mode, the file playback uses (about 160 kbps, in seconds).
+        // Signed out, yt-dlp gets the same 160 kbps as the fast way, only slower.
+        val best = best && !cookie.isNullOrBlank()
+        val tmp = File(ctx.cacheDir, "saving").apply { mkdirs() }
+        val audio = runCatching { com.rymplayer.playback.SongCache.saveTo(ctx, t.videoId, tmp, best) }.getOrNull()
+            ?: if (best && isYouTube(t.videoId)) {
+                runCatching { Streams.bestFile(t.videoId, tmp) }
+                    .onFailure { android.util.Log.w("RyM", "YouTube Music's player gave no file for ${t.videoId}, trying yt-dlp", it) }
+                    .recoverCatching { YtDlp.download(ctx, t.videoId, cookie) }
+                    .onFailure { android.util.Log.w("RyM", "yt-dlp download of ${t.videoId} failed, using the player's file", it) }
+                    .getOrElse { Streams.audioFile(ctx, t.videoId) }
+            } else {
+                Streams.audioFile(ctx, t.videoId)
+            }
+        try {
+            val mp4 = audio.extension == "m4a"
+            val base = safeName("${t.artist} - ${t.title}")
+            // Some phones refuse ".webm" in Music (they take it for video); Matroska is the same container.
+            val kinds = if (mp4) listOf("m4a" to "audio/mp4") else listOf("webm" to "audio/webm", "mka" to "audio/x-matroska")
+            val resolver = ctx.contentResolver
+            var name = ""
+            var refused: Exception? = null
+            // A folder picked in the settings (an SD card's too): the file goes there.
+            folder(ctx)?.let { tree ->
+                val parent = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, android.provider.DocumentsContract.getTreeDocumentId(tree))
+                val (ext, mime) = kinds.first()
+                name = "$base.$ext"
+                val doc = android.provider.DocumentsContract.createDocument(resolver, parent, mime, name) ?: error("can't create the file in ${folderName(ctx)}")
+                try {
+                    resolver.openOutputStream(doc)!!.use { out -> audio.inputStream().use { it.copyTo(out) } }
+                } catch (e: Exception) {
+                    runCatching { android.provider.DocumentsContract.deleteDocument(resolver, doc) }
+                    throw e
+                }
+                remember(ctx, t, doc)
+                return@withContext name
+            }
+            val item = kinds.firstNotNullOfOrNull { (ext, mime) ->
+                name = "$base.$ext"
+                val values = ContentValues().apply {
+                    put(MediaStore.Audio.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Audio.Media.MIME_TYPE, mime)
+                    put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/RymPlayer")
+                    put(MediaStore.Audio.Media.TITLE, t.title)
+                    put(MediaStore.Audio.Media.ARTIST, t.artist)
+                    put(MediaStore.Audio.Media.IS_PENDING, 1)
+                }
+                runCatching { resolver.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values) }
+                    .onFailure { refused = it as? Exception; android.util.Log.w("RyM", "Music folder refused $name", it) }
+                    .getOrNull()
+            } ?: error("can't create the file in Music${refused?.message?.let { ": $it" } ?: ""}")
             try {
-                resolver.openOutputStream(doc)!!.use { out -> audio.inputStream().use { it.copyTo(out) } }
+                resolver.openOutputStream(item)!!.use { out -> audio.inputStream().use { it.copyTo(out) } }
+                resolver.update(item, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null)
             } catch (e: Exception) {
-                runCatching { android.provider.DocumentsContract.deleteDocument(resolver, doc) }
+                resolver.delete(item, null, null)
                 throw e
             }
-            remember(ctx, t, doc)
-            return@withContext name
+            remember(ctx, t, item)
+            name
+        } finally {
+            if (audio.parentFile == tmp) audio.delete()
         }
-        val item = kinds.firstNotNullOfOrNull { (ext, mime) ->
-            name = "$base.$ext"
-            val values = ContentValues().apply {
-                put(MediaStore.Audio.Media.DISPLAY_NAME, name)
-                put(MediaStore.Audio.Media.MIME_TYPE, mime)
-                put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/RymPlayer")
-                put(MediaStore.Audio.Media.TITLE, t.title)
-                put(MediaStore.Audio.Media.ARTIST, t.artist)
-                put(MediaStore.Audio.Media.IS_PENDING, 1)
-            }
-            runCatching { resolver.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values) }
-                .onFailure { refused = it as? Exception; android.util.Log.w("RyM", "Music folder refused $name", it) }
-                .getOrNull()
-        } ?: error("can't create the file in Music${refused?.message?.let { ": $it" } ?: ""}")
-        try {
-            resolver.openOutputStream(item)!!.use { out -> audio.inputStream().use { it.copyTo(out) } }
-            resolver.update(item, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null)
-        } catch (e: Exception) {
-            resolver.delete(item, null, null)
-            throw e
-        }
-        remember(ctx, t, item)
-        name
     }
 
     /** The saved file of [t], for the Downloads list and playing it from there. */
