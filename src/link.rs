@@ -84,12 +84,43 @@ impl From<LinkTrack> for Track {
     }
 }
 
-/// The account's key in the notes: devices with the same one belong together. A hash, so the
-/// note doesn't carry the account's name.
-pub fn account_key(name: &str, handle: &str) -> String {
+/// The private playlist whose id makes the account's key. Only the account sees it, so a device on
+/// the Wi-Fi can't work the key out (an account's name and @handle are public).
+pub const KEY_PLAYLIST: &str = "RyM Link";
+
+/// The account's key from its "RyM Link" playlists' ids: the smallest, so two devices that each
+/// made one still agree. Devices with the same key belong together.
+pub fn key_from_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Option<String> {
     use sha2::Digest;
-    let hash = sha2::Sha256::digest(format!("rym-link|{name}|{handle}").as_bytes());
-    hash.iter().take(8).map(|b| format!("{b:02x}")).collect()
+    let id = ids.into_iter().map(|i| i.strip_prefix("VL").unwrap_or(i)).filter(|i| !i.is_empty()).min()?;
+    let hash = sha2::Sha256::digest(format!("rym-link|{id}").as_bytes());
+    Some(hash.iter().take(8).map(|b| format!("{b:02x}")).collect())
+}
+
+/// The account's key: its private "RyM Link" playlist, made the first time. Kept per account
+/// (`handle`) once known, so the playlist is looked for (or made) only once on each device.
+// shortcut: only the library's first page is read, a continuation if a key ever goes missing there.
+pub async fn secret_key(api: crate::api::Api, handle: &str) -> Result<String> {
+    let path = crate::data_dir().join("link-key.json");
+    let mut kept: std::collections::BTreeMap<String, String> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    if let Some(k) = kept.get(handle) {
+        return Ok(k.clone());
+    }
+    let key = look_up_key(api).await?;
+    kept.insert(handle.to_string(), key.clone());
+    let _ = std::fs::write(&path, serde_json::to_vec(&kept)?);
+    Ok(key)
+}
+
+async fn look_up_key(api: crate::api::Api) -> Result<String> {
+    let find = |found: &[crate::api::Playlist]| key_from_ids(found.iter().filter(|p| p.title == KEY_PLAYLIST).map(|p| p.id.as_str()));
+    if let Some(k) = find(&api.clone().library_playlists().await?) {
+        return Ok(k);
+    }
+    let made = api.clone().create_playlist(KEY_PLAYLIST.into()).await?;
+    // Another device may have made one at the same moment: the list decides, as it will next time.
+    let again = api.library_playlists().await.unwrap_or_default();
+    find(&again).or_else(|| key_from_ids([made.id.as_str()])).ok_or_else(|| anyhow!("no link key"))
 }
 
 /// What the notes carry in place of the key: a hash of it. Anyone on the Wi-Fi hears the notes; with
@@ -658,12 +689,15 @@ mod tests {
         assert!(parse(b"hello").is_none());
         assert!(parse(br#"{"rym":2,"kind":"phone","device":"","account":"","port":1,"playing":false}"#).is_none());
         // The same on the phone (Link.kt's test checks this value too).
-        assert_eq!(account_key("Willy", "@willy"), account_key("Willy", "@willy"));
-        assert_ne!(account_key("Willy", "@willy"), account_key("Willy", "@other"));
-        assert_eq!(account_key("Test", "@test").len(), 16);
+        // The phone and the PC agree whichever way the id is written, and on the smallest of two.
+        assert_eq!(key_from_ids(["VLPLb", "PLa"]), key_from_ids(["PLa"]));
+        assert_ne!(key_from_ids(["PLa"]), key_from_ids(["PLb"]));
+        // The phone's LinkTest checks the same value.
+        assert_eq!(key_from_ids(["PLa"]).as_deref(), Some("ba0f8c7fff7d9e08"));
+        assert_eq!(key_from_ids(Vec::<&str>::new()), None);
+        assert_eq!(key_from_ids(["VL"]), None);
         // The phone's LinkTest gives the same tag for this key.
         assert_eq!(tag("b3827702b3d0f98e"), "7db69811bf06c5c0");
-        println!("{}", account_key("Test", "@test"));
         let state: State = serde_json::from_str(r#"{"songs":[{"video_id":"a","title":"A"},{"video_id":"b"}],"current":1,"position":12.0,"playing":true}"#).unwrap();
         let t: Track = state.songs[1].clone().into();
         assert_eq!((t.video_id.as_str(), state.current), ("b", 1));
@@ -734,8 +768,8 @@ mod network_tests {
     #[ignore]
     async fn live_account_key() {
         let cookie = crate::secret::read_cookie_io().expect("signed in");
-        let a = crate::api::Api::with_cookie(cookie).await.unwrap().account().await.unwrap();
-        println!("key {}", account_key(&a.name, &a.handle));
+        let api = crate::api::Api::with_cookie(cookie).await.unwrap();
+        println!("key {}", secret_key(api, "live-test").await.unwrap());
     }
 
     #[test]

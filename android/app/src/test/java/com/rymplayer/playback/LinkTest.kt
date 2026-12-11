@@ -18,7 +18,10 @@ class LinkTest {
     @Test
     fun theSameKeyAsThePc() {
         // src/link.rs's test gives this for the same account.
-        assertEquals("b3827702b3d0f98e", Link.accountKey("Test", "@test"))
+        // The PC's link::key_from_ids gives the same, whichever way the id is written.
+        assertEquals("ba0f8c7fff7d9e08", Link.keyFromIds(listOf("PLa")))
+        assertEquals(Link.keyFromIds(listOf("PLa")), Link.keyFromIds(listOf("VLPLb", "VLPLa")))
+        assertEquals(null, Link.keyFromIds(emptyList()))
         assertEquals("the PC's link::tag for this key", "7db69811bf06c5c0", Link.tag("b3827702b3d0f98e"))
     }
 

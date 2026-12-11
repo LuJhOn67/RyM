@@ -1,7 +1,6 @@
 package com.rymplayer.playback
 
 import android.content.Context
-import android.net.Uri
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -26,9 +25,10 @@ object SongCache {
     /** The cache key for a song played from [url]: YouTube's audio only (its links expire). */
     fun keyFor(videoId: String, url: String): String? {
         if (url.startsWith(OFFLINE)) return url.removePrefix(OFFLINE)
-        val u = Uri.parse(url)
+        val u = runCatching { java.net.URI(url) }.getOrNull() ?: return null
         if (!u.host.orEmpty().endsWith("googlevideo.com")) return null
-        return u.getQueryParameter("itag")?.let { "$videoId/$it" }
+        val itag = u.rawQuery.orEmpty().split('&').firstNotNullOfOrNull { kv -> kv.split('=', limit = 2).takeIf { it[0] == "itag" }?.getOrNull(1) }
+        return itag?.takeIf { it.isNotEmpty() }?.let { "$videoId/$it" }
     }
 
     /** A link that plays the song whole from the cache, without internet; null if it isn't all there. */

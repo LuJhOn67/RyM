@@ -669,6 +669,8 @@ enum Ev {
     Handed(anyhow::Result<Vec<Track>>),
     /// The signed-in Google account, then its picture's bytes.
     Account(anyhow::Result<rymplayer::api::Account>),
+    /// The account's RyM Link key (its private playlist).
+    LinkKey(anyhow::Result<String>),
     Avatar(String, anyhow::Result<Vec<u8>>),
     Home(anyhow::Result<feed::Refreshed>),
     /// A page's songs; the number is the page it was asked for (older answers are dropped).
@@ -6616,7 +6618,7 @@ fn media_sync(ui: &Shared) {
 /// (or, with "ask" chosen, a question first). Once per song and phone.
 fn heard_peer(ui: &Shared, note: rymplayer::link::Announce, ip: std::net::IpAddr) {
     // RaM points sync with the phone of the same account (at most every half hour).
-    let mine = ui.borrow().account.as_ref().map(|a| rymplayer::link::account_key(&a.name, &a.handle));
+    let mine = ui.borrow().link.lock().ok().and_then(|p| p.account.clone());
     if let Some(key) = mine.filter(|k| note.kind == "phone" && rymplayer::link::same_account(&note.account, k)) {
         let port = note.port;
         ui.borrow_mut().last_phone = Some((ip, port, key.clone()));
@@ -6628,7 +6630,7 @@ fn heard_peer(ui: &Shared, note: rymplayer::link::Announce, ip: std::net::IpAddr
     }
     let (mine, auto) = {
         let mut s = ui.borrow_mut();
-        let mine = s.account.as_ref().map(|a| rymplayer::link::account_key(&a.name, &a.handle));
+        let mine = s.link.lock().ok().and_then(|p| p.account.clone());
         let idle = !s.loading && !s.audio.as_ref().is_some_and(|a| a.is_playing());
         // Seamless Music off: the phones are ignored.
         let on = s.config.cross_ears;
@@ -6936,13 +6938,19 @@ fn poll_events(ui: &Shared) {
                         Ev::Avatar(url, bytes)
                     });
                 }
-                {
-                    let mut s = ui.borrow_mut();
-                    if let Ok(mut p) = s.link.lock() {
-                        p.account = Some(rymplayer::link::account_key(&a.name, &a.handle));
-                    }
-                    s.account = Some(a);
+                if let Some(api) = ui.borrow().api.clone() {
+                    let handle = a.handle.clone();
+                    post(ui, async move { Ev::LinkKey(rymplayer::link::secret_key(api, &handle).await) });
                 }
+                ui.borrow_mut().account = Some(a);
+            }
+            Ev::LinkKey(Ok(key)) => {
+                if let Ok(mut p) = ui.borrow().link.lock() {
+                    p.account = Some(key);
+                }
+            }
+            Ev::LinkKey(Err(e)) => {
+                eprintln!("link key: {e}");
             }
             // Signed in, but the account menu didn't answer: the picture's place shows a plain icon.
             Ev::Account(Err(e)) => {

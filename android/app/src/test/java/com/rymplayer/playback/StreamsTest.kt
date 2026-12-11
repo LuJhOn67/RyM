@@ -3,6 +3,19 @@ package com.rymplayer.playback
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
+/** Kept songs are found by song and format: two formats of one song never share bytes. */
+class SongCacheKeyTest {
+    @Test
+    fun keysBySongAndFormat() {
+        assertEquals("abc/140", SongCache.keyFor("abc", "https://rr1---sn-x.googlevideo.com/videoplayback?expire=1&itag=140&mime=audio"))
+        assertEquals("abc/251", SongCache.keyFor("abc", "https://rr1---sn-x.googlevideo.com/videoplayback?itag=251"))
+        assertEquals("the offline link keeps its key", "abc/140", SongCache.keyFor("abc", "https://cache.rym/abc/140"))
+        assertEquals(null, SongCache.keyFor("abc", "https://example.com/song.mp3?itag=140"))
+        assertEquals(null, SongCache.keyFor("abc", "content://media/external/audio/media/1"))
+        assertEquals(null, SongCache.keyFor("abc", "https://rr1.googlevideo.com/videoplayback?mime=audio"))
+    }
+}
+
 class DownloadNameTest {
     @Test
     fun safeNames() {

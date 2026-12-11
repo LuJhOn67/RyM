@@ -1675,8 +1675,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     .onFailure { android.util.Log.w("RyM", "link: no account (${it.message})") }
                     .getOrNull()?.let { a ->
                         account = a
-                        com.rymplayer.playback.Link.account = com.rymplayer.playback.Link.accountKey(a.name, a.handle)
-                        android.util.Log.w("RyM", "link: account key ${com.rymplayer.playback.Link.account}")
+                        runCatching { com.rymplayer.playback.Link.secretKey(getApplication(), api, a.handle) }
+                            .onSuccess { com.rymplayer.playback.Link.account = it }
+                            .onFailure { android.util.Log.w("RyM", "link: no key (${it.message})") }
                     }
             }
         }

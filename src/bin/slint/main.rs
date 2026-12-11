@@ -46,6 +46,8 @@ enum Ev {
     IconPicked(Option<std::path::PathBuf>),
     Auth(bool, anyhow::Result<Api>),
     Account(anyhow::Result<Account>),
+    /// The account's RyM Link key (its private playlist).
+    LinkKey(anyhow::Result<String>),
     Avatar(anyhow::Result<Vec<u8>>),
     Home(anyhow::Result<feed::Refreshed>),
     HomeMore(anyhow::Result<Paged>),
@@ -442,6 +444,7 @@ fn ev_name(ev: &Ev) -> &'static str {
         Ev::IconPicked { .. } => "IconPicked",
         Ev::Auth { .. } => "Auth",
         Ev::Account { .. } => "Account",
+        Ev::LinkKey { .. } => "LinkKey",
         Ev::Avatar { .. } => "Avatar",
         Ev::Home { .. } => "Home",
         Ev::HomeMore { .. } => "HomeMore",
@@ -6709,7 +6712,7 @@ fn check_updates(st: &Shared, asked: bool) {
 /// Seamless Music: a phone of the same account plays while this app is idle: the music moves here.
 fn heard_peer(st: &Shared, note: rymplayer::link::Announce, ip: std::net::IpAddr) {
     // RaM points sync with the phone of the same account (at most every half hour).
-    let mine = st.borrow().account.as_ref().map(|a| rymplayer::link::account_key(&a.name, &a.handle));
+    let mine = st.borrow().link.lock().ok().and_then(|p| p.account.clone());
     if let Some(key) = mine.filter(|k| note.kind == "phone" && rymplayer::link::same_account(&note.account, k)) {
         let port = note.port;
         // The phone heard last, for Mix Tastes.
@@ -6722,7 +6725,7 @@ fn heard_peer(st: &Shared, note: rymplayer::link::Announce, ip: std::net::IpAddr
     }
     let key = {
         let mut s = st.borrow_mut();
-        let key = s.account.as_ref().map(|a| rymplayer::link::account_key(&a.name, &a.handle));
+        let key = s.link.lock().ok().and_then(|p| p.account.clone());
         let idle = !s.loading && !s.audio.as_ref().is_some_and(|a| a.is_playing());
         let on = s.config.cross_ears;
         if !s.peers.wants(&note, key.as_deref(), idle, on) {
@@ -6798,8 +6801,9 @@ fn handle(st: &Shared, ev: Ev) {
             }
             {
                 let mut s = st.borrow_mut();
-                if let Ok(mut p) = s.link.lock() {
-                    p.account = Some(rymplayer::link::account_key(&a.name, &a.handle));
+                if let Some(api) = s.api.clone() {
+                    let handle = a.handle.clone();
+                    post(async move { Ev::LinkKey(rymplayer::link::secret_key(api, &handle).await) });
                 }
                 s.account = Some(a);
             }
@@ -6810,6 +6814,12 @@ fn handle(st: &Shared, ev: Ev) {
                 s.api = Some(api);
             }
         }
+        Ev::LinkKey(Ok(key)) => {
+            if let Ok(mut p) = st.borrow().link.lock() {
+                p.account = Some(key);
+            }
+        }
+        Ev::LinkKey(Err(e)) => log(&format!("link key: {e}")),
         Ev::Account(Err(e)) => {
             log(&format!("account: {e}"));
             // The saved session ended at Google's end (nothing works with it, renewing included):

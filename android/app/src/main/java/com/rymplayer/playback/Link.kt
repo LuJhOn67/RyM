@@ -101,9 +101,33 @@ object Link {
         call(ip, port, "GET", "/talks")?.let { com.rymplayer.data.TalkPlace.merge(ctx, it) }
     }
 
-    /** The same key as the PC's for one account: a hash, so the notes don't carry its name. */
-    fun accountKey(name: String, handle: String): String =
-        MessageDigest.getInstance("SHA-256").digest("rym-link|$name|$handle".toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+    /** The private playlist whose id makes the account's key: only the account sees it (a name and
+     *  @handle are public, so a device on the Wi-Fi could work a key from them out). The PC's too. */
+    const val KEY_PLAYLIST = "RyM Link"
+
+    /** The key from the account's "RyM Link" playlists' ids: the smallest, so devices that each made
+     *  one still agree. The same as the PC's `link::key_from_ids`. */
+    fun keyFromIds(ids: List<String>): String? {
+        val id = ids.map { it.removePrefix("VL") }.filter { it.isNotEmpty() }.minOrNull() ?: return null
+        return MessageDigest.getInstance("SHA-256").digest("rym-link|$id".toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+    }
+
+    /** The account's key: its private "RyM Link" playlist, made the first time. Kept per account
+     *  ([handle]) once known, so the playlist is looked for (or made) only once on this phone. */
+    // shortcut: only the library's first page is read, a continuation if a key ever goes missing there.
+    suspend fun secretKey(ctx: android.content.Context, api: com.rymplayer.data.MusicApi, handle: String): String {
+        val kept = ctx.getSharedPreferences("link_key", android.content.Context.MODE_PRIVATE)
+        kept.getString(handle, null)?.let { return it }
+        return lookUpKey(api).also { kept.edit().putString(handle, it).apply() }
+    }
+
+    private suspend fun lookUpKey(api: com.rymplayer.data.MusicApi): String {
+        fun find(all: List<com.rymplayer.data.Playlist>) = keyFromIds(all.filter { it.title == KEY_PLAYLIST }.map { it.id })
+        find(api.libraryPlaylists())?.let { return it }
+        val made = api.createPlaylist(KEY_PLAYLIST)
+        // Another device may have made one at the same moment: the list decides, as it will next time.
+        return find(runCatching { api.libraryPlaylists() }.getOrDefault(emptyList())) ?: keyFromIds(listOf(made.id)) ?: error("no link key")
+    }
 
     /**
      * What the notes carry in place of the key: a hash of it (the same as the PC's `link::tag`).

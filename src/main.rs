@@ -121,6 +121,8 @@ enum Event {
     Translated(String, Vec<String>),
     /// The signed-in Google account (its key lets this terminal and the phone find each other).
     Account(Result<api::Account, String>),
+    /// The account's RyM Link key (its private playlist).
+    LinkKey(Result<String, String>),
     /// Seamless Music: a phone's note on the Wi-Fi, and where it came from.
     Peer(rymplayer::link::Announce, std::net::IpAddr),
     /// The phone's music, taken over here (the phone's name, its queue and second).
@@ -709,12 +711,17 @@ impl App {
                 }
             }
             Event::Account(Ok(a)) => {
-                let key = rymplayer::link::account_key(&a.name, &a.handle);
+                if let Some(api) = self.api.clone() {
+                    self.spawn(async move { Event::LinkKey(rymplayer::link::secret_key(api, &a.handle).await.map_err(|e| e.to_string())) });
+                }
+            }
+            Event::LinkKey(Ok(key)) => {
                 self.account_key = Some(key.clone());
                 if let Ok(mut p) = self.link.lock() {
                     p.account = Some(key);
                 }
             }
+            Event::LinkKey(Err(_)) => {}
             Event::Account(Err(_)) => {}
             Event::Peer(note, ip) => self.heard_peer(note, ip),
             Event::TookOver(device, Ok(state)) => {
