@@ -428,6 +428,8 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
             lossless = flac != null
             val url = flac ?: Downloads.uriForAsync(context, t.videoId)?.toString()
                 ?: runCatching { Streams.playable(context, t.videoId) }
+                    // No link (no internet): the song plays from what was kept when it was heard.
+                    .recoverCatching { e -> if (e is kotlinx.coroutines.CancellationException) throw e; SongCache.offlineUrl(context, t.videoId) ?: throw e }
                     .onFailure { if (it !is kotlinx.coroutines.CancellationException) message = "${com.rymplayer.tr("Can't play")}: ${it.message}" }
                     .getOrNull()
             if (url == null) {
@@ -448,6 +450,11 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
             if (from != null) c.setMediaItem(item, from) else c.setMediaItem(item)
             c.prepare()
             c.play()
+            // The whole song is kept for offline play while it plays.
+            SongCache.keyFor(t.videoId, url)?.takeIf { !url.startsWith("https://cache.rym/") }?.let { key ->
+                val ctx = context
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) { SongCache.fill(ctx, key, url) }
+            }
             // In the account's history, so the PC shows it too.
             reportPlay(t)
             // The next song's link is looked up while this one plays.
@@ -466,7 +473,9 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
             .build()
         // SoundCloud's songs come in pieces (HLS).
         val hls = ".m3u8" in url
-        return MediaItem.Builder().setMediaId(t.videoId).setUri(url).setMediaMetadata(meta).apply { if (hls) setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8) }.build()
+        return MediaItem.Builder().setMediaId(t.videoId).setUri(url).setMediaMetadata(meta)
+            .setCustomCacheKey(SongCache.keyFor(t.videoId, url))
+            .apply { if (hls) setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8) }.build()
     }
 
     /**
@@ -479,6 +488,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
         if (useVlc && Vlc.installed(context)) return null
         val url = Downloads.uriForAsync(context, t.videoId)?.toString()
             ?: runCatching { Streams.playable(context, t.videoId) }.getOrNull()
+            ?: SongCache.offlineUrl(context, t.videoId)
             ?: return null
         if (index + 1 != i || queue.getOrNull(i)?.videoId != t.videoId) return null
         countListening()

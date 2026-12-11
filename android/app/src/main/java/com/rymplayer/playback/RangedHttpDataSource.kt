@@ -40,6 +40,8 @@ class RangedHttpDataSource private constructor(private val http: OkHttpClient) :
     /** The link was renewed once in this open (a second refusal is a real error). */
     private var renewed = false
 
+    private var started = false
+
     override fun open(dataSpec: DataSpec): Long {
         spec = dataSpec
         uri = dataSpec.uri
@@ -50,6 +52,7 @@ class RangedHttpDataSource private constructor(private val http: OkHttpClient) :
         pos = dataSpec.position
         openRange()
         transferStarted(dataSpec)
+        started = true
         remaining = when {
             dataSpec.length != C.LENGTH_UNSET.toLong() -> dataSpec.length
             total > 0 -> total - dataSpec.position
@@ -176,8 +179,10 @@ class RangedHttpDataSource private constructor(private val http: OkHttpClient) :
     override fun close() {
         dropAhead()
         closeRange()
-        if (spec != null) {
-            spec = null
+        spec = null
+        // Only a transfer that started is ended: a failed open (no internet) would crash Media3 here.
+        if (started) {
+            started = false
             transferEnded()
         }
         uri = null

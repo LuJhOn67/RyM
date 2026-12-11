@@ -104,7 +104,9 @@ class Library(private val ctx: Context, private val scope: CoroutineScope) : Med
             return out
         }
         return Futures.immediateFuture(mediaItems.map { m ->
-            shownIn[m.mediaId]?.firstOrNull { it.videoId == m.mediaId }?.let(::song)
+            // The app's own items already carry their link (a downloaded file, the cache, FLAC): kept.
+            m.takeIf { it.localConfiguration != null }
+                ?: shownIn[m.mediaId]?.firstOrNull { it.videoId == m.mediaId }?.let(::song)
                 ?: m.buildUpon().setUri("rym://song/${m.mediaId}").build()
         }.toMutableList())
     }
