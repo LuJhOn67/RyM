@@ -1147,6 +1147,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         player.stop()
         api = MusicApi(null)
         signedIn = false
+        // RyM Link stops answering for that account.
+        com.rymplayer.playback.Link.account = null
         playlists = emptyList()
         liked.clear()
         localLikes.clear()
@@ -1676,7 +1678,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     .getOrNull()?.let { a ->
                         account = a
                         runCatching { com.rymplayer.playback.Link.secretKey(getApplication(), api, a.handle) }
-                            .onSuccess { com.rymplayer.playback.Link.account = it }
+                            // Signed out meanwhile: the key is dropped.
+                            .onSuccess { if (api.signedIn) com.rymplayer.playback.Link.account = it }
                             .onFailure { android.util.Log.w("RyM", "link: no key (${it.message})") }
                     }
             }

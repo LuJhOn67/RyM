@@ -101,6 +101,10 @@ pub fn key_from_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Option<String
 /// (`handle`) once known, so the playlist is looked for (or made) only once on each device.
 // shortcut: only the library's first page is read, a continuation if a key ever goes missing there.
 pub async fn secret_key(api: crate::api::Api, handle: &str) -> Result<String> {
+    // An account without an @handle: not kept, two such accounts would share it.
+    if handle.is_empty() {
+        return look_up_key(api).await;
+    }
     // Kept like the other secrets: sealed on Windows, owner-only on Linux.
     let mut kept: std::collections::BTreeMap<String, String> = crate::secret::read_named("link-key").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     if let Some(k) = kept.get(handle) {

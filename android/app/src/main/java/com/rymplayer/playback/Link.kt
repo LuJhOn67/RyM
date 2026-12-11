@@ -116,6 +116,8 @@ object Link {
      *  ([handle]) once known, so the playlist is looked for (or made) only once on this phone. */
     // shortcut: only the library's first page is read, a continuation if a key ever goes missing there.
     suspend fun secretKey(ctx: android.content.Context, api: com.rymplayer.data.MusicApi, handle: String): String {
+        // An account without an @handle: not kept, two such accounts would share it.
+        if (handle.isEmpty()) return lookUpKey(api)
         val kept = ctx.getSharedPreferences("link_key", android.content.Context.MODE_PRIVATE)
         kept.getString(handle, null)?.let { return it }
         return lookUpKey(api).also { kept.edit().putString(handle, it).apply() }

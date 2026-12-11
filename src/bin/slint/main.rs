@@ -6814,8 +6814,12 @@ fn handle(st: &Shared, ev: Ev) {
                 s.api = Some(api);
             }
         }
+        // Signed out meanwhile: the key is dropped.
         Ev::LinkKey(Ok(key)) => {
-            if let Ok(mut p) = st.borrow().link.lock() {
+            let s = st.borrow();
+            if s.account.is_some()
+                && let Ok(mut p) = s.link.lock()
+            {
                 p.account = Some(key);
             }
         }

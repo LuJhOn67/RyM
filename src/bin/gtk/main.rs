@@ -6944,8 +6944,12 @@ fn poll_events(ui: &Shared) {
                 }
                 ui.borrow_mut().account = Some(a);
             }
+            // Signed out meanwhile: the key is dropped.
             Ev::LinkKey(Ok(key)) => {
-                if let Ok(mut p) = ui.borrow().link.lock() {
+                let s = ui.borrow();
+                if s.account.is_some()
+                    && let Ok(mut p) = s.link.lock()
+                {
                     p.account = Some(key);
                 }
             }

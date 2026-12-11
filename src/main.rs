@@ -715,13 +715,14 @@ impl App {
                     self.spawn(async move { Event::LinkKey(rymplayer::link::secret_key(api, &a.handle).await.map_err(|e| e.to_string())) });
                 }
             }
-            Event::LinkKey(Ok(key)) => {
+            // Signed out meanwhile: the key is dropped.
+            Event::LinkKey(Ok(key)) if self.api.is_some() => {
                 self.account_key = Some(key.clone());
                 if let Ok(mut p) = self.link.lock() {
                     p.account = Some(key);
                 }
             }
-            Event::LinkKey(Err(_)) => {}
+            Event::LinkKey(_) => {}
             Event::Account(Err(_)) => {}
             Event::Peer(note, ip) => self.heard_peer(note, ip),
             Event::TookOver(device, Ok(state)) => {
@@ -1229,6 +1230,11 @@ impl App {
 
     fn sign_out(&mut self) {
         rymplayer::secret::forget_cookie();
+        // RyM Link stops answering for that account.
+        self.account_key = None;
+        if let Ok(mut p) = self.link.lock() {
+            p.account = None;
+        }
         rymplayer::page_cache::clear();
         if let Some(a) = &mut self.audio {
             a.stop();
