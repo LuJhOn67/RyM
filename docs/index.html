@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-type="software" data-radius="soft" data-ground="sand" data-buttons="arrow" data-motion>
+<html lang="en" data-type="software" data-radius="sharp" data-ground="sand" data-buttons="arrow" data-motion>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -11,7 +11,7 @@
 <meta property="og:image" content="screenshots/slint-dusk.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<meta name="theme-color" content="#f7f7f5">
+<meta name="theme-color" content="#0d0e0c">
 <!-- <link rel="canonical" href="https://lujhon67.github.io/RyM/"> -->
 <meta name="site-kind" content="software">
 <meta name="page-type" content="software">
@@ -26,10 +26,10 @@
 <link rel="stylesheet" href="assets/icons/icon.css">
 <style>
 :root {
-  --p-bg: #f7f7f5; --p-surface: #ebebe8; --p-ink: #000000; --p-muted: #666662;
-  --p-accent: #d0106f; --p-accent-ink: #ffffff; --p-action: #d0106f; --p-action-ink: #ffffff;
-  --p-inv-bg: #000000; --p-inv-surface: #010101; --p-inv-ink: #f7f7f5; --p-inv-muted: #828280;
-  --p-inv-accent: #d0106f; --p-inv-accent-ink: #ffffff; --p-inv-action: #d0106f; --p-inv-action-ink: #ffffff;
+  --p-bg: #0d0e0c; --p-surface: #16170f; --p-ink: #dad4bb; --p-muted: #9a957f;
+  --p-accent: #f3e600; --p-accent-ink: #0d0e0c; --p-action: #f3e600; --p-action-ink: #0d0e0c;
+  --p-inv-bg: #dad4bb; --p-inv-surface: #c9c4ad; --p-inv-ink: #0d0e0c; --p-inv-muted: #515047;
+  --p-inv-accent: #0d0e0c; --p-inv-accent-ink: #dad4bb; --p-inv-action: #0d0e0c; --p-inv-action-ink: #dad4bb;
   --font-display: "Host Grotesk", system-ui, sans-serif;
   --font-text: "Host Grotesk", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
@@ -45,17 +45,52 @@
 <link rel="modulepreload" href="assets/moments/lib.js">
 <link rel="modulepreload" href="assets/moments/marquee-row/moment.js">
 <link rel="modulepreload" href="assets/moments/counter-rolls/moment.js">
+<link rel="stylesheet" href="assets/ui/base.css">
+<link rel="stylesheet" href="assets/ui/window/fragment.css">
+<link rel="stylesheet" href="assets/ui/doc/fragment.css">
 <style>
-  #features .panel { --p-h: 280px; }
-  .phone-panel { position: relative; height: 100%; min-height: 360px; } @media (max-width: 639px) { #faq .grid.fill { flex: none; } .phone-panel { height: 320px; min-height: 0; } } .phone-panel img { position: absolute; inset: 24px 0; width: 100%; height: calc(100% - 48px); object-fit: contain; }
-  .shot { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 50% 0; }
-  @media (max-width: 639px) { #features .panel { --p-h: 140px; } }
+  /* a screenshot shown as a window inside a panel or the hero frame */
+  .win { display: block; width: 100%; height: auto; border-radius: 2px; box-shadow: 0 0 0 1px rgb(218 212 187 / .18), 0 24px 48px -16px rgb(0 0 0 / .6); }
+  #features .panel { --p-h: 336px; }
+  @media (max-width: 639px) { #features .panel { --p-h: 150px; } }
+  @media (min-width: 640px) and (max-width: 1023px) { #features .panel { --p-h: 140px; } }
+  @media (min-width: 1024px) and (max-width: 1279px) { #features .panel { --p-h: 150px; } }
+  /* app-frame (sections-library.md) */
+  .app.ui { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); margin-top: var(--s-7); background: var(--u-bg); border: 1px solid var(--u-border); border-radius: var(--u-r); box-shadow: var(--u-shadow); }
+  .app > .app__pane { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+  .app > .app__pane + .app__pane { border-left: 1px solid var(--u-line); }
+  .app > .app__pane > .ui-panel { width: 100%; border: 0; border-radius: 0; box-shadow: none; }
+  .app > .app__pane::after { content: ""; position: absolute; inset: auto 0 0 0; height: 64px; background: linear-gradient(transparent, var(--u-bg)); pointer-events: none; }
+  .app .ui-doc { padding: 32px; }
+  @media (min-width: 1024px) and (max-width: 1279px) { .app.ui { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); } }
+  @media (max-width: 1023px) {
+    .app.ui { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+    .app > .app__pane--list { max-height: 252px; }
+    .app > .app__pane--list::after { display: none; }
+    .app .ui-win__side { display: none; }
+    .app .ui-win__body { grid-template-columns: minmax(0, 1fr); }
+    .app > .app__pane + .app__pane { border-left: 0; border-top: 1px solid var(--u-line); }
+  }
+  @media (max-width: 639px) {
+    .app.ui { grid-template-rows: minmax(0, 1fr); }
+    .app > .app__pane--list { display: none; }
+    .app > .app__pane + .app__pane { border-top: 0; }
+    .app .ui-doc { padding: 20px; }
+  }
+  /* the themes as a row of phones */
+  .phones { display: grid; grid-template-columns: repeat(5, minmax(0, 176px)); justify-content: space-between; gap: var(--s-4); align-items: start; margin-top: var(--s-7); }
+  .phones img { display: block; width: 100%; height: auto; border-radius: 14px; box-shadow: 0 0 0 1px rgb(218 212 187 / .18), 0 20px 40px -18px rgb(0 0 0 / .6); }
+  @media (max-width: 639px) { .phones { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-3); } .phones img { border-radius: 12px; } .phones img:nth-child(n+4) { display: none; } }
+  @media (min-width: 640px) and (max-width: 1023px) { .phones { grid-template-columns: repeat(2, minmax(0, 1fr)); } .phones img { width: min(100%, 270px); } .phones img:nth-child(2) { justify-self: end; } .phones img:nth-child(n+3) { display: none; } }
+  .phone-panel { position: relative; height: 100%; min-height: 360px; }
+  .phone-panel img { position: absolute; inset: 24px 0; width: 100%; height: calc(100% - 48px); object-fit: contain; }
+  @media (max-width: 639px) { #faq .grid.fill { flex: none; } .phone-panel { height: 320px; min-height: 0; } }
 </style>
 </head>
 <body>
 <!-- type: software
      deal: hero split, nav nav-mega, close close-type, footer footer-dark, rhythm surface-pairs, buttons arrow, mark initial,
-           palette card-pastels (a bright magenta on warm white, close to RyM's own pink accent), type host, grounds bg-dots (#player), bg-band (#download)
+           palette brand (dark ground, warm beige text, one signal-yellow action; the beige returns as the inverse band), type host, grounds bg-dots (#player), bg-band (#download)
      moments: marquee-row (#themes, the eight theme names), counter-rolls (#download, the figures) -->
 
 <header class="nav">
@@ -78,10 +113,10 @@
               <a href="#themes">Color themes<span>Eight, from OLED Black to Lo-Fi Rain</span></a>
               <a href="#player">Layouts<span>Dusk, Noir, Flow, Top and Side</span></a>
             </div>
-            <a class="menu-card span-3 start-10" href="#download">
-              <div class="panel"><img class="frame__img" src="screenshots/phone-player-oled-black.jpg" alt="RyM for Android playing a song on the OLED Black theme"></div>
-              <span class="t-card">RyM for Android</span>
-              <span class="t-small muted">Android 10 and newer</span>
+            <a class="menu-card span-3 start-10" href="#player">
+              <div class="panel"><img class="frame__img" src="screenshots/w640/menu-player.jpg" alt="RyM playing Seasons by Rival x Cadmium" loading="lazy" width="460" height="259"></div>
+              <span class="t-card">The player</span>
+              <span class="t-small muted">Up next and synced lyrics</span>
             </a>
           </div>
         </div>
@@ -117,8 +152,10 @@
             <div><dt>Code</dt><dd>MIT, on GitHub</dd></div>
           </dl>
         </div>
-        <div class="hero-visual frame span-6 start-7">
-          <img class="frame__img" src="screenshots/slint-dusk.jpg" alt="RyM on Windows: the playing song with its cover beside Up next" fetchpriority="high" width="1280" height="819" data-source="client" data-subject="RyM's window">
+        <div class="hero-visual frame frame--split span-6 start-7" data-fx="grain-gradient" data-fx-seed="7">
+          <div class="stage stage--fade-b"><div class="at-corner wide" style="--ax: 48px; --ay: 56px; --w: 780px; --ay-sm: 24px">
+            <img class="win" src="screenshots/slint-dusk.jpg" srcset="screenshots/w640/slint-dusk.jpg 640w, screenshots/slint-dusk.jpg 1280w" sizes="(max-width: 639px) 340px, 780px" alt="RyM on Windows: the playing song with its cover beside Up next" fetchpriority="high" width="1280" height="819" data-source="client" data-subject="RyM's window">
+          </div></div>
         </div>
       </div>
     </div>
@@ -126,11 +163,67 @@
 
   <section class="section ground-surface" id="player" aria-labelledby="player-h">
     <div class="wrap">
-      <div class="section-head">
-        <h2 id="player-h">Synced lyrics in the player. <span class="muted">Each line lights up as it is sung, with its translation under it.</span></h2>
+      <div class="grid">
+        <h2 class="span-5" id="player-h">The player's Up next and synced lyrics</h2>
+        <p class="span-6 start-7">The queue keeps going on its own. Each line of the lyrics lights up as it is sung, with the next line waiting beside it. <a class="link" href="#features">See what else it does</a></p>
       </div>
-      <div class="frame frame--photo fill">
-        <img class="frame__img" src="screenshots/slint-lyrics.jpg" alt="RyM showing Japanese lyrics in time with the song, with romaji and an English line under each" loading="lazy" width="1280" height="819">
+      <div class="ui app fill" role="img" aria-label="RyM's Up next queue beside the lyrics of the playing song, with the next line beside the current one" data-ui-pause-host>
+        <div class="app__pane app__pane--list">
+<div class="ui ui-panel ui-win" data-ui="window" data-open="Next" data-work="Playing" data-done="Played">
+  <div class="ui-win__bar">
+    <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+    <span class="ui-win__crumb">RyM <i>/</i> <b>Up next</b></span>
+    <span class="ui-spacer"></span>
+    <span class="ui-win__search" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><span class="ui-win__ph">Search</span><span class="ui-kbd">/</span></span>
+  </div>
+  <div class="ui-win__body">
+    <nav class="ui-win__side" aria-hidden="true">
+      <span class="ui-win__nav is-on"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h6"/></svg>Up next<em>24</em></span>
+      <span class="ui-win__nav"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M8 13.5S2.5 10.2 2.5 6.3A2.8 2.8 0 0 1 8 5a2.8 2.8 0 0 1 5.5 1.3c0 3.9-5.5 7.2-5.5 7.2z"/></svg>Liked<em>1,486</em></span>
+      <span class="ui-win__nav"><svg class="ui-icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg>History</span>
+      <span class="ui-win__nav"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg>Downloads</span>
+      <span class="ui-win__label">Playlists</span>
+      <span class="ui-win__nav"><span class="ui-win__hash">#</span>Night drive</span>
+      <span class="ui-win__nav"><span class="ui-win__hash">#</span>Focus</span>
+    </nav>
+    <div class="ui-win__main">
+      <div class="ui-win__cols" aria-hidden="true"><span>Artist</span><span>Song</span><span>Status</span><span>Time</span></div>
+      <ul class="ui-win__rows">
+            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="1">TR</span><span class="ui-win__who">Traditional</span><span class="ui-win__sub">Scarborough Fair</span><span class="ui-win__st is-you" data-st>Playing</span><span class="ui-win__age">3:10</span></li>
+            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="3">MI</span><span class="ui-win__who">Men I Trust</span><span class="ui-win__sub">Numb</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">4:02</span></li>
+            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="4">SG</span><span class="ui-win__who">Strawberry Guy</span><span class="ui-win__sub">Birch Tree</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">3:21</span></li>
+            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="2">BH</span><span class="ui-win__who">Beach House</span><span class="ui-win__sub">Space Song</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">5:20</span></li>
+            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="5">MS</span><span class="ui-win__who">Mazzy Star</span><span class="ui-win__sub">Fade Into You</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">4:55</span></li>
+            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="1">CT</span><span class="ui-win__who">Cocteau Twins</span><span class="ui-win__sub">Heaven or Las Vegas</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">4:58</span></li>
+            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="3">PB</span><span class="ui-win__who">Petit Biscuit</span><span class="ui-win__sub">Sunset Lover</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">3:57</span></li>
+            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="4">TG</span><span class="ui-win__who">TV Girl</span><span class="ui-win__sub">Lovers Rock</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">3:33</span></li>
+            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="2">MI</span><span class="ui-win__who">Men I Trust</span><span class="ui-win__sub">Show Me How</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">3:35</span></li>
+            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="5">CA</span><span class="ui-win__who">Cigarettes After Sex</span><span class="ui-win__sub">Apocalypse</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">4:50</span></li>
+      </ul>
+    </div>
+  </div>
+</div>
+        </div>
+        <div class="app__pane app__pane--open" data-ui-loop>
+<div class="ui ui-doc" data-ui="doc">
+  <article class="ui-doc__page">
+    <div class="ui-doc__label">Synced lyrics</div>
+    <div class="ui-doc__title">Scarborough Fair (traditional)</div>
+    <div class="ui-doc__text"><mark class="ui-doc__mark is-on" data-kind="0:12" data-msg="Next: Parsley, sage, rosemary and thyme" data-where="Up next in the lyrics">Are you going to Scarborough Fair?</mark></div>
+    <div class="ui-doc__text"><mark class="ui-doc__mark" data-kind="0:19" data-msg="Next: Remember me to one who lives there" data-where="Up next in the lyrics">Parsley, sage, rosemary and thyme</mark></div>
+    <div class="ui-doc__text"><mark class="ui-doc__mark" data-kind="0:26" data-msg="Next: She once was a true love of mine" data-where="Up next in the lyrics">Remember me to one who lives there</mark></div>
+    <div class="ui-doc__text"><mark class="ui-doc__mark" data-kind="0:33" data-msg="Next: Tell her to make me a cambric shirt" data-where="Up next in the lyrics">She once was a true love of mine</mark></div>
+    <div class="ui-doc__text">Tell her to make me a cambric shirt</div>
+    <div class="ui-doc__text">Without no seams nor needlework</div>
+    <div class="ui-doc__text">Then she shall be a true love of mine</div>
+  </article>
+  <aside class="ui-doc__note ui-panel is-on" aria-live="polite">
+    <div class="ui-doc__kind"><span class="ui-doc__dot"></span><span data-doc-kind>0:12</span></div>
+    <div class="ui-doc__msg" data-doc-msg>Next: Parsley, sage, rosemary and thyme</div>
+    <div class="ui-doc__where" data-doc-where>Up next in the lyrics</div>
+  </aside>
+</div>
+        </div>
       </div>
     </div>
   </section>
@@ -139,37 +232,42 @@
     <div class="wrap">
       <div class="group">
         <div class="section-head">
-          <h2 id="features-h">Four RyM features. <span class="muted">Each one works on your own library.</span></h2>
+          <h2 id="features-h">What the player adds to YouTube Music. <span class="muted">Each part works on your own library.</span></h2>
         </div>
         <div class="grid">
           <article class="card card--row card--open span-6">
-            <h3>DJ-style mixing between songs</h3>
-            <p>The sound engine fades and matches loudness between songs, so a playlist runs like a DJ set.</p>
-            <div class="panel"><img class="shot" src="screenshots/feature-vinyl.jpg" alt="RyM's player with a spinning vinyl record behind the song" loading="lazy"></div>
+            <h3>Music that flows song to song</h3>
+            <p>The sound engine fades and evens out loudness between songs, so a playlist runs like a DJ set.</p>
+            <div class="panel"><div class="stage stage--fade-br"><div class="at-corner wide" style="--ax: 40px; --ay: 44px; --w: 760px"><img class="win" src="screenshots/w640/feature-vinyl.jpg" srcset="screenshots/w640/feature-vinyl.jpg 640w, screenshots/feature-vinyl.jpg 1280w" sizes="(max-width: 639px) 340px, 760px" alt="RyM's player with a spinning vinyl record behind the song" loading="lazy" width="1280" height="819"></div></div></div>
           </article>
           <article class="card card--row card--open span-6">
-            <h3>Music suggestions from RaM points</h3>
-            <p>RaM points learns from what you skip, replay and like, and fills Up next with songs close to them.</p>
-            <div class="panel"><img class="shot" src="screenshots/slint-home.jpg" alt="RyM's home page with suggested songs and mixes" loading="lazy"></div>
+            <h3>Music picked for you</h3>
+            <p>RaM points learns from what you skip and replay.</p>
+            <div class="panel"><div class="stage stage--fade-br"><div class="at-corner wide" style="--ax: 40px; --ay: 44px; --w: 560px"><img class="win" src="screenshots/w640/slint-home.jpg" srcset="screenshots/w640/slint-home.jpg 640w, screenshots/slint-home.jpg 1280w" sizes="(max-width: 639px) 340px, 560px" alt="RyM's home page with suggested songs and mixes" loading="lazy" width="1280" height="819"></div></div></div>
           </article>
         </div>
       </div>
       <div class="grid">
-        <article class="card card--row card--open span-6">
-          <h3>The player in Arabic and English</h3>
-          <p>Every screen switches to Arabic, right to left, from the settings.</p>
-          <div class="panel"><img class="shot" src="screenshots/slint-noir.jpg" alt="RyM's Noir layout with the cover large on a dark ground" loading="lazy"></div>
-        </article>
-        <article class="card card--row card--open span-6">
-          <h3>Downloads for offline play</h3>
-          <p>Download any song at the best sound YouTube Music offers, and play it offline.</p>
-          <div class="panel"><img class="shot" src="screenshots/feature-aurora.jpg" alt="RyM's player with a moving aurora behind the song" loading="lazy"></div>
-        </article>
+          <article class="card card--row card--open span-4">
+            <h3>Five window layouts</h3>
+            <p>Dusk, Noir, Flow, Top and Side.</p>
+            <div class="panel"><div class="stage stage--fade-br"><div class="at-corner wide" style="--ax: 40px; --ay: 44px; --w: 560px"><img class="win" src="screenshots/w640/slint-flow.jpg" srcset="screenshots/w640/slint-flow.jpg 640w, screenshots/slint-flow.jpg 1280w" sizes="(max-width: 639px) 340px, 560px" alt="RyM's Flow layout" loading="lazy" width="1280" height="819"></div></div></div>
+          </article>
+          <article class="card card--row card--open span-4">
+            <h3>The player in Arabic and English</h3>
+            <p>Every screen, right to left in Arabic.</p>
+            <div class="panel"><div class="stage stage--fade-br"><div class="at-corner wide" style="--ax: 40px; --ay: 44px; --w: 560px"><img class="win" src="screenshots/w640/slint-noir.jpg" srcset="screenshots/w640/slint-noir.jpg 640w, screenshots/slint-noir.jpg 1280w" sizes="(max-width: 639px) 340px, 560px" alt="RyM's Noir layout with the cover large on a dark ground" loading="lazy" width="1280" height="819"></div></div></div>
+          </article>
+          <article class="card card--row card--open span-4">
+            <h3>Downloads for offline play</h3>
+            <p>At the best sound YouTube Music has.</p>
+            <div class="panel"><div class="stage stage--fade-br"><div class="at-corner wide" style="--ax: 40px; --ay: 44px; --w: 560px"><img class="win" src="screenshots/w640/feature-aurora.jpg" srcset="screenshots/w640/feature-aurora.jpg 640w, screenshots/feature-aurora.jpg 1280w" sizes="(max-width: 639px) 340px, 560px" alt="RyM's player with a moving aurora behind the song" loading="lazy" width="1280" height="819"></div></div></div>
+          </article>
       </div>
     </div>
   </section>
 
-  <section class="section ground-surface" id="themes" aria-labelledby="themes-h">
+  <section class="section" id="themes" aria-labelledby="themes-h">
     <div class="wrap">
       <div class="section-head">
         <h2 id="themes-h">Eight RyM color themes. <span class="muted">Some move: rain on the window, ash in the air.</span></h2>
@@ -177,32 +275,36 @@
       <div data-moment="marquee-row" data-moment-opts='{"speed": 36}'>
         <ul class="mo-mq__track"><li>OLED Black</li><li>Frosted Glass</li><li>Tactical Beige</li><li>Stellar Neon</li><li>Lo-Fi Rain</li><li>Aqua Glass</li><li>Manga Ink</li><li>Ashen Remorse</li></ul>
       </div>
-      <div class="frame frame--photo fill">
-        <img class="frame__img" src="screenshots/theme-lo-fi-rain.jpg" alt="RyM on the Lo-Fi Rain theme with rain running down the window" loading="lazy" width="1280" height="819">
+      <div class="phones">
+        <img src="screenshots/w380/phone-player-oled-black.jpg" alt="RyM for Android on the OLED Black theme" loading="lazy" width="432" height="960">
+        <img src="screenshots/w380/phone-player-lo-fi-rain.jpg" alt="RyM for Android on the Lo-Fi Rain theme" loading="lazy" width="432" height="960">
+        <img src="screenshots/w380/phone-player-frosted-glass.jpg" alt="RyM for Android on the Frosted Glass theme" loading="lazy" width="432" height="960">
+        <img src="screenshots/w380/phone-search-aqua-glass.jpg" alt="RyM for Android searching on the Aqua Glass theme" loading="lazy" width="432" height="960">
+        <img src="screenshots/w380/phone-settings-manga-ink.jpg" alt="RyM for Android settings on the Manga Ink theme" loading="lazy" width="432" height="960">
       </div>
     </div>
   </section>
 
-  <section class="section" id="download" aria-labelledby="download-h">
+  <section class="section ground-inverse" id="download" aria-labelledby="download-h">
     <div class="wrap">
       <div class="section-head">
         <h2 id="download-h">RyM for Windows, Linux and Android. <span class="muted">The same account, queue and lyrics on each.</span></h2>
       </div>
       <div class="grid">
         <div class="span-4 stack-4">
-          <span class="ic-tile ic-tile--56"><img class="ic ic-56" src="assets/icons/windows.svg" alt="" width="56" height="56"></span>
+          <span class="ic-tile ic-tile--56"><img class="ic ic-56" src="assets/icons/windows.svg" alt="" loading="lazy" width="56" height="56"></span>
           <h3>Windows</h3>
           <p class="muted">One file, RyM-Slint.exe. It updates itself.</p>
           <a class="link" href="https://github.com/LuJhOn67/RyM/releases/latest">Get the Windows file</a>
         </div>
         <div class="span-4 stack-4">
-          <span class="ic-tile ic-tile--56"><img class="ic ic-56" src="assets/icons/linux-tux.svg" alt="" width="47" height="56"></span>
+          <span class="ic-tile ic-tile--56"><img class="ic ic-56" src="assets/icons/linux-tux.svg" alt="" loading="lazy" width="47" height="56"></span>
           <h3>Linux</h3>
           <p class="muted">AppImage, deb, rpm and an Arch package.</p>
           <a class="link" href="https://github.com/LuJhOn67/RyM/releases/latest">Get a Linux package</a>
         </div>
         <div class="span-4 stack-4">
-          <span class="ic-tile ic-tile--56"><img class="ic ic-56 ic-land" src="assets/icons/android.svg" alt="" width="56" height="33"></span>
+          <span class="ic-tile ic-tile--56"><img class="ic ic-56 ic-land" src="assets/icons/android.svg" alt="" loading="lazy" width="56" height="33"></span>
           <h3>Android</h3>
           <p class="muted">An APK for Android 10 and newer.</p>
           <a class="link" href="https://github.com/LuJhOn67/RyM/releases/latest">Get the Android APK</a>
@@ -211,12 +313,12 @@
       <div class="stats" data-moment="counter-rolls">
         <div class="stat"><p class="t-stat">8</p><p class="t-small muted">color themes</p></div>
         <div class="stat"><p class="t-stat">5</p><p class="t-small muted">window layouts</p></div>
-        <div class="stat"><p class="t-stat">50,000</p><p class="t-small muted">liked songs loaded</p></div>
+        <div class="stat"><p class="t-stat">3</p><p class="t-small muted">systems it runs on</p></div>
       </div>
     </div>
   </section>
 
-  <section class="section ground-surface" id="faq" aria-labelledby="faq-h">
+  <section class="section" id="faq" aria-labelledby="faq-h">
     <div class="wrap">
       <div class="grid fill">
       <div class="span-6 stack-5">
@@ -228,7 +330,7 @@
         <div class="faq__item"><h3>How does the player update?</h3><p>New versions come out on GitHub, and RyM checks for them on its own.</p></div>
       </div>
       </div>
-      <div class="panel phone-panel span-6 start-7"><img src="screenshots/phone-search-aqua-glass.jpg" alt="RyM for Android searching for a song on the Aqua Glass theme" loading="lazy" width="432" height="960"></div>
+      <div class="panel phone-panel span-6 start-7"><img src="screenshots/phone-player-aurora.jpg" alt="RyM for Android playing a song over a moving aurora" loading="lazy" width="432" height="960"></div>
       </div>
     </div>
   </section>
