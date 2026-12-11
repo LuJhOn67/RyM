@@ -104,8 +104,9 @@ class Library(private val ctx: Context, private val scope: CoroutineScope) : Med
             return out
         }
         return Futures.immediateFuture(mediaItems.map { m ->
-            // The app's own items already carry their link (a downloaded file, the cache, FLAC): kept.
-            m.takeIf { it.localConfiguration != null }
+            // RyM's own items carry their link (a downloaded file, the cache, FLAC): kept. Another
+            // app's link is never opened: its items are looked up by id like the rest.
+            m.takeIf { it.localConfiguration != null && controller.packageName == ctx.packageName && controller.uid == android.os.Process.myUid() }
                 ?: shownIn[m.mediaId]?.firstOrNull { it.videoId == m.mediaId }?.let(::song)
                 ?: m.buildUpon().setUri("rym://song/${m.mediaId}").build()
         }.toMutableList())
