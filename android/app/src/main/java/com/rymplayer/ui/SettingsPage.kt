@@ -430,10 +430,15 @@ fun SettingsPage(vm: AppViewModel) {
                 }
                 val streams = com.rymplayer.playback.Streams
                 var cacheBytes by androidx.compose.runtime.remember { androidx.compose.runtime.mutableLongStateOf(streams.cacheSize(ctx)) }
+                val scope = androidx.compose.runtime.rememberCoroutineScope()
                 TapRow(Icons.Default.Delete, tr("Clear cache"), "${tr("Played songs kept on this phone")}: ${streams.sizeText(cacheBytes)}", tr("Clear")) {
-                    val freed = streams.clearCache(ctx, vm.player.current?.videoId)
-                    cacheBytes = streams.cacheSize(ctx)
-                    vm.player.message = "${tr("Cache cleared")}: ${streams.sizeText(freed)}"
+                    // Up to a gigabyte of files: deleted off the UI thread.
+                    val keep = vm.player.current?.videoId
+                    scope.launch {
+                        val freed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { streams.clearCache(ctx, keep) }
+                        cacheBytes = streams.cacheSize(ctx)
+                        vm.player.message = "${tr("Cache cleared")}: ${streams.sizeText(freed)}"
+                    }
                 }
             }
             Section(tr("Theme")) {

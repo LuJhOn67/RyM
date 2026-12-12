@@ -1937,17 +1937,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 batch = null
                 return@launch
             }
-            var b = Batch(0, songs.size)
-            batch = b
-            for (t in songs) {
-                val r = runCatching { Downloads.save(getApplication(), t, com.rymplayer.data.SecureCookie.read(prefs), downloadBest) }
-                b = when {
-                    r.getOrNull() == "already saved" -> b.copy(skipped = b.skipped + 1)
-                    r.isSuccess -> b.copy(saved = b.saved + 1)
-                    else -> b.copy(failed = b.failed + 1)
-                }
-                b = b.copy(done = b.done + 1)
-                batch = b
+            batch = Batch(0, songs.size)
+            // A WorkManager job, so it goes on after RyM is swiped away; watchBatch shows its progress.
+            DownloadAllWorker.start(getApplication(), songs, downloadBest)
+        }
+    }
+
+    /** The "Download all" job's progress (also one still running from before RyM was reopened). */
+    private val watchBatch = viewModelScope.launch {
+        androidx.work.WorkManager.getInstance(getApplication()).getWorkInfosForUniqueWorkFlow(DownloadAllWorker.NAME).collect { infos ->
+            val w = infos.firstOrNull() ?: return@collect
+            // A finished one from before this was opened isn't shown again.
+            if (w.state.isFinished && batch == null) return@collect
+            val d = if (w.state.isFinished) w.outputData else w.progress
+            val total = d.getInt(DownloadAllWorker.TOTAL, -1)
+            batch = when {
+                total >= 0 -> Batch(d.getInt(DownloadAllWorker.DONE, 0), total, d.getInt(DownloadAllWorker.SAVED, 0), d.getInt(DownloadAllWorker.SKIPPED, 0), d.getInt(DownloadAllWorker.FAILED, 0))
+                w.state.isFinished -> null
+                else -> batch
             }
         }
     }

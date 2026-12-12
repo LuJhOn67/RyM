@@ -522,7 +522,7 @@ object Streams {
     }
 
     /** How much the played songs kept on this phone take (bytes). */
-    fun cacheSize(ctx: Context): Long = dir(ctx).listFiles()?.sumOf { it.length() } ?: 0L
+    fun cacheSize(ctx: Context): Long = (dir(ctx).listFiles()?.sumOf { it.length() } ?: 0L) + SongCache.get(ctx).cacheSpace
 
     /** "Clear cache": every played song kept on this phone goes, except [keep] (the playing one)
      *  and songs still downloading; the bytes freed. Downloads stay. The same as the PC's. */
@@ -532,7 +532,10 @@ object Streams {
             val size = it.length()
             if (it.delete()) freed += size
         }
-        return freed
+        val songs = SongCache.get(ctx)
+        val before = songs.cacheSpace
+        songs.keys.filter { keep == null || !it.startsWith("$keep/") }.forEach(songs::removeResource)
+        return freed + (before - songs.cacheSpace)
     }
 
     /** Bytes as "1.4 GB" or "320 MB". */

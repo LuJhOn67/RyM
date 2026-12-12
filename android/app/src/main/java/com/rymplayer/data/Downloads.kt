@@ -8,6 +8,7 @@ import android.provider.MediaStore
 import java.io.File
 import com.rymplayer.playback.Streams
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -116,7 +117,12 @@ object Downloads {
         return folder
     }
 
-    suspend fun save(ctx: Context, t: Track, cookie: String?, best: Boolean): String = withContext(Dispatchers.IO) {
+    /** One save per song at a time: a tap while "Download all" reaches the same song waits, then finds it saved. */
+    private val saving = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+
+    suspend fun save(ctx: Context, t: Track, cookie: String?, best: Boolean): String = saving.computeIfAbsent(t.videoId) { kotlinx.coroutines.sync.Mutex() }.withLock { saveNow(ctx, t, cookie, best) }
+
+    private suspend fun saveNow(ctx: Context, t: Track, cookie: String?, best: Boolean): String = withContext(Dispatchers.IO) {
         uriFor(ctx, t.videoId)?.let { return@withContext "already saved" }
         // A song heard before is copied from the song cache (no internet). Best: YouTube Music's
         // own player with the account (256 kbps for Premium), then yt-dlp (slow on a phone); if

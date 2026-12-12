@@ -75,3 +75,79 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         }
     }
 }
+
+/**
+ * "Download all" of the liked songs, one after another, as a job Android keeps running after RyM
+ * is swiped away. The list waits in a file (too big for the job's own data).
+ */
+class DownloadAllWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result {
+        val ctx = applicationContext
+        val file = java.io.File(ctx.filesDir, LIST)
+        val list = runCatching { org.json.JSONArray(file.readText()) }.getOrElse { return Result.failure() }
+        val prefs = ctx.getSharedPreferences("rym", Context.MODE_PRIVATE)
+        val best = inputData.getBoolean("best", false)
+        val total = list.length()
+        var saved = 0
+        var skipped = 0
+        var failed = 0
+        fun counts(done: Int) = workDataOf(DONE to done, TOTAL to total, SAVED to saved, SKIPPED to skipped, FAILED to failed)
+        runCatching { setForeground(notice(0, total)) }
+        for (i in 0 until total) {
+            val o = list.getJSONObject(i)
+            val t = Track(
+                videoId = o.getString("id"),
+                title = o.optString("title"),
+                artist = o.optString("artist"),
+                album = o.optString("album"),
+                duration = o.optString("duration"),
+                thumb = o.optString("thumb").ifEmpty { null },
+            )
+            try {
+                if (com.rymplayer.data.Downloads.save(ctx, t, com.rymplayer.data.SecureCookie.read(prefs), best) == "already saved") skipped++ else saved++
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                android.util.Log.w("RyM", "download of ${t.videoId} failed", e)
+                failed++
+            }
+            setProgress(counts(i + 1))
+            runCatching { setForeground(notice(i + 1, total)) }
+        }
+        file.delete()
+        return Result.success(counts(total))
+    }
+
+    private fun notice(done: Int, total: Int): ForegroundInfo {
+        val ctx = applicationContext
+        ctx.getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, tr("Downloads"), NotificationManager.IMPORTANCE_LOW))
+        val n = NotificationCompat.Builder(ctx, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(tr("Downloading"))
+            .setContentText("$done / $total")
+            .setProgress(total, done, false)
+            .setOngoing(true)
+            .build()
+        return ForegroundInfo(NAME.hashCode(), n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    }
+
+    companion object {
+        private const val CHANNEL = "downloads"
+        private const val LIST = "download-all.json"
+        const val NAME = "download-all"
+        const val DONE = "done"
+        const val TOTAL = "total"
+        const val SAVED = "saved"
+        const val SKIPPED = "skipped"
+        const val FAILED = "failed"
+
+        /** Starts downloading [songs] (unless a "Download all" is already running). */
+        suspend fun start(ctx: Context, songs: List<Track>, best: Boolean) {
+            val list = org.json.JSONArray()
+            songs.forEach { t -> list.put(org.json.JSONObject().put("id", t.videoId).put("title", t.title).put("artist", t.artist).put("album", t.album).put("duration", t.duration).put("thumb", t.thumb ?: "")) }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { java.io.File(ctx.filesDir, LIST).writeText(list.toString()) }
+            val request = OneTimeWorkRequestBuilder<DownloadAllWorker>().setInputData(workDataOf("best" to best)).build()
+            WorkManager.getInstance(ctx).enqueueUniqueWork(NAME, ExistingWorkPolicy.KEEP, request).await()
+        }
+    }
+}

@@ -117,18 +117,23 @@ object Link {
     // shortcut: only the library's first page is read, a continuation if a key ever goes missing there.
     suspend fun secretKey(ctx: android.content.Context, api: com.rymplayer.data.MusicApi, handle: String): String {
         // An account without an @handle: not kept, two such accounts would share it.
-        if (handle.isEmpty()) return lookUpKey(api)
+        if (handle.isEmpty()) return lookUpKey(api).first
         val kept = ctx.getSharedPreferences("link_key", android.content.Context.MODE_PRIVATE)
         kept.getString(handle, null)?.let { return it }
-        return lookUpKey(api).also { kept.edit().putString(handle, it).apply() }
+        val (key, made) = lookUpKey(api)
+        // Made just now: another device may have made one at the same moment and not be listed
+        // yet, so the list is read again next time instead of keeping this one for good.
+        if (!made) kept.edit().putString(handle, key).apply()
+        return key
     }
 
-    private suspend fun lookUpKey(api: com.rymplayer.data.MusicApi): String {
+    /** The key, and whether this device made the playlist just now. */
+    private suspend fun lookUpKey(api: com.rymplayer.data.MusicApi): Pair<String, Boolean> {
         fun find(all: List<com.rymplayer.data.Playlist>) = keyFromIds(all.filter { it.title == KEY_PLAYLIST }.map { it.id })
-        find(api.libraryPlaylists())?.let { return it }
+        find(api.libraryPlaylists())?.let { return it to false }
         val made = api.createPlaylist(KEY_PLAYLIST)
-        // Another device may have made one at the same moment: the list decides, as it will next time.
-        return find(runCatching { api.libraryPlaylists() }.getOrDefault(emptyList())) ?: keyFromIds(listOf(made.id)) ?: error("no link key")
+        val key = find(runCatching { api.libraryPlaylists() }.getOrDefault(emptyList())) ?: keyFromIds(listOf(made.id)) ?: error("no link key")
+        return key to true
     }
 
     /**

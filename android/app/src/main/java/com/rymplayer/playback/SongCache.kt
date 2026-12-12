@@ -61,8 +61,8 @@ object SongCache {
         val key = c.keys.firstOrNull { it.startsWith("$videoId/") && whole(c, it) && (!best || it.endsWith("/774")) } ?: return null
         val out = File(dir, "$videoId.${if (key.substringAfter('/') in setOf("139", "140", "141")) "m4a" else "webm"}")
         val src = androidx.media3.datasource.cache.CacheDataSource(c, null)
-        src.open(androidx.media3.datasource.DataSpec.Builder().setUri(OFFLINE + key).setKey(key).build())
         try {
+            src.open(androidx.media3.datasource.DataSpec.Builder().setUri(OFFLINE + key).setKey(key).build())
             out.outputStream().use { o ->
                 val buf = ByteArray(1 shl 16)
                 while (true) {
@@ -71,6 +71,9 @@ object SongCache {
                     o.write(buf, 0, n)
                 }
             }
+        } catch (e: Exception) {
+            out.delete()
+            throw e
         } finally {
             src.close()
         }

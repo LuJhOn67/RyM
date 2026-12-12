@@ -103,28 +103,33 @@ pub fn key_from_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Option<String
 pub async fn secret_key(api: crate::api::Api, handle: &str) -> Result<String> {
     // An account without an @handle: not kept, two such accounts would share it.
     if handle.is_empty() {
-        return look_up_key(api).await;
+        return Ok(look_up_key(api).await?.0);
     }
     // Kept like the other secrets: sealed on Windows, owner-only on Linux.
     let mut kept: std::collections::BTreeMap<String, String> = crate::secret::read_named("link-key").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     if let Some(k) = kept.get(handle) {
         return Ok(k.clone());
     }
-    let key = look_up_key(api).await?;
-    kept.insert(handle.to_string(), key.clone());
-    let _ = crate::secret::write_named("link-key", &serde_json::to_string(&kept)?);
+    let (key, made) = look_up_key(api).await?;
+    // Made just now: another device may have made one at the same moment and not be listed yet,
+    // so the list is read again next time instead of keeping this one for good.
+    if !made {
+        kept.insert(handle.to_string(), key.clone());
+        let _ = crate::secret::write_named("link-key", &serde_json::to_string(&kept)?);
+    }
     Ok(key)
 }
 
-async fn look_up_key(api: crate::api::Api) -> Result<String> {
+/// The key, and whether this device made the playlist just now.
+async fn look_up_key(api: crate::api::Api) -> Result<(String, bool)> {
     let find = |found: &[crate::api::Playlist]| key_from_ids(found.iter().filter(|p| p.title == KEY_PLAYLIST).map(|p| p.id.as_str()));
     if let Some(k) = find(&api.clone().library_playlists().await?) {
-        return Ok(k);
+        return Ok((k, false));
     }
     let made = api.clone().create_playlist(KEY_PLAYLIST.into()).await?;
-    // Another device may have made one at the same moment: the list decides, as it will next time.
     let again = api.library_playlists().await.unwrap_or_default();
-    find(&again).or_else(|| key_from_ids([made.id.as_str()])).ok_or_else(|| anyhow!("no link key"))
+    let key = find(&again).or_else(|| key_from_ids([made.id.as_str()])).ok_or_else(|| anyhow!("no link key"))?;
+    Ok((key, true))
 }
 
 /// What the notes carry in place of the key: a hash of it. Anyone on the Wi-Fi hears the notes; with
@@ -136,8 +141,6 @@ pub fn tag(key: &str) -> String {
 }
 
 /// A note's `account` is this account's (`key`).
-// shortcut: the key comes from the account's name and handle, which are public; a pairing code
-// shown on the PC if Link is used on networks shared with strangers.
 pub fn same_account(note_account: &str, key: &str) -> bool {
     !key.is_empty() && note_account == tag(key)
 }
