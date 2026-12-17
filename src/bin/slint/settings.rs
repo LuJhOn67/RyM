@@ -225,6 +225,10 @@ pub(super) fn fill_settings(st: &Shared) {
         button("open-github", "RyM on GitHub", t("The code, releases and bug reports"), "Open"),
     ];
     let mut rows = rows;
+    // Only a see-through window has backgrounds to take away.
+    if c.window_glass == 0 && c.liquid_glass < 2 {
+        rows.retain(|r| r.id != "see-amount");
+    }
     rows.splice(0..0, std::iter::once(head("Account")).chain(account));
     // Linux: RyM's own glass title bar, or the desktop's (after a restart).
     if cfg!(target_os = "linux") {

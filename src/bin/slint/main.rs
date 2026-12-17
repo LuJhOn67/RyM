@@ -619,7 +619,8 @@ fn main() {
     };
     // Windows' glass shows only through a see-through window, which Slint makes only on macOS, and
     // only Skia's OpenGL surface keeps its alpha there (Direct3D through wgpu draws it opaque).
-    let see_through = cfg!(windows) && glass > 0;
+    // Full Liquid Glass puts Acrylic under the window by itself (see `apply_glass`).
+    let see_through = cfg!(windows) && (glass > 0 || config.liquid_glass >= 2);
     let wanted = std::env::var("RYM_RENDERER").unwrap_or_else(|_| {
         if config.low_ram {
             "skia-software".into()
