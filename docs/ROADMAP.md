@@ -7,6 +7,7 @@ Features planned next, in the order suggested. What's already out is under "Ship
 
 ## Strong
 - [ ] **Listening party:** a room code opens a link between two RyMs over the internet; whatever either one plays shows and plays on the other, at the same second. Builds on Play along (which needs the same Wi-Fi and account). Needs a relay.
+- [ ] **Real Liquid Glass (PC):** today's Liquid Glass (Flow, Top, Side) is drawn: a cover-tinted see-through panel, a lit rim and a light that follows the pointer. Real glass would blur and bend what is behind each panel (cover, text, buttons). Plan: try a small fork of Slint 1.19.1 first (RyM is on 1.19.1, skia-safe 0.157.0 pinned by Slint; latest skia-safe is 0.159.0, not needed). Skia already has what is needed (`SaveLayerRec::backdrop`, blur, `runtime_shader`) and Slint's Skia renderer already does `save_layer_alpha` for opacity, so a new `GlassPanel` item (core + compiler + Skia renderer, empty default for FemtoVG/software) should be small. If it hits a wall, build "RyM Engine" (own wgpu renderer + cosmic-text for Arabic) and move page by page, lyrics page first. Phone: Compose + AGSL shader (Android 13+), no engine needed. If wgpu is ever needed next to Skia: Slint 1.19.1 supports wgpu 29/30 only (unstable-wgpu-30), not 31. Not started; first check is the compiler side (how a new item is registered).
 
 ## Nice
 - [ ] **Workout mode:** songs at a chosen BPM (the automix already measures it). Medium.
@@ -15,10 +16,11 @@ Features planned next, in the order suggested. What's already out is under "Ship
 - [ ] macOS build (needs the `workflow` permission on GitHub).
 
 ## Upkeep
-- [ ] Split `src/bin/slint/main.rs` and `src/bin/gtk/main.rs` by page.
 - [ ] Watch YouTube's SABR streaming and Android's developer verification for sideloaded apps.
+  - 2026-12-17: visionOS links still play to the end (no SABR for it); YouTube Music's web player fails because the bundled yt-dlp solver (`assets/ejs`, from Nov 9) breaks on the new player script (`a.addOnDisposeCallback is not a function`): update it to ejs 0.9.0 (Dec 5). TV player: "The page needs to be reloaded". Android verification: enforced first in Brazil, Indonesia, Singapore and Thailand (from Sep 30 2026), everywhere in 2027; until RyM's developer is verified, phones need the one-time "unverified developers" flow (24 h wait) or ADB.
 
 ## Shipped
+- **Slint and GTK apps split by page** (upkeep): `main.rs` is the start-up and shared state, each page or part in its own file.
 - **Phone downloads finish in the background:** a song download goes on after RyM is swiped away, music playing or not.
 - **Customizable terminal app:** your own theme colors, border style, your own keys, and Nerd Font icons, all from Settings.
 - **Search finds playlists** (PC): next to songs and videos, with a Playlists chip (7.7.3).

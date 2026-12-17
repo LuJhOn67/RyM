@@ -203,7 +203,11 @@ async fn run_node(node: &PathBuf, script: String) -> Result<String> {
     let out = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output()).await.map_err(|_| anyhow!("Node.js took too long"))??;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        bail!("Node.js: {}", err.lines().last().unwrap_or("failed"));
+        // Node ends a crash with its own version ("Node.js v24..."): the error is the line naming it.
+        // ("TypeError: ..."; not a source line Node echoes, which may hold "Error" anywhere).
+        let named = |l: &&str| l.split(':').next().is_some_and(|h| h.ends_with("Error") && !h.contains(' '));
+        let line = err.lines().find(named).or_else(|| err.lines().rfind(|l| !l.trim().is_empty() && !l.starts_with("Node.js v")));
+        bail!("Node.js: {}", line.unwrap_or("failed").trim());
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
