@@ -170,6 +170,8 @@ export global Theme {
     in property <int> liquid: 0;
     in property <float> liquid-k: 0.6;
     out property <color> glass-tint: cover-color.darker(0.45).with-alpha(0.16 + liquid-k * 0.30);
+    // Real glass: what is behind a panel is blurred (Skia only; the other renderers skip it).
+    out property <length> glass-blur: 6px + liquid-k * 14px;
     out property <brush> glass-rim: @linear-gradient(135deg, #ffffff73 0%, #ffffff14 38%, #ffffff00 62%, #00000066 100%);
     out property <color> bg: expressive ? m-surface : (custom ? p.bg : (index >= 4 ? #0f0f0f : (index == 3 ? #111111 : (index == 2 ? #0f0f0f : #343345))));
     out property <color> raised: expressive ? m-surface-container : (custom ? p.raised : (index >= 4 ? #1c1c1c : (index == 3 ? #202020 : (index == 2 ? #272727 : #3d3c50))));
@@ -3455,6 +3457,7 @@ component GlassSheen inherits Rectangle {
 component ShellTop inherits Rectangle {
     height: 64px * Ui.k;
     background: Theme.liquid > 0 ? Theme.glass-tint : Theme.bg;
+    backdrop-blur: Theme.liquid > 0 ? Theme.glass-blur : 0px;
     border-width: Theme.liquid > 0 ? 1px : 0px;
     border-color: Theme.glass-rim;
     if Theme.liquid > 0: GlassSheen { border-radius: parent.border-radius; }
@@ -3520,6 +3523,7 @@ component ShellSide inherits Rectangle {
             height: nav.preferred-height;
             border-radius: (Theme.expressive ? 28px : 8px) * Ui.k;
             background: Theme.liquid > 0 ? Theme.glass-tint : (Theme.expressive ? Theme.m-surface-container : Theme.panel-dark);
+            backdrop-blur: Theme.liquid > 0 ? Theme.glass-blur : 0px;
             border-width: Theme.liquid > 0 ? 1px : 0px;
             border-color: Theme.glass-rim;
             if Theme.liquid > 0: GlassSheen { border-radius: parent.border-radius; }
@@ -3553,6 +3557,7 @@ component ShellSide inherits Rectangle {
             vertical-stretch: 1;
             border-radius: (Theme.expressive ? 28px : 8px) * Ui.k;
             background: Theme.liquid > 0 ? Theme.glass-tint : (Theme.expressive ? Theme.m-surface-container : Theme.panel-dark);
+            backdrop-blur: Theme.liquid > 0 ? Theme.glass-blur : 0px;
             border-width: Theme.liquid > 0 ? 1px : 0px;
             border-color: Theme.glass-rim;
             if Theme.liquid > 0: GlassSheen { border-radius: parent.border-radius; }
@@ -3614,6 +3619,7 @@ component ShellBar inherits Rectangle {
     in property <bool> can-panel: true;
     height: 84px * Ui.k;
     background: Theme.liquid > 0 ? Theme.glass-tint : (Theme.expressive ? Theme.m-surface-container-high : (Theme.index == 6 ? Theme.black : #181818));
+    backdrop-blur: Theme.liquid > 0 ? Theme.glass-blur : 0px;
     border-radius: Theme.expressive ? 28px * Ui.k : 0px;
     border-width: Theme.liquid > 0 ? 1px : 0px;
     border-color: Theme.glass-rim;
@@ -3781,6 +3787,7 @@ component ShellPanel inherits Rectangle {
     in property <bool> big-song;
     border-radius: (Theme.expressive ? 28px : 8px) * Ui.k;
     background: Theme.liquid > 0 ? Theme.glass-tint : (Theme.expressive ? Theme.m-surface-container : Theme.panel-dark);
+    backdrop-blur: Theme.liquid > 0 ? Theme.glass-blur : 0px;
     border-width: Theme.liquid > 0 ? 1px : 0px;
     border-color: Theme.glass-rim;
     clip: true;
@@ -3902,6 +3909,7 @@ component ShellLayout inherits Rectangle {
         height: parent.height - self.y - root.bar-h - (Theme.expressive ? 2 : 1) * root.gap;
         // Liquid Glass: the pages stay solid with the panels only (crisp and light), glass when full.
         background: Theme.liquid == 2 ? Theme.glass-tint : (Theme.expressive ? Theme.m-surface-container : (Theme.liquid == 1 ? Theme.panel-dark : (root.side ? Theme.panel-dark : transparent)));
+        backdrop-blur: Theme.liquid == 2 ? Theme.glass-blur : 0px;
         border-radius: Theme.expressive ? 28px * Ui.k : (root.side || Theme.liquid > 0 ? 8px * Ui.k : 0px);
         border-width: Theme.liquid == 2 ? 1px : 0px;
         border-color: Theme.glass-rim;
@@ -3991,6 +3999,7 @@ component TitleButton inherits Rectangle {
 // to maximize; the song's name in the middle; minimize, maximize and close at the end.
 component TitleBar inherits Rectangle {
     background: Theme.liquid > 0 ? Theme.glass-tint : (App.see-through ? Theme.bg.with-alpha(0.45) : Theme.bg);
+    backdrop-blur: Theme.liquid > 0 ? Theme.glass-blur : 0px;
     if Theme.liquid > 0: GlassSheen { border-radius: parent.border-radius; }
     TouchArea {
         pointer-event(e) => {
