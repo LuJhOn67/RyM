@@ -827,6 +827,8 @@ pub(super) fn apply_glass(st: &Shared) {
         let s = st.borrow();
         let liquid = s.config.liquid_glass.min(2);
         let kind = if liquid == 2 && s.config.window_glass == 0 { 2 } else { s.config.window_glass };
+        // "Use less RAM" draws on the processor, which Windows shows without its alpha (black).
+        let kind = if cfg!(windows) && s.config.low_ram { 0 } else { kind };
         (liquid, s.config.glass_strength.clamp(0.3, 1.0), kind, s.config.see_amount.clamp(0.0, 1.0))
     };
     let Some(ui) = st.borrow().ui.upgrade() else { return };
