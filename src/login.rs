@@ -23,7 +23,7 @@ use wry::WebViewBuilderExtWindows;
 #[cfg(feature = "webview")]
 use wry::{PageLoadEvent, WebContext, WebViewBuilder};
 
-#[cfg(feature = "webview")]
+/// Google's sign-in page, back to YouTube Music after it (the window's and the browser's).
 const SIGN_IN: &str = "https://accounts.google.com/ServiceLogin?service=youtube&passive=true\
 &continue=https%3A%2F%2Fmusic.youtube.com%2F";
 #[cfg(feature = "webview")]
@@ -143,8 +143,155 @@ fn sign_in_program() -> anyhow::Result<std::path::PathBuf> {
         .ok_or_else(|| anyhow::anyhow!("signing in needs RyM-Login in the same folder, and WebKitGTK 4.1 installed"))
 }
 
-/// Opens the sign-in window and waits; returns the cookie header on success.
+/// Chrome, else Edge (Google takes a real browser more readily than a web view).
+fn chromium() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    #[cfg(windows)]
+    {
+        let dirs: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().filter_map(|v| std::env::var_os(v)).map(PathBuf::from).collect();
+        [r"Google\Chrome\Application\chrome.exe", r"Microsoft\Edge\Application\msedge.exe"].iter().find_map(|exe| dirs.iter().map(|d| d.join(exe)).find(|p| p.is_file()))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "/Applications/Chromium.app/Contents/MacOS/Chromium"].iter().map(PathBuf::from).find(|p| p.is_file())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let path = std::env::var_os("PATH")?;
+        ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"].iter().find_map(|n| std::env::split_paths(&path).map(|d| d.join(n)).find(|f| f.is_file()))
+    }
+}
+
+/// The cookie header YouTube Music takes, from the browser's cookies (DevTools' `Storage.getCookies`):
+/// those sent to music.youtube.com, once the signed-in ones are there.
+fn music_cookies(cookies: &[serde_json::Value]) -> Option<String> {
+    let host = "music.youtube.com";
+    let sent: Vec<(&str, &str)> = cookies
+        .iter()
+        .filter_map(|c| Some((c["name"].as_str()?, c["value"].as_str()?, c["domain"].as_str()?)))
+        .filter(|(_, _, d)| *d == host || (d.starts_with('.') && (host.ends_with(*d) || host == &d[1..])))
+        .map(|(n, v, _)| (n, v))
+        .collect();
+    let names: Vec<&str> = sent.iter().map(|(n, _)| *n).collect();
+    (names.contains(&"SAPISID") && names.contains(&"LOGIN_INFO")).then(|| sent.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; "))
+}
+
+/// How a browser sign-in went.
+enum Browser {
+    /// Signed in: the cookie header.
+    Done(String),
+    /// No Chrome or Edge, or it didn't start or answer: the sign-in window is used instead.
+    Unavailable(String),
+    /// The browser was closed before signing in.
+    Closed,
+}
+
+/// Signs in on a Chrome or Edge page of its own: a fresh profile (any account can sign in, nothing
+/// of the user's browser is touched), its DevTools on a local port RyM reads the cookies from.
+/// shortcut: while that browser is open any program on this PC could reach the port too; it lives
+/// only until the sign-in ends (the browser is closed and its profile deleted).
+fn browser_sign_in() -> Browser {
+    use std::time::{Duration, Instant};
+    let Some(exe) = chromium() else { return Browser::Unavailable("no Chrome or Edge".into()) };
+    let dir = crate::data_dir().join("browser-signin");
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return Browser::Unavailable(e.to_string());
+    }
+    let child = std::process::Command::new(&exe)
+        .arg(format!("--user-data-dir={}", dir.display()))
+        // Port 0: the browser picks one and writes it to DevToolsActivePort. Device-bound sessions
+        // off, as in the window (a copied session would die in minutes).
+        .args(["--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--disable-features=EnableBoundSessionCredentials,DeviceBoundSessions", SIGN_IN])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => return Browser::Unavailable(format!("{}: {e}", exe.display())),
+    };
+    let result = (|| {
+        let started = Instant::now();
+        let url = loop {
+            if let Ok(t) = std::fs::read_to_string(dir.join("DevToolsActivePort"))
+                && let [port, path, ..] = t.lines().collect::<Vec<_>>()[..]
+            {
+                break format!("ws://127.0.0.1:{}{}", port.trim(), path.trim());
+            }
+            if started.elapsed() > Duration::from_secs(20) {
+                return Browser::Unavailable("the browser didn't open its DevTools port".into());
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        };
+        let Ok((mut ws, _)) = tungstenite::connect(url.as_str()) else { return Browser::Unavailable("DevTools didn't answer".into()) };
+        let mut id = 0u64;
+        let mut call = |method: &str| -> Result<serde_json::Value, tungstenite::Error> {
+            id += 1;
+            ws.send(tungstenite::Message::text(serde_json::json!({ "id": id, "method": method }).to_string()))?;
+            loop {
+                if let tungstenite::Message::Text(t) = ws.read()?
+                    && let Ok(v) = serde_json::from_str::<serde_json::Value>(&t)
+                    && v["id"] == id
+                {
+                    return Ok(v);
+                }
+            }
+        };
+        // Signed in: a few seconds more for the page's scripts to set the rest, then read again.
+        let mut seen: Option<(Instant, String)> = None;
+        loop {
+            let cookies = match call("Storage.getCookies") {
+                Ok(v) => v["result"]["cookies"].as_array().cloned().unwrap_or_default(),
+                // The connection ends when the browser is closed (right after signing in: what was read).
+                Err(_) => return seen.map_or(Browser::Closed, |(_, header)| Browser::Done(header)),
+            };
+            if let Some(header) = music_cookies(&cookies) {
+                if seen.as_ref().is_some_and(|(t, _)| t.elapsed() >= Duration::from_secs(4)) {
+                    let _ = call("Browser.close");
+                    return Browser::Done(header);
+                }
+                let since = seen.map_or_else(Instant::now, |(t, _)| t);
+                seen = Some((since, header));
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    })();
+    // Closed by DevTools, else ended here; then its profile (it holds the Google session) goes.
+    for _ in 0..20 {
+        if child.try_wait().ok().flatten().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    // The browser's helper processes may hold its files a moment longer.
+    for _ in 0..10 {
+        if std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    result
+}
+
+/// Signs in on a browser page (Chrome or Edge); without one, or when it doesn't start, in RyM's own
+/// sign-in window. Returns the cookie header on success.
 pub async fn sign_in() -> anyhow::Result<String> {
+    match tokio::task::spawn_blocking(browser_sign_in).await? {
+        Browser::Done(header) => {
+            crate::secret::write_cookie(&header)?;
+            return Ok(header);
+        }
+        Browser::Closed => anyhow::bail!("the browser was closed before signing in"),
+        // The window then; if it fails too, the error says why the browser wasn't used.
+        Browser::Unavailable(why) => sign_in_window().await.map_err(|e| e.context(format!("no browser page ({why})"))),
+    }
+}
+
+/// Opens the sign-in window and waits; returns the cookie header on success.
+async fn sign_in_window() -> anyhow::Result<String> {
     let exe = sign_in_program()?;
     // A fresh window each time: the Google session kept from last time (maybe ended, maybe
     // another account) signed straight back in with it and closed the window.
@@ -160,4 +307,20 @@ pub async fn sign_in() -> anyhow::Result<String> {
         anyhow::bail!("sign-in window was closed");
     }
     Ok(crate::secret::read_cookie_io()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::music_cookies;
+    use serde_json::json;
+
+    #[test]
+    fn only_music_cookies_once_signed_in() {
+        let c = |n: &str, d: &str| json!({ "name": n, "value": format!("v{n}"), "domain": d });
+        // Not signed in yet: nothing.
+        assert_eq!(music_cookies(&[c("SAPISID", ".youtube.com")]), None);
+        let all = [c("SAPISID", ".youtube.com"), c("LOGIN_INFO", ".youtube.com"), c("PREF", "music.youtube.com"), c("SID", ".google.com"), c("X", "www.youtube.com"), c("Y", "youtube.com")];
+        // Google's own, www's and youtube.com's host-only cookies aren't sent to music.youtube.com.
+        assert_eq!(music_cookies(&all).as_deref(), Some("SAPISID=vSAPISID; LOGIN_INFO=vLOGIN_INFO; PREF=vPREF"));
+    }
 }

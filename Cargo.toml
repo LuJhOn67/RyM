@@ -16,6 +16,8 @@ reqwest = { version = "0.13.5", features = ["json"] }
 rodio = { version = "0.23", default-features = false, features = ["playback"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+# Signing in on a Chrome or Edge page: its cookies read over its local DevTools port.
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 symphonia = { version = "0.6.1", default-features = false, features = ["mkv", "ogg", "isomp4", "aac", "opt-simd", "mp3", "flac", "wav", "pcm", "vorbis", "alac", "id3v2"] }
 symphonia-adapter-libopus = "0.3"
 # The Google sign-in window (feature "webview", on by default).
