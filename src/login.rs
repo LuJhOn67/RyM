@@ -143,11 +143,34 @@ fn sign_in_program() -> anyhow::Result<std::path::PathBuf> {
         .ok_or_else(|| anyhow::anyhow!("signing in needs RyM-Login in the same folder, and WebKitGTK 4.1 installed"))
 }
 
-/// Chrome, else Edge (Google takes a real browser more readily than a web view).
+/// The default browser set in Windows' settings, when it's one built on Chromium (Brave, Chrome,
+/// Edge, Vivaldi, Opera): they all take the switches used here. Firefox doesn't.
+#[cfg(windows)]
+fn default_chromium() -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::UI::Shell::{ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, AssocQueryStringW};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (https, open) = (wide("https"), wide("open"));
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: NUL-ended strings and a buffer whose length is passed with it.
+    let hr = unsafe { AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, https.as_ptr(), open.as_ptr(), buf.as_mut_ptr(), &mut len) };
+    if hr != 0 {
+        return None;
+    }
+    let exe = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0)?]));
+    let name = exe.file_name()?.to_string_lossy().to_lowercase();
+    (["chrome.exe", "msedge.exe", "brave.exe", "vivaldi.exe", "opera.exe", "chromium.exe"].contains(&name.as_str()) && exe.is_file()).then_some(exe)
+}
+
+/// The default browser when it's built on Chromium, else Chrome, else Edge (Google takes a real
+/// browser more readily than a web view).
 fn chromium() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     #[cfg(windows)]
     {
+        if let Some(exe) = default_chromium() {
+            return Some(exe);
+        }
         let dirs: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().filter_map(|v| std::env::var_os(v)).map(PathBuf::from).collect();
         [r"Google\Chrome\Application\chrome.exe", r"Microsoft\Edge\Application\msedge.exe"].iter().find_map(|exe| dirs.iter().map(|d| d.join(exe)).find(|p| p.is_file()))
     }
@@ -176,20 +199,23 @@ fn music_cookies(cookies: &[serde_json::Value]) -> Option<String> {
     (names.contains(&"SAPISID") && names.contains(&"LOGIN_INFO")).then(|| sent.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; "))
 }
 
+/// The browser page is closed after this long without a sign-in.
+const SIGN_IN_LIMIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
 /// How a browser sign-in went.
 enum Browser {
     /// Signed in: the cookie header.
     Done(String),
     /// No Chrome or Edge, or it didn't start or answer: the sign-in window is used instead.
     Unavailable(String),
-    /// The browser was closed before signing in.
-    Closed,
+    /// The browser was closed before signing in, or the time for it ran out.
+    Closed(&'static str),
 }
 
 /// Signs in on a Chrome or Edge page of its own: a fresh profile (any account can sign in, nothing
 /// of the user's browser is touched), its DevTools on a local port RyM reads the cookies from.
 /// shortcut: while that browser is open any program on this PC could reach the port too; it lives
-/// only until the sign-in ends (the browser is closed and its profile deleted).
+/// only until the sign-in ends or [`SIGN_IN_LIMIT`] (a pipe in place of the port would close that).
 fn browser_sign_in() -> Browser {
     use std::time::{Duration, Instant};
     let Some(exe) = chromium() else { return Browser::Unavailable("no Chrome or Edge".into()) };
@@ -244,7 +270,7 @@ fn browser_sign_in() -> Browser {
             let cookies = match call("Storage.getCookies") {
                 Ok(v) => v["result"]["cookies"].as_array().cloned().unwrap_or_default(),
                 // The connection ends when the browser is closed (right after signing in: what was read).
-                Err(_) => return seen.map_or(Browser::Closed, |(_, header)| Browser::Done(header)),
+                Err(_) => return seen.map_or(Browser::Closed("the browser was closed before signing in"), |(_, header)| Browser::Done(header)),
             };
             if let Some(header) = music_cookies(&cookies) {
                 if seen.as_ref().is_some_and(|(t, _)| t.elapsed() >= Duration::from_secs(4)) {
@@ -253,6 +279,11 @@ fn browser_sign_in() -> Browser {
                 }
                 let since = seen.map_or_else(Instant::now, |(t, _)| t);
                 seen = Some((since, header));
+            }
+            // The DevTools port stays open no longer than a sign-in takes.
+            if started.elapsed() > SIGN_IN_LIMIT {
+                let _ = call("Browser.close");
+                return Browser::Closed("signing in took over 15 minutes; try again");
             }
             std::thread::sleep(Duration::from_secs(1));
         }
@@ -284,7 +315,7 @@ pub async fn sign_in() -> anyhow::Result<String> {
             crate::secret::write_cookie(&header)?;
             return Ok(header);
         }
-        Browser::Closed => anyhow::bail!("the browser was closed before signing in"),
+        Browser::Closed(why) => anyhow::bail!(why),
         // The window then; if it fails too, the error says why the browser wasn't used.
         Browser::Unavailable(why) => sign_in_window().await.map_err(|e| e.context(format!("no browser page ({why})"))),
     }

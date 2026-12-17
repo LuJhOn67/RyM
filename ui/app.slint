@@ -169,7 +169,10 @@ export global Theme {
     // color, lit along its top-left rim and shaded toward the bottom-right.
     in property <int> liquid: 0;
     in property <float> liquid-k: 0.6;
-    out property <color> glass-tint: cover-color.darker(0.45).with-alpha(0.16 + liquid-k * 0.30);
+    // See-through window (Settings): how much of the app's own backgrounds go (0 to 1).
+    in property <float> see-amount: 0;
+    out property <float> see-cover: App.see-through ? 1 - see-amount : 1;
+    out property <color> glass-tint: cover-color.darker(0.45).with-alpha((0.16 + liquid-k * 0.30) * see-cover);
     // Real glass: what is behind a panel is blurred (Skia only; the other renderers skip it).
     out property <length> glass-blur: 6px + liquid-k * 14px;
     out property <brush> glass-rim: @linear-gradient(135deg, #ffffff73 0%, #ffffff14 38%, #ffffff00 62%, #00000066 100%);
@@ -1880,7 +1883,7 @@ component SideButtons inherits VerticalLayout {
 }
 
 component NowPlaying inherits Rectangle {
-    background: App.see-through ? Theme.bg.with-alpha(0.45) : (Theme.glass > 0 ? Theme.raised : Theme.bg);
+    background: App.see-through ? Theme.bg.with-alpha(0.45 * Theme.see-cover) : (Theme.glass > 0 ? Theme.raised : Theme.bg);
     border-top-right-radius: (Ui.rtl ? 0 : 34px * Ui.k) * Theme.round;
     border-bottom-right-radius: (Ui.rtl ? 0 : 34px * Ui.k) * Theme.round;
     border-top-left-radius: (Ui.rtl ? 34px * Ui.k : 0) * Theme.round;
@@ -3886,12 +3889,13 @@ component ShellLayout inherits Rectangle {
         height: 100%;
         source: App.backdrop;
         image-fit: cover;
-        opacity: App.see-through ? 0.45 : 0.95;
+        // With Windows' Acrylic the desktop is the backdrop: the cover only tints it.
+        opacity: App.see-through ? 0.12 * Theme.see-cover : 0.95;
     }
     if Theme.liquid > 0: Rectangle {
         width: 100%;
         height: 100%;
-        background: Theme.black.with-alpha(0.30 + (1 - Theme.liquid-k) * 0.25);
+        background: Theme.black.with-alpha(App.see-through ? (0.08 + (1 - Theme.liquid-k) * 0.14) * Theme.see-cover : 0.30 + (1 - Theme.liquid-k) * 0.25);
     }
     if !root.side: ShellTop { x: 0; y: 0; width: parent.width; }
     if root.side: ShellSide {
@@ -3998,7 +4002,7 @@ component TitleButton inherits Rectangle {
 // Linux: RyM's own title bar, glass with Liquid Glass: drag it to move the window, double-click
 // to maximize; the song's name in the middle; minimize, maximize and close at the end.
 component TitleBar inherits Rectangle {
-    background: Theme.liquid > 0 ? Theme.glass-tint : (App.see-through ? Theme.bg.with-alpha(0.45) : Theme.bg);
+    background: Theme.liquid > 0 ? Theme.glass-tint : (App.see-through ? Theme.bg.with-alpha(0.45 * Theme.see-cover) : Theme.bg);
     backdrop-blur: Theme.liquid > 0 ? Theme.glass-blur : 0px;
     if Theme.liquid > 0: GlassSheen { border-radius: parent.border-radius; }
     TouchArea {
@@ -4040,7 +4044,7 @@ export component AppWindow inherits Window {
     min-width: 900px;
     min-height: 600px;
     // Windows 11's glass shows through a see-through background.
-    background: App.see-through ? Theme.bg.with-alpha(0.2) : Theme.bg;
+    background: App.see-through ? Theme.bg.with-alpha(0.2 * Theme.see-cover) : Theme.bg;
     // Linux: RyM's own title bar in place of the desktop's (gone in full screen).
     no-frame: App.own-titlebar;
     property <length> bar-h: App.own-titlebar && !App.stage ? 36px * Ui.k : 0px;

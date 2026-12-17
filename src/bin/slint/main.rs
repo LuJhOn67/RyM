@@ -611,19 +611,32 @@ fn main() {
     // no graphics card, as in a virtual machine). Skia's own pick went to Vulkan first and printed
     // errors once per window where there's none. RYM_RENDERER picks another one by hand.
     // "Use less RAM": Skia on the processor (the same sharp text, no graphics driver memory).
+    // Windows' glass (`--glass mica|acrylic` tries it for one run).
+    let glass = match args.iter().position(|a| a == "--glass").and_then(|i| args.get(i + 1)).map(String::as_str) {
+        Some("mica") => 1,
+        Some("acrylic") => 2,
+        _ => config.window_glass,
+    };
+    // Windows' glass shows only through a see-through window, which Slint makes only on macOS, and
+    // only Skia's OpenGL surface keeps its alpha there (Direct3D through wgpu draws it opaque).
+    let see_through = cfg!(windows) && glass > 0;
     let wanted = std::env::var("RYM_RENDERER").unwrap_or_else(|_| {
         if config.low_ram {
             "skia-software".into()
-        } else if cfg!(target_os = "linux") {
+        } else if cfg!(target_os = "linux") || see_through {
             "skia-opengl".into()
         } else {
             "skia".into()
         }
     });
-    if let Err(e) = slint::BackendSelector::new().renderer_name(wanted.clone()).select() {
+    let select = |name: String| {
+        let b = slint::BackendSelector::new().renderer_name(name);
+        if see_through { b.with_winit_window_attributes_hook(|a| a.with_transparent(true)) } else { b }.select()
+    };
+    if let Err(e) = select(wanted.clone()) {
         log(&format!("{wanted} renderer not available: {e}"));
         if wanted != "skia"
-            && let Err(e) = slint::BackendSelector::new().renderer_name("skia".into()).select()
+            && let Err(e) = select("skia".into())
         {
             log(&format!("skia renderer not available: {e}"));
         }
@@ -795,11 +808,6 @@ fn main() {
     // the window's own size, so it looked like full screen).
     place_window(&ui, st.borrow().config.window);
     // Windows 11's glass, once the window exists (`--glass mica|acrylic` tries it for one run).
-    let glass = match args.iter().position(|a| a == "--glass").and_then(|i| args.get(i + 1)).map(String::as_str) {
-        Some("mica") => 1,
-        Some("acrylic") => 2,
-        _ => st.borrow().config.window_glass,
-    };
     {
         // Once the window exists (before the event loop runs, Windows' glass didn't take).
         let st = st.clone();
@@ -809,9 +817,10 @@ fn main() {
                 if let Some(ui) = st.borrow().ui.upgrade() {
                     window_glass(&ui, glass);
                 }
-                let liquid = st.borrow().config.liquid_glass;
+                let (liquid, see) = (st.borrow().config.liquid_glass, st.borrow().config.see_amount.clamp(0.0, 1.0));
                 if let Some(ui) = st.borrow().ui.upgrade() {
                     ui.global::<Theme>().set_liquid(liquid as i32);
+                    ui.global::<Theme>().set_see_amount(see);
                 }
             } else {
                 apply_glass(&st);

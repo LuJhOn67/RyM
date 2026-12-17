@@ -43,6 +43,8 @@ pub(super) fn render_sample(out: &str, page: i32, theme_index: i32) {
     // "compact": RyM Side's library with icons only.
     app.set_side_compact(extras.iter().any(|e| e == "compact"));
     // "liquid1" / "liquid2": Liquid Glass on the panels / everywhere.
+    // "seethrough": Windows' glass took (the window's backgrounds go see-through).
+    app.set_see_through(extras.iter().any(|e| e == "seethrough"));
     ui.global::<Theme>().set_liquid(if extras.iter().any(|e| e == "liquid2") { 2 } else if extras.iter().any(|e| e == "liquid1") { 1 } else { 0 });
     // "toast": the notice with its Undo button.
     if extras.iter().any(|e| e == "toast") {
@@ -236,9 +238,10 @@ pub(super) fn render_sample(out: &str, page: i32, theme_index: i32) {
             r.render(&mut buf, w as usize);
         });
     }
+    // Its own alpha: a see-through window shows what it lets through.
     let mut img = image::RgbaImage::new(w, h);
     for (i, p) in buf.iter().enumerate() {
-        img.put_pixel(i as u32 % w, i as u32 / w, image::Rgba([p.red, p.green, p.blue, 255]));
+        img.put_pixel(i as u32 % w, i as u32 / w, image::Rgba([p.red, p.green, p.blue, p.alpha]));
     }
     img.save(out).expect("png");
     println!("saved {out}");

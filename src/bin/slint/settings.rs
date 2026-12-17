@@ -57,12 +57,13 @@ pub(super) fn fill_settings(st: &Shared) {
         // Windows: its own glass (Mica / Acrylic) behind the window. Linux: the window goes
         // see-through and the desktop shows behind it (the compositor draws it).
         if cfg!(windows) {
-            choice("window-glass", "Windows glass", t(["Off", "Mica", "Acrylic"][c.window_glass.min(2) as usize]))
+            choice("window-glass", "Windows glass (after a restart)", t(["Off", "Mica", "Acrylic"][c.window_glass.min(2) as usize]))
         } else {
             choice("window-glass", "See-through window", t(if c.window_glass > 0 { "On" } else { "Off" }))
         },
         choice("liquid-glass", "Liquid Glass", t(["Off", "Panels only", "Full glass"][c.liquid_glass.min(2) as usize])),
         choice("glass-strength", "Glass strength", format!("{}%", (c.glass_strength.clamp(0.3, 1.0) * 100.0).round() as u32)),
+        choice("see-amount", "See-through amount", format!("{}%", (c.see_amount.clamp(0.0, 1.0) * 100.0).round() as u32)),
         choice("seek-step", "Arrow keys skip", format!("{} s", c.seek_step)),
         choice("fps", "Animation frame rate", if c.fps_cap == 0 { t("As fast as the screen") } else { format!("{} FPS", c.fps_cap) }),
         switch("perf", "Performance monitor", "Frames a second, frame time and memory in a corner", c.perf_badge),
@@ -446,6 +447,16 @@ pub(super) fn choose(st: &Shared, id: &str, step: i32) {
             }
             apply_glass(st);
         }
+        "see-amount" => {
+            {
+                let mut s = st.borrow_mut();
+                let steps: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+                let at = steps.iter().position(|v| (*v - s.config.see_amount).abs() < 0.05).unwrap_or(0);
+                s.config.see_amount = steps[cycle(at, steps.len())];
+                s.config.save();
+            }
+            apply_glass(st);
+        }
         "glass-strength" => {
             {
                 let mut s = st.borrow_mut();
@@ -808,17 +819,30 @@ pub(super) fn set_text(st: &Shared, id: &str, text: &str) {
 /// Acrylic backdrop under full Liquid Glass (when Windows' own glass setting is off). Where Windows
 /// can't (before Windows 11, transparency effects off), the blurred cover stands in.
 pub(super) fn apply_glass(st: &Shared) {
-    let (liquid, k, kind) = {
+    let (liquid, k, kind, see) = {
         let s = st.borrow();
         let liquid = s.config.liquid_glass.min(2);
         let kind = if liquid == 2 && s.config.window_glass == 0 { 2 } else { s.config.window_glass };
-        (liquid, s.config.glass_strength.clamp(0.3, 1.0), kind)
+        (liquid, s.config.glass_strength.clamp(0.3, 1.0), kind, s.config.see_amount.clamp(0.0, 1.0))
     };
     let Some(ui) = st.borrow().ui.upgrade() else { return };
     let theme = ui.global::<Theme>();
     theme.set_liquid(liquid as i32);
     theme.set_liquid_k(k);
+    theme.set_see_amount(see);
     window_glass(&ui, kind);
+}
+
+/// Windows' "Transparency effects" (Settings > Personalization > Colors); on when unset.
+#[cfg(windows)]
+fn transparency_on() -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, name) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide("EnableTransparency"));
+    let (mut v, mut len) = (1u32, 4u32);
+    // SAFETY: NUL-ended strings, and a 4-byte value whose size is passed with it.
+    let hr = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut v as *mut u32).cast(), &mut len) };
+    hr != 0 || v != 0
 }
 
 pub(super) fn window_glass(ui: &AppWindow, kind: u8) {
@@ -844,10 +868,10 @@ pub(super) fn window_glass(ui: &AppWindow, kind: u8) {
                 };
                 let margins = if kind > 0 { [-1; 4] } else { [0; 4] };
                 // SAFETY: the window's own handle, and values that outlive the calls.
-                let took = unsafe {
-                    DwmExtendFrameIntoClientArea(hwnd, &margins);
-                    DwmSetWindowAttribute(hwnd, 38, &backdrop, 4)
-                } == 0;
+                let (extended, set) = unsafe { (DwmExtendFrameIntoClientArea(hwnd, &margins), DwmSetWindowAttribute(hwnd, 38, &backdrop, 4)) };
+                // With "Transparency effects" off, Windows takes the backdrop but paints it solid.
+                let took = set == 0 && transparency_on();
+                log(&format!("windows glass {kind}: extend {extended:#x}, backdrop {set:#x}"));
                 // Windows didn't take it (before Windows 11): the window stays solid, the blurred
                 // cover stands in.
                 if !took && kind > 0 {
