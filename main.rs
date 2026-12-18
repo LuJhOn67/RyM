@@ -1,0 +1,542 @@
+//! RyM Engine, first try: glass that bends and blurs whatever is under it (a picture and a
+//! list of songs that scrolls), with Arabic and English text. A panel you drag and a player
+//! bar flow into each other like drops when they come close; the bar's buttons are a second
+//! layer of glass, so they bend the bar's glass under them. The buttons swell on a spring
+//! under the pointer.
+//!
+//! Mouse: drag the panel, click play; the wheel scrolls the list, Ctrl + wheel changes the
+//! blur, Shift + wheel the bend. `rym-engine [picture]` (a Windows wallpaper by default).
+//! DirectX 12 on Windows; `WGPU_BACKEND=vulkan` picks Vulkan.
+
+use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache};
+use std::sync::Arc;
+use std::time::Instant;
+use winit::application::ApplicationHandler;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::ModifiersState;
+use winit::window::{Window, WindowId};
+
+const PANEL: &str = "RyM Engine\nزجاج سائل حقيقي: انكسار وبلر\nقرّب اللوحة من الشريط وشوفهن يلتحمن";
+const SONGS: &[&str] = &[
+    "Never More", "Burn My Dread", "فيروز · نسم علينا الهوى", "Mass Destruction", "Wiping All Out",
+    "كاظم الساهر · زيديني عشقاً", "Memories of You", "Aria of the Soul", "عبد الحليم · أهواك",
+    "Iwatodai Dorm", "Want to Be Close", "أم كلثوم · ألف ليلة وليلة", "Reach Out to the Truth",
+    "Your Affection", "ماجد المهندس · انسى", "The Way of Life", "Heartful Cry", "حسين الجسمي · بشرة خير",
+    "Signs of Love", "Time to Make History", "إليسا · عبالي حبيبي", "Pursuing My True Self",
+    "Kimi no Kioku", "محمد عبده · الأماكن", "Beauty of Destruction", "Living with Determination",
+];
+/// How long the made-up song lasts, in seconds.
+const SONG_SECS: f32 = 200.0;
+/// Back, play/pause, next.
+const BUTTONS: usize = 3;
+
+struct Gpu {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    uniforms: wgpu::Buffer,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    // The picture, the panel's text, the list, a 1x1 stand-in for "under" in the first pass,
+    // and the song on the bar.
+    views: [wgpu::TextureView; 5],
+    // What each pass reads as "under": nothing, the scene, the scene with the first glass layer.
+    binds: [wgpu::BindGroup; 3],
+    // The scene, and the scene with the first glass layer; their size (at least the window's).
+    targets: [wgpu::TextureView; 2],
+    room: [u32; 2],
+    // The window changed size since the last frame.
+    resized: bool,
+    scene: wgpu::RenderPipeline,
+    copy: wgpu::RenderPipeline,
+    glass: wgpu::RenderPipeline,
+    text: wgpu::RenderPipeline,
+    bar: wgpu::RenderPipeline,
+    /// The song on the bar (views[4]), drawn again when the song changes.
+    now: wgpu::Texture,
+    bg_size: [f32; 2],
+}
+
+fn make_bind(g: (&wgpu::Device, &wgpu::BindGroupLayout, &wgpu::Buffer, &wgpu::Sampler, &[wgpu::TextureView; 5]), under: &wgpu::TextureView) -> wgpu::BindGroup {
+    let (device, layout, uniforms, sampler, views) = g;
+    let view = |binding, v| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) };
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+            view(1, &views[0]),
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
+            view(3, &views[1]),
+            view(4, &views[2]),
+            view(5, under),
+            view(6, &views[4]),
+        ],
+    })
+}
+
+impl Gpu {
+    /// Once a frame after the window changed size (dragging its edge sends dozens of sizes a
+    /// second): the surface at the new size, and the in-between textures only when the window
+    /// outgrows them or shrinks well below them. They are made in steps of 256 pixels, so most
+    /// of a drag reuses them.
+    fn fit(&mut self) {
+        self.resized = false;
+        self.surface.configure(&self.device, &self.config);
+        let (w, h) = (self.config.width, self.config.height);
+        let [rw, rh] = self.room;
+        if w <= rw && h <= rh && w * 2 > rw && h * 2 > rh {
+            return;
+        }
+        self.room = [w.div_ceil(256) * 256, h.div_ceil(256) * 256];
+        let target = || {
+            self.device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d { width: self.room[0], height: self.room[1], depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.config.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        self.targets = [target(), target()];
+        let parts = (&self.device, &self.layout, &self.uniforms, &self.sampler, &self.views);
+        self.binds[1] = make_bind(parts, &self.targets[0]);
+        self.binds[2] = make_bind(parts, &self.targets[1]);
+    }
+}
+
+/// A value that follows its target like a spring: quick, a touch of overshoot, and it can be
+/// turned around at any moment.
+#[derive(Default, Clone, Copy)]
+struct Spring {
+    x: f32,
+    v: f32,
+}
+
+impl Spring {
+    fn step(&mut self, target: f32, dt: f32) {
+        let (k, c) = (260.0, 22.0);
+        self.v += (k * (target - self.x) - c * self.v) * dt;
+        self.x += self.v * dt;
+    }
+    fn moving(&self, target: f32) -> bool {
+        (self.x - target).abs() > 0.001 || self.v.abs() > 0.001
+    }
+}
+
+struct App {
+    gpu: Option<Gpu>,
+    picture: image::RgbaImage,
+    // The panel, in physical pixels.
+    rect: [f32; 4],
+    mouse: [f32; 2],
+    drag: Option<[f32; 2]>,
+    blur: f32,
+    bend: f32,
+    scroll: f32,
+    mods: ModifiersState,
+    hover: [Spring; BUTTONS],
+    playing: bool,
+    /// Seconds into the made-up song, and which of SONGS it is.
+    at: f32,
+    song: usize,
+    fonts: Option<FontSystem>,
+    last: Instant,
+}
+
+/// `text` drawn once into an alpha picture `width` wide (cosmic-text shapes the Arabic and lays
+/// out its right-to-left runs).
+fn text_picture(fonts: &mut FontSystem, text: &str, width: f32, size: f32, line: f32, height: Option<u32>) -> (Vec<u8>, u32, u32) {
+    let mut cache = SwashCache::new();
+    let mut buf = Buffer::new(fonts, Metrics::new(size, line));
+    buf.set_size(Some(width), None);
+    buf.set_text(text, &Attrs::new().family(Family::Name("Segoe UI")), Shaping::Advanced, None);
+    buf.shape_until_scroll(fonts, false);
+    let h = height.unwrap_or_else(|| buf.layout_runs().map(|r| r.line_top + r.line_height).fold(0.0f32, f32::max).ceil().max(1.0) as u32);
+    let w = width.ceil() as u32;
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    buf.draw(fonts, &mut cache, Color::rgb(255, 255, 255), |x, y, gw, gh, c| {
+        for yy in y.max(0)..(y + gh as i32).min(h as i32) {
+            for xx in x.max(0)..(x + gw as i32).min(w as i32) {
+                let i = ((yy as u32 * w + xx as u32) * 4 + 3) as usize;
+                px[i] = px[i].max(c.a());
+            }
+        }
+    });
+    (px, w, h)
+}
+
+/// The bar's text for song `i`: its name, and under it the artist ("artist · name" in SONGS).
+/// Always the same size, so a new song is written into the same texture.
+fn now_playing(fonts: &mut FontSystem, i: usize, scale: f32) -> (Vec<u8>, u32, u32) {
+    let s = SONGS[i % SONGS.len()];
+    let text = match s.split_once(" · ") {
+        Some((artist, name)) => format!("{name}\n{artist}"),
+        None => format!("{s}\nRyM"),
+    };
+    text_picture(fonts, &text, 420.0 * scale, 17.0 * scale, 23.0 * scale, Some((50.0 * scale) as u32))
+}
+
+impl App {
+    /// Back or forward `by` songs: the bar shows it, from its start.
+    fn skip(&mut self, by: isize) {
+        self.song = (self.song as isize + by).rem_euclid(SONGS.len() as isize) as usize;
+        self.at = 0.0;
+        let (Some(g), Some(fonts)) = (&self.gpu, &mut self.fonts) else { return };
+        let (px, w, h) = now_playing(fonts, self.song, g.window.scale_factor() as f32);
+        g.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &g.now, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &px,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        g.window.request_redraw();
+    }
+
+    fn title(&self) {
+        if let Some(g) = &self.gpu {
+            g.window.set_title(&format!("RyM Engine · blur {:.0}px · bend {:.0}px", self.blur, self.bend));
+        }
+    }
+
+    /// The player bar and its buttons (centre and resting size), from the window's size.
+    fn bar(&self, g: &Gpu) -> ([f32; 4], [[f32; 2]; BUTTONS], f32) {
+        let (sw, sh) = (g.config.width as f32, g.config.height as f32);
+        let k = g.window.scale_factor() as f32;
+        let bar = [40.0 * k, sh - 112.0 * k, sw - 80.0 * k, 72.0 * k];
+        let (cx, cy) = (sw / 2.0, bar[1] + bar[3] / 2.0);
+        let gap = 92.0 * k;
+        (bar, [[cx - gap, cy], [cx, cy], [cx + gap, cy]], 52.0 * k)
+    }
+
+    fn button_at(&self, g: &Gpu) -> Option<usize> {
+        let (_, centres, size) = self.bar(g);
+        centres.iter().position(|c| (self.mouse[0] - c[0]).hypot(self.mouse[1] - c[1]) <= size / 2.0)
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.gpu.is_some() {
+            return;
+        }
+        let window = Arc::new(el.create_window(Window::default_attributes().with_title("RyM Engine").with_inner_size(winit::dpi::LogicalSize::new(1100.0, 720.0))).unwrap());
+        let scale = window.scale_factor() as f32;
+        // DirectX 12 on Windows: about 70 MB less RAM than Vulkan on the same card.
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(windows) {
+            desc.backends = wgpu::Backends::DX12;
+        }
+        let instance = wgpu::Instance::new(desc.with_env());
+        let surface = instance.create_surface(window.clone()).unwrap();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() })).expect("no graphics adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("no graphics device");
+        let size = window.inner_size();
+        let mut config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).unwrap();
+        config.present_mode = wgpu::PresentMode::AutoVsync;
+        println!("RyM Engine on {:?} ({})", adapter.get_info().backend, adapter.get_info().name);
+
+        let tex = |w: u32, h: u32, format: wgpu::TextureFormat, data: &[u8]| {
+            let t = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                data,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            t.create_view(&Default::default())
+        };
+        // One font (Segoe UI has Arabic), not every font on the PC.
+        let mut db = cosmic_text::fontdb::Database::new();
+        if db.load_font_file(r"C:\Windows\Fonts\segoeui.ttf").is_err() {
+            db.load_system_fonts();
+        }
+        let mut fonts = FontSystem::new_with_locale_and_db("ar".into(), db);
+        let (pw, ph) = self.picture.dimensions();
+        let (txt, tw, th) = text_picture(&mut fonts, PANEL, self.rect[2] - 56.0, 26.0 * scale, 38.0 * scale, None);
+        let (now, nw, nh) = now_playing(&mut fonts, self.song, scale);
+        let (list, lw, lh) = text_picture(&mut fonts, &SONGS.join("\n"), 520.0 * scale, 30.0 * scale, 52.0 * scale, None);
+        let views = [
+            tex(pw, ph, wgpu::TextureFormat::Rgba8UnormSrgb, &self.picture),
+            tex(tw, th, wgpu::TextureFormat::Rgba8Unorm, &txt),
+            tex(lw, lh, wgpu::TextureFormat::Rgba8Unorm, &list),
+            tex(1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0; 4]),
+            tex(nw, nh, wgpu::TextureFormat::Rgba8Unorm, &now),
+        ];
+        self.fonts = Some(fonts);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::MirrorRepeat,
+            address_mode_v: wgpu::AddressMode::MirrorRepeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 320, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
+        let texture = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                entry(0, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
+                entry(1, texture),
+                entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                entry(3, texture),
+                entry(4, texture),
+                entry(5, texture),
+                entry(6, texture),
+            ],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("glass.wgsl").into()) });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        let pipeline = |fs: &str, blend: Option<wgpu::BlendState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: Some(&pl),
+                vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    targets: &[Some(wgpu::ColorTargetState { format: config.format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let (scene, copy, glass, text) = (pipeline("fs_scene", None), pipeline("fs_copy", None), pipeline("fs_glass", over), pipeline("fs_text", over));
+        let bar = pipeline("fs_bar", over);
+        // Until `resize` makes the in-between textures, every pass reads the stand-in.
+        let stand_in = make_bind((&device, &layout, &uniforms, &sampler, &views), &views[3]);
+        let now_tex = views[4].texture().clone();
+        let mut g = Gpu {
+            binds: [stand_in.clone(), stand_in.clone(), stand_in],
+            targets: [views[3].clone(), views[3].clone()],
+            room: [0, 0],
+            resized: true,
+            window,
+            surface,
+            device,
+            queue,
+            config,
+            uniforms,
+            layout,
+            sampler,
+            views,
+            scene,
+            copy,
+            glass,
+            text,
+            bar,
+            now: now_tex,
+            bg_size: [pw as f32, ph as f32],
+        };
+        g.fit();
+        self.gpu = Some(g);
+        self.title();
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        let Some(g) = &mut self.gpu else { return };
+        match event {
+            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Resized(s) => {
+                g.config.width = s.width.max(1);
+                g.config.height = s.height.max(1);
+                g.resized = true;
+                g.window.request_redraw();
+            }
+            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.mouse = [position.x as f32, position.y as f32];
+                if let Some([dx, dy]) = self.drag {
+                    self.rect[0] = self.mouse[0] - dx;
+                    self.rect[1] = self.mouse[1] - dy;
+                }
+                g.window.request_redraw();
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                let Some(g) = &self.gpu else { return };
+                if state == ElementState::Pressed
+                    && let Some(b) = self.button_at(g)
+                {
+                    match b {
+                        0 => self.skip(-1),
+                        2 => self.skip(1),
+                        _ => {
+                            self.playing = !self.playing;
+                            g.window.request_redraw();
+                        }
+                    }
+                    return;
+                }
+                let [x, y, w, h] = self.rect;
+                let [mx, my] = self.mouse;
+                let inside = mx >= x && my >= y && mx <= x + w && my <= y + h;
+                self.drag = (state == ElementState::Pressed && inside).then_some([mx - x, my - y]);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let step = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                };
+                if self.mods.shift_key() {
+                    self.bend = (self.bend + step * 4.0).clamp(0.0, 120.0);
+                } else if self.mods.control_key() {
+                    self.blur = (self.blur + step * 2.0).clamp(0.0, 40.0);
+                } else {
+                    self.scroll = (self.scroll - step * 60.0).clamp(0.0, 1200.0);
+                }
+                g.window.request_redraw();
+                self.title();
+            }
+            WindowEvent::RedrawRequested => self.draw(),
+            _ => {}
+        }
+    }
+
+    // While a song plays the progress moves: wake ten times a second to draw it.
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        use winit::event_loop::ControlFlow;
+        el.set_control_flow(if self.playing { ControlFlow::WaitUntil(Instant::now() + std::time::Duration::from_millis(100)) } else { ControlFlow::Wait });
+    }
+
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: winit::event::StartCause) {
+        if let (winit::event::StartCause::ResumeTimeReached { .. }, Some(g)) = (cause, &self.gpu) {
+            g.window.request_redraw();
+        }
+    }
+}
+
+impl App {
+    fn draw(&mut self) {
+        // Real time for the song; at most a 30th of a second per step for the springs.
+        let real = self.last.elapsed().as_secs_f32().min(1.0);
+        let dt = real.min(1.0 / 30.0);
+        self.last = Instant::now();
+        if self.playing {
+            self.at += real;
+            // The song ended: the next one.
+            if self.at >= SONG_SECS {
+                self.skip(1);
+            }
+        }
+        if let Some(g) = &mut self.gpu
+            && g.resized
+        {
+            g.fit();
+        }
+        let Some(g) = &self.gpu else { return };
+        let (bar, centres, size) = self.bar(g);
+        let over = self.button_at(g);
+        for (i, s) in self.hover.iter_mut().enumerate() {
+            s.step(if over == Some(i) { 1.0 } else { 0.0 }, dt);
+        }
+        let k = g.window.scale_factor() as f32;
+        let (sw, sh) = (g.config.width as f32, g.config.height as f32);
+        let mut u = vec![sw, sh, g.bg_size[0], g.bg_size[1], self.mouse[0], self.mouse[1], self.blur, self.bend, 0.08, 34.0 * k, self.scroll, 40.0 * k, self.at / SONG_SECS, k, 0.0, 0.0];
+        // Shapes: the panel and the bar (layer 0), the buttons (layer 1), the rest unused.
+        let mut rects = vec![self.rect, bar];
+        let mut info = vec![[36.0 * k, 0.0, 0.0, 0.0], [bar[3] / 2.0, 0.0, 0.0, 0.0]];
+        for (i, c) in centres.iter().enumerate() {
+            let s = size * (1.0 + 0.2 * self.hover[i].x);
+            rects.push([c[0] - s / 2.0, c[1] - s / 2.0, s, s]);
+            let icon = [1.0, if self.playing { 3.0 } else { 2.0 }, 4.0][i];
+            info.push([s / 2.0, 1.0, icon, self.hover[i].x.clamp(0.0, 1.0)]);
+        }
+        rects.resize(8, [0.0; 4]);
+        info.resize(8, [0.0, -1.0, 0.0, 0.0]);
+        u.extend(rects.into_iter().flatten());
+        u.extend(info.into_iter().flatten());
+        g.queue.write_buffer(&g.uniforms, 0, bytemuck::cast_slice(&u));
+
+        let frame = match g.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+            // The surface must be set up again: once, then draw.
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                if let Some(g) = &mut self.gpu {
+                    g.resized = true;
+                    g.window.request_redraw();
+                }
+                return;
+            }
+            // Minimized or busy: nothing to draw now; Windows sends a redraw when it shows again.
+            _ => return,
+        };
+        let view = frame.texture.create_view(&Default::default());
+        let mut enc = g.device.create_command_encoder(&Default::default());
+        let mut pass = |target: &wgpu::TextureView, bind: &wgpu::BindGroup, draws: &[(&wgpu::RenderPipeline, u32)]| {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_bind_group(0, bind, &[]);
+            for (p, layer) in draws {
+                pass.set_pipeline(p);
+                pass.draw(0..3, *layer..*layer + 1);
+            }
+        };
+        pass(&g.targets[0], &g.binds[0], &[(&g.scene, 0)]);
+        pass(&g.targets[1], &g.binds[1], &[(&g.copy, 0), (&g.glass, 0), (&g.bar, 0)]);
+        pass(&view, &g.binds[2], &[(&g.copy, 0), (&g.glass, 1), (&g.text, 0)]);
+        g.queue.submit([enc.finish()]);
+        g.queue.present(frame);
+        // Keep drawing while a spring is still moving.
+        if self.hover.iter().enumerate().any(|(i, s)| s.moving(if over == Some(i) { 1.0 } else { 0.0 })) {
+            g.window.request_redraw();
+        }
+    }
+}
+
+fn main() {
+    let path = std::env::args().nth(1).unwrap_or_else(|| r"C:\Windows\Web\Wallpaper\ThemeA\img20.jpg".into());
+    let picture = image::open(&path).map(|i| i.to_rgba8()).unwrap_or_else(|e| {
+        eprintln!("{path}: {e}; a made-up picture in its place");
+        image::RgbaImage::from_fn(1280, 800, |x, y| image::Rgba([(x / 5) as u8, (y / 4) as u8, ((x ^ y) % 256) as u8, 255]))
+    });
+    let el = EventLoop::new().unwrap();
+    let mut app = App {
+        gpu: None,
+        picture,
+        rect: [420.0, 140.0, 640.0, 220.0],
+        mouse: [0.0; 2],
+        drag: None,
+        blur: 6.0,
+        bend: 34.0,
+        scroll: 0.0,
+        mods: ModifiersState::empty(),
+        hover: [Spring::default(); BUTTONS],
+        playing: false,
+        at: 0.0,
+        song: 0,
+        fonts: None,
+        last: Instant::now(),
+    };
+    el.run_app(&mut app).unwrap();
+}
