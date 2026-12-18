@@ -192,6 +192,31 @@ struct App {
     line: Option<usize>,
     /// What is being typed for a search (empty: not searching).
     query: String,
+    /// Bumped on every song change, so a late answer for an earlier song is dropped.
+    ticket: u64,
+    /// The glass's look (see STYLES), and the cover's average colour for the last one.
+    style: usize,
+    tint: [u8; 3],
+    /// How much red and blue bend apart at the glass's edge.
+    disp: f32,
+    /// The theme text this app last wrote: the watcher sends it back, and it isn't applied
+    /// again (it could be older than the values by then).
+    saved: String,
+}
+
+/// Tab cycles through these.
+const STYLES: [&str; 4] = ["liquid glass", "frosted", "solid", "cover colour"];
+
+/// A picture's average colour (every 16th pixel is plenty).
+fn average(img: &image::RgbaImage) -> [u8; 3] {
+    let (mut sum, mut n) = ([0u64; 3], 0u64);
+    for p in img.pixels().step_by(16) {
+        for c in 0..3 {
+            sum[c] += p[c] as u64;
+        }
+        n += 1;
+    }
+    sum.map(|s| (s / n.max(1)) as u8)
 }
 
 /// `text` drawn once into an alpha picture `width` wide (cosmic-text shapes the Arabic and lays
@@ -216,11 +241,14 @@ fn text_picture(fonts: &mut FontSystem, text: &str, width: f32, size: f32, line:
     (px, w, h)
 }
 
+/// Results from `rt`, each tagged with the `ticket` of the opening it belongs to.
 enum Got {
-    Song(usize, anyhow::Result<rymplayer::stream::Playable>),
-    Cover(usize, image::RgbaImage),
-    Lyrics(usize, Vec<(f32, String)>),
+    Song(u64, anyhow::Result<rymplayer::stream::Playable>),
+    Cover(u64, image::RgbaImage),
+    Lyrics(u64, Vec<(f32, String)>),
     Found(anyhow::Result<Vec<Track>>),
+    /// The theme file changed: its text.
+    Theme(String),
 }
 
 /// Song `i`'s cover, as big as the scene's picture (the stream's thumbnail service sends 544 px).
@@ -263,7 +291,8 @@ impl App {
     /// Opens song `self.song` and its cover on `rt`; `draw` plays them when they come back.
     fn open(&mut self) {
         let Some(t) = self.tracks.get(self.song).cloned() else { return };
-        let (i, tx) = (self.song, self.tx.clone());
+        self.ticket += 1;
+        let (i, tx) = (self.ticket, self.tx.clone());
         let size = self.gpu.as_ref().map_or((544, 544), |g| (g.bg_size[0] as u32, g.bg_size[1] as u32));
         self.loading = true;
         if let Some(a) = &mut self.audio {
@@ -294,6 +323,7 @@ impl App {
     fn skip(&mut self, by: isize) {
         let names = self.names();
         self.song = (self.song as isize + by).rem_euclid(names.len() as isize) as usize;
+        self.ticket += 1;
         self.at = 0.0;
         if self.playing {
             self.open();
@@ -346,6 +376,11 @@ impl App {
     fn typed(&mut self, key: &winit::event::KeyEvent) {
         use winit::keyboard::{Key, NamedKey};
         match &key.logical_key {
+            Key::Named(NamedKey::Tab) => {
+                self.style = (self.style + 1) % STYLES.len();
+                self.save_theme();
+                self.title();
+            }
             Key::Named(NamedKey::Enter) if !self.query.is_empty() => {
                 let (q, tx) = (std::mem::take(&mut self.query), self.tx.clone());
                 self.show(&format!("…\n{q}"));
@@ -387,10 +422,46 @@ impl App {
         g.window.request_redraw();
     }
 
+    /// Takes the theme file's values; unknown keys and bad numbers are left alone.
+    fn apply_theme(&mut self, text: &str) {
+        for (key, value) in theme_values(text) {
+            let num = value.parse::<f32>().ok().filter(|v| v.is_finite());
+            match (key, num) {
+                ("style", _) => self.style = STYLES.iter().position(|s| *s == value).unwrap_or(self.style),
+                ("blur", Some(v)) => self.blur = v.clamp(0.0, 40.0),
+                ("bend", Some(v)) => self.bend = v.clamp(0.0, 120.0),
+                ("dispersion", Some(v)) => self.disp = v.clamp(0.0, 0.5),
+                ("panel_x", Some(v)) => self.rect[0] = v.clamp(-10000.0, 10000.0),
+                ("panel_y", Some(v)) => self.rect[1] = v.clamp(-10000.0, 10000.0),
+                _ => {}
+            }
+        }
+        if let Some(g) = &self.gpu {
+            g.window.request_redraw();
+        }
+    }
+
+    fn save_theme(&mut self) {
+        let text = format!(
+            "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n",
+            STYLES.join(", "),
+            STYLES[self.style],
+            self.blur,
+            self.bend,
+            self.disp,
+            self.rect[0],
+            self.rect[1]
+        );
+        if let Err(e) = std::fs::write(theme_path(), &text) {
+            eprintln!("theme not saved: {e}");
+        }
+        self.saved = text;
+    }
+
     fn title(&self) {
         if let Some(g) = &self.gpu {
             let volume = self.audio.as_ref().map_or(0.0, |a| a.volume() * 100.0);
-            g.window.set_title(&format!("RyM Engine · blur {:.0}px · bend {:.0}px · volume {volume:.0}%", self.blur, self.bend));
+            g.window.set_title(&format!("RyM Engine · {} (Tab) · blur {:.0}px · bend {:.0}px · volume {volume:.0}%", STYLES[self.style], self.blur, self.bend));
         }
     }
 
@@ -410,7 +481,48 @@ impl App {
     }
 }
 
+/// The theme file, next to RyM's own settings.
+fn theme_path() -> std::path::PathBuf {
+    rymplayer::data_dir().join("engine-theme.toml")
+}
+
+/// `key = value` lines (a small part of TOML); `#` starts a comment, quotes are dropped.
+fn theme_values(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    // A BOM (Notepad, PowerShell) must not hide the first key.
+    text.trim_start_matches('\u{feff}').lines().filter_map(|l| {
+        let (k, v) = l.split('#').next()?.split_once('=')?;
+        Some((k.trim(), v.trim().trim_matches('"')))
+    })
+}
+
+/// Looks at the theme file once a second and sends its text when it changed (a file's date is
+/// one quick look, so this costs nothing while idle).
+fn watch_theme(tx: mpsc::Sender<Got>, wake: winit::event_loop::EventLoopProxy<()>) {
+    std::thread::spawn(move || {
+        let mut seen = None;
+        loop {
+            let at = std::fs::metadata(theme_path()).and_then(|m| m.modified()).ok();
+            if at.is_some() && at != seen {
+                seen = at;
+                if let Ok(text) = std::fs::read_to_string(theme_path()) {
+                    if tx.send(Got::Theme(text)).is_err() || wake.send_event(()).is_err() {
+                        return;
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
+}
+
 impl ApplicationHandler for App {
+    // The theme watcher woke the app: `draw` takes the new theme.
+    fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
+        if let Some(g) = &self.gpu {
+            g.window.request_redraw();
+        }
+    }
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.gpu.is_some() {
             return;
@@ -594,6 +706,10 @@ impl ApplicationHandler for App {
                     self.skip(row as isize - self.song as isize);
                     return;
                 }
+                // A drag ends: the panel's place is kept in the theme file.
+                if state == ElementState::Released && self.drag.is_some() {
+                    self.save_theme();
+                }
                 self.drag = (state == ElementState::Pressed && inside).then_some([mx - x, my - y]);
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -615,6 +731,9 @@ impl ApplicationHandler for App {
                     self.scroll = (self.scroll - step * 60.0).clamp(0.0, end);
                 }
                 g.window.request_redraw();
+                if self.mods.shift_key() || self.mods.control_key() {
+                    self.save_theme();
+                }
                 self.title();
             }
             WindowEvent::RedrawRequested => self.draw(),
@@ -622,10 +741,14 @@ impl ApplicationHandler for App {
         }
     }
 
-    // While a song plays the progress moves: wake ten times a second to draw it.
+    // While a song plays, wake when the progress or the lyrics move (see `next_change`).
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         use winit::event_loop::ControlFlow;
-        let tick = (self.playing || self.loading).then(|| Instant::now() + std::time::Duration::from_millis(100));
+        let tick = if self.loading {
+            Some(Instant::now() + std::time::Duration::from_millis(100))
+        } else {
+            self.playing.then(|| Instant::now() + self.next_change())
+        };
         el.set_control_flow(match (self.due, tick) {
             (Some(a), Some(b)) => ControlFlow::WaitUntil(a.min(b)),
             (Some(t), None) | (None, Some(t)) => ControlFlow::WaitUntil(t),
@@ -641,6 +764,16 @@ impl ApplicationHandler for App {
 }
 
 impl App {
+    /// While a song plays, the next time the window looks different: the progress line moves
+    /// a pixel, or the next lyrics line starts. Between a 20th of a second and one second, so
+    /// a laptop isn't woken ten times a second for nothing.
+    fn next_change(&self) -> std::time::Duration {
+        let width = self.gpu.as_ref().map_or(1000.0, |g| self.bar(g).0[2]).max(1.0);
+        let pixel = self.length() / width;
+        let line = self.lyrics.iter().find(|(t, _)| *t > self.at).map_or(f32::MAX, |(t, _)| t - self.at);
+        std::time::Duration::from_secs_f32(pixel.min(line).clamp(0.05, 1.0))
+    }
+
     fn draw(&mut self) {
         let t0 = Instant::now();
         // At most one draw per screen refresh, but never hold back a resize.
@@ -656,7 +789,8 @@ impl App {
         self.last = Instant::now();
         while let Ok(got) = self.rx.try_recv() {
             match got {
-                Got::Song(i, song) if i == self.song => {
+                Got::Song(t, song) if t == self.ticket => {
+                    let i = self.song;
                     self.loading = false;
                     let known = Some(self.length()).filter(|_| self.tracks[i].duration.contains(':'));
                     match (song, &mut self.audio) {
@@ -675,7 +809,8 @@ impl App {
                         _ => {}
                     }
                 }
-                Got::Cover(i, img) if i == self.song => {
+                Got::Cover(t, img) if t == self.ticket => {
+                    self.tint = average(&img);
                     if let Some(g) = &self.gpu {
                         let (w, h) = img.dimensions();
                         g.queue.write_texture(
@@ -686,7 +821,11 @@ impl App {
                         );
                     }
                 }
-                Got::Lyrics(i, l) if i == self.song => self.lyrics = l,
+                Got::Lyrics(t, l) if t == self.ticket => self.lyrics = l,
+                Got::Theme(text) if text != self.saved => {
+                    self.apply_theme(&text);
+                    self.title();
+                }
                 Got::Found(Ok(mut found)) if !found.is_empty() => {
                     found.truncate(100);
                     self.tracks = found;
@@ -734,7 +873,14 @@ impl App {
         }
         let k = g.window.scale_factor() as f32;
         let (sw, sh) = (g.config.width as f32, g.config.height as f32);
-        let mut u = vec![sw, sh, g.bg_size[0], g.bg_size[1], self.mouse[0], self.mouse[1], self.blur, self.bend, 0.08, 34.0 * k, self.scroll, 40.0 * k, (self.at / self.length()).min(1.0), k, 0.0, 0.0];
+        // A place saved for a bigger window: at least 40 px of the panel stays in sight.
+        self.rect[0] = self.rect[0].clamp(40.0 - self.rect[2], (sw - 40.0).max(0.0));
+        self.rect[1] = self.rect[1].clamp(40.0 - self.rect[3], (sh - 40.0).max(0.0));
+        let mut u = vec![sw, sh, g.bg_size[0], g.bg_size[1], self.mouse[0], self.mouse[1], self.blur, self.bend, self.disp, 34.0 * k, self.scroll, 40.0 * k, (self.at / self.length()).min(1.0), k, self.style as f32, u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]) as f32];
+        // Frosted: the blur without the bend.
+        if self.style == 1 {
+            u[7] = 0.0;
+        }
         // Shapes: the panel and the bar (layer 0), the buttons (layer 1), the rest unused.
         let mut rects = vec![self.rect, bar];
         let mut info = vec![[36.0 * k, 0.0, 0.0, 0.0], [bar[3] / 2.0, 0.0, 0.0, 0.0]];
@@ -860,6 +1006,7 @@ fn main() {
     let (tx, rx) = mpsc::channel();
     let el = EventLoop::new().unwrap();
     let mut app = App {
+        tint: average(&picture),
         tracks,
         audio,
         rt: tokio::runtime::Runtime::new().unwrap(),
@@ -886,6 +1033,24 @@ fn main() {
         lyrics: Vec::new(),
         line: None,
         query: String::new(),
+        ticket: 0,
+        style: 0,
+        disp: 0.08,
+        saved: String::new(),
     };
+    match std::fs::read_to_string(theme_path()) {
+        Ok(text) => app.apply_theme(&text),
+        Err(_) => app.save_theme(),
+    }
+    watch_theme(app.tx.clone(), el.create_proxy());
     el.run_app(&mut app).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reads_theme_lines() {
+        let got: Vec<_> = super::theme_values("\u{feff}style = \"solid\"\n# a comment\nstyle = \"frosted\" # after\nblur=12\nnonsense\n").collect();
+        assert_eq!(got, [("style", "solid"), ("style", "frosted"), ("blur", "12")]);
+    }
 }

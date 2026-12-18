@@ -24,8 +24,8 @@ struct U {
     merge: f32,    // how far apart two shapes start to flow together, in pixels
     progress: f32, // how far into the song, 0 to 1
     k: f32,        // the window's scale (physical pixels per logical one)
-    _a: f32,
-    _b: f32,
+    style: f32,    // 0 liquid glass, 1 frosted, 2 solid, 3 solid in the cover's colour
+    tint: f32,     // the cover's colour, 0xRRGGBB
     rect: array<vec4f, 8>,   // x, y, width, height in pixels
     info: array<vec4f, 8>,   // corner radius, layer (0, 1; -1 unused), icon, glow
 };
@@ -188,9 +188,18 @@ fn fs_glass(v: V) -> @location(0) vec4f {
     let curve = 1.0 - sqrt(max(1.0 - (1.0 - t) * (1.0 - t), 0.0));
     // Pull what's behind from further inside (against the outward normal).
     let shift = -n * curve * u.bend;
-    // Colours split only where the bevel bends; inside it one blur serves all three.
-    var col = blurred(p + shift, u.blur);
-    if (curve > 0.0) {
+    // Solid styles read nothing behind: a dark grey, or the cover's colour darkened.
+    var col: vec3f;
+    if (u.style > 2.5) {
+        let c = u32(u.tint);
+        col = vec3f(f32((c >> 16u) & 255u), f32((c >> 8u) & 255u), f32(c & 255u)) / 255.0 * 0.45;
+    } else if (u.style > 1.5) {
+        col = vec3f(0.11, 0.11, 0.12);
+    } else {
+        // Colours split only where the bevel bends; inside it one blur serves all three.
+        col = blurred(p + shift, u.blur);
+    }
+    if (curve > 0.0 && u.style < 0.5) {
         col = vec3f(blurred(p + shift * (1.0 + u.disp), u.blur).r, col.g, blurred(p + shift * (1.0 - u.disp), u.blur).b);
     }
     col = mix(col, vec3f(1.0), 0.06);
