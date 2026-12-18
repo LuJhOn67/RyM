@@ -199,40 +199,8 @@ fn music_cookies(cookies: &[serde_json::Value]) -> Option<String> {
     (names.contains(&"SAPISID") && names.contains(&"LOGIN_INFO")).then(|| sent.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; "))
 }
 
-/// Your accounts in the sign-in browser: the cookies of the profile you used last in that browser
-/// are copied into RyM's fresh one (Google then only asks which account). Nothing when the browser
-/// is open (it locks them) or unknown: the page then starts signed out, as before. The copy goes
-/// with the rest of the sign-in profile when the sign-in ends. Returns the profile's folder name,
-/// which the browser must then open.
-#[cfg(windows)]
-fn with_your_accounts(exe: &std::path::Path, dir: &std::path::Path) -> Option<String> {
-    let name = exe.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let home = match name.as_str() {
-        "chrome.exe" => r"Google\Chrome\User Data",
-        "msedge.exe" => r"Microsoft\Edge\User Data",
-        "brave.exe" => r"BraveSoftware\Brave-Browser\User Data",
-        "vivaldi.exe" => r"Vivaldi\User Data",
-        _ => return None,
-    };
-    let local = std::env::var_os("LOCALAPPDATA")?;
-    let from = std::path::Path::new(&local).join(home);
-    // "Local State" holds the key the cookies are sealed with.
-    let state = std::fs::read_to_string(from.join("Local State")).ok()?;
-    let last = serde_json::from_str::<serde_json::Value>(&state).ok().and_then(|v| v["profile"]["last_used"].as_str().map(String::from)).unwrap_or_else(|| "Default".into());
-    let to = dir.join(&last).join("Network");
-    // The cookies first: without them the key alone would only bring the browser's profile picker.
-    let copied = std::fs::create_dir_all(&to).and_then(|_| std::fs::copy(from.join(&last).join("Network").join("Cookies"), to.join("Cookies"))).and_then(|_| std::fs::write(dir.join("Local State"), &state));
-    match copied {
-        Ok(()) => Some(last),
-        Err(e) => {
-            eprintln!("sign-in: your browser's accounts weren't copied ({e}); a signed-out page");
-            None
-        }
-    }
-}
-
 /// A sign-in browser profile left by a sign-in that never ended (RyM closed or crashed meanwhile):
-/// it can hold a copy of your browser's cookies (see `with_your_accounts`).
+/// it holds the Google session signed in there.
 pub fn clean_leftovers() {
     let _ = std::fs::remove_dir_all(crate::data_dir().join("browser-signin"));
 }
@@ -262,13 +230,8 @@ fn browser_sign_in() -> Browser {
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return Browser::Unavailable(e.to_string());
     }
-    #[cfg(windows)]
-    let profile = with_your_accounts(&exe, &dir);
-    #[cfg(not(windows))]
-    let profile: Option<String> = None;
     let child = std::process::Command::new(&exe)
         .arg(format!("--user-data-dir={}", dir.display()))
-        .args(profile.map(|p| format!("--profile-directory={p}")))
         // Port 0: the browser picks one and writes it to DevToolsActivePort. Device-bound sessions
         // off, as in the window (a copied session would die in minutes).
         .args(["--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--disable-features=EnableBoundSessionCredentials,DeviceBoundSessions", SIGN_IN])
