@@ -9,7 +9,8 @@
 //! DirectX 12 on Windows; `WGPU_BACKEND=vulkan` picks Vulkan.
 
 use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache};
-use std::sync::Arc;
+use rymplayer::api::Track;
+use std::sync::{Arc, mpsc};
 use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -152,6 +153,15 @@ struct App {
     song: usize,
     fonts: Option<FontSystem>,
     last: Instant,
+    /// RyM's recently played songs (empty: the made-up SONGS, silent).
+    tracks: Vec<Track>,
+    audio: Option<rymplayer::audio::Audio>,
+    rt: tokio::runtime::Runtime,
+    /// Songs and covers coming back from `rt`.
+    tx: mpsc::Sender<Got>,
+    rx: mpsc::Receiver<Got>,
+    /// Waiting for the song to open.
+    loading: bool,
     /// One screen refresh: Mailbox doesn't wait for the screen, so draws are spaced by hand.
     gap: std::time::Duration,
     /// A draw put off until this time, to keep to `gap`.
@@ -180,10 +190,23 @@ fn text_picture(fonts: &mut FontSystem, text: &str, width: f32, size: f32, line:
     (px, w, h)
 }
 
+enum Got {
+    Song(usize, anyhow::Result<rymplayer::stream::Playable>),
+    Cover(usize, image::RgbaImage),
+}
+
+/// Song `i`'s cover, as big as the scene's picture (the stream's thumbnail service sends 544 px).
+async fn cover(t: &Track, size: (u32, u32)) -> Option<image::RgbaImage> {
+    let url = rymplayer::api::thumb_sized(t.thumb.as_deref()?, 544);
+    let bytes = reqwest::get(url).await.ok()?.bytes().await.ok()?;
+    // Cropped to the picture's shape, not squashed into it.
+    Some(image::load_from_memory(&bytes).ok()?.resize_to_fill(size.0, size.1, image::imageops::FilterType::Triangle).to_rgba8())
+}
+
 /// The bar's text for song `i`: its name, and under it the artist ("artist · name" in SONGS).
 /// Always the same size, so a new song is written into the same texture.
-fn now_playing(fonts: &mut FontSystem, i: usize, scale: f32) -> (Vec<u8>, u32, u32) {
-    let s = SONGS[i % SONGS.len()];
+fn now_playing(fonts: &mut FontSystem, names: &[String], i: usize, scale: f32) -> (Vec<u8>, u32, u32) {
+    let s = &names[i % names.len()];
     let text = match s.split_once(" · ") {
         Some((artist, name)) => format!("{name}\n{artist}"),
         None => format!("{s}\nRyM"),
@@ -192,12 +215,53 @@ fn now_playing(fonts: &mut FontSystem, i: usize, scale: f32) -> (Vec<u8>, u32, u
 }
 
 impl App {
+    /// "artist · title" per song.
+    fn names(&self) -> Vec<String> {
+        if self.tracks.is_empty() {
+            return SONGS.iter().map(|s| s.to_string()).collect();
+        }
+        self.tracks.iter().map(|t| format!("{} · {}", t.artist, t.title)).collect()
+    }
+
+    /// The song's length: from the player, else YouTube Music's "m:ss", else the made-up one.
+    fn length(&self) -> f32 {
+        let known = self.tracks.get(self.song).and_then(|t| {
+            let (m, s) = t.duration.split_once(':')?;
+            Some(m.parse::<f32>().ok()? * 60.0 + s.parse::<f32>().ok()?)
+        });
+        self.audio.as_ref().and_then(|a| a.duration()).or(known).unwrap_or(SONG_SECS).max(1.0)
+    }
+
+    /// Opens song `self.song` and its cover on `rt`; `draw` plays them when they come back.
+    fn open(&mut self) {
+        let Some(t) = self.tracks.get(self.song).cloned() else { return };
+        let (i, tx) = (self.song, self.tx.clone());
+        let size = self.gpu.as_ref().map_or((544, 544), |g| (g.bg_size[0] as u32, g.bg_size[1] as u32));
+        self.loading = true;
+        if let Some(a) = &mut self.audio {
+            a.stop();
+        }
+        self.rt.spawn(async move {
+            let song = rymplayer::stream::open_track(t.clone()).await;
+            let _ = tx.send(Got::Song(i, song));
+            if let Some(c) = cover(&t, size).await {
+                let _ = tx.send(Got::Cover(i, c));
+            }
+        });
+    }
+
     /// Back or forward `by` songs: the bar shows it, from its start.
     fn skip(&mut self, by: isize) {
-        self.song = (self.song as isize + by).rem_euclid(SONGS.len() as isize) as usize;
+        let names = self.names();
+        self.song = (self.song as isize + by).rem_euclid(names.len() as isize) as usize;
         self.at = 0.0;
+        if self.playing {
+            self.open();
+        } else if let Some(a) = &mut self.audio {
+            a.stop();
+        }
         let (Some(g), Some(fonts)) = (&self.gpu, &mut self.fonts) else { return };
-        let (px, w, h) = now_playing(fonts, self.song, g.window.scale_factor() as f32);
+        let (px, w, h) = now_playing(fonts, &names, self.song, g.window.scale_factor() as f32);
         g.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &g.now, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             &px,
@@ -284,8 +348,9 @@ impl ApplicationHandler for App {
         let mut fonts = FontSystem::new_with_locale_and_db("ar".into(), db);
         let (pw, ph) = self.picture.dimensions();
         let (txt, tw, th) = text_picture(&mut fonts, PANEL, self.rect[2] - 56.0, 26.0 * scale, 38.0 * scale, None);
-        let (now, nw, nh) = now_playing(&mut fonts, self.song, scale);
-        let (list, lw, lh) = text_picture(&mut fonts, &SONGS.join("\n"), 520.0 * scale, 30.0 * scale, 52.0 * scale, None);
+        let names = self.names();
+        let (now, nw, nh) = now_playing(&mut fonts, &names, self.song, scale);
+        let (list, lw, lh) = text_picture(&mut fonts, &names.join("\n"), 520.0 * scale, 30.0 * scale, 52.0 * scale, None);
         let views = [
             tex(pw, ph, wgpu::TextureFormat::Rgba8UnormSrgb, &self.picture),
             tex(tw, th, wgpu::TextureFormat::Rgba8Unorm, &txt),
@@ -398,7 +463,14 @@ impl ApplicationHandler for App {
                         2 => self.skip(1),
                         _ => {
                             self.playing = !self.playing;
-                            g.window.request_redraw();
+                            match &self.audio {
+                                Some(a) if a.is_loaded() => a.toggle(),
+                                _ if self.playing => self.open(),
+                                _ => {}
+                            }
+                            if let Some(g) = &self.gpu {
+                                g.window.request_redraw();
+                            }
                         }
                     }
                     return;
@@ -406,6 +478,14 @@ impl ApplicationHandler for App {
                 let [x, y, w, h] = self.rect;
                 let [mx, my] = self.mouse;
                 let inside = mx >= x && my >= y && mx <= x + w && my <= y + h;
+                // A click on a song in the list (rows as `resumed` lays them out) plays it.
+                let k = g.window.scale_factor() as f32;
+                let row = ((my - 40.0 + self.scroll) / (52.0 * k)).floor();
+                if state == ElementState::Pressed && !inside && !self.tracks.is_empty() && mx >= 60.0 && mx <= 60.0 + 520.0 * k && row >= 0.0 && (row as usize) < self.tracks.len() {
+                    self.playing = true;
+                    self.skip(row as isize - self.song as isize);
+                    return;
+                }
                 self.drag = (state == ElementState::Pressed && inside).then_some([mx - x, my - y]);
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -418,7 +498,9 @@ impl ApplicationHandler for App {
                 } else if self.mods.control_key() {
                     self.blur = (self.blur + step * 2.0).clamp(0.0, 40.0);
                 } else {
-                    self.scroll = (self.scroll - step * 60.0).clamp(0.0, 1200.0);
+                    let rows = if self.tracks.is_empty() { SONGS.len() } else { self.tracks.len() };
+                    let end = (rows as f32 * 52.0 * g.window.scale_factor() as f32 - 400.0).max(0.0);
+                    self.scroll = (self.scroll - step * 60.0).clamp(0.0, end);
                 }
                 g.window.request_redraw();
                 self.title();
@@ -431,7 +513,7 @@ impl ApplicationHandler for App {
     // While a song plays the progress moves: wake ten times a second to draw it.
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         use winit::event_loop::ControlFlow;
-        let tick = self.playing.then(|| Instant::now() + std::time::Duration::from_millis(100));
+        let tick = (self.playing || self.loading).then(|| Instant::now() + std::time::Duration::from_millis(100));
         el.set_control_flow(match (self.due, tick) {
             (Some(a), Some(b)) => ControlFlow::WaitUntil(a.min(b)),
             (Some(t), None) | (None, Some(t)) => ControlFlow::WaitUntil(t),
@@ -460,12 +542,57 @@ impl App {
         let real = self.last.elapsed().as_secs_f32().min(1.0);
         let dt = real.min(1.0 / 30.0);
         self.last = Instant::now();
-        if self.playing {
-            self.at += real;
-            // The song ended: the next one.
-            if self.at >= SONG_SECS {
-                self.skip(1);
+        while let Ok(got) = self.rx.try_recv() {
+            match got {
+                Got::Song(i, song) if i == self.song => {
+                    self.loading = false;
+                    let known = Some(self.length()).filter(|_| self.tracks[i].duration.contains(':'));
+                    match (song, &mut self.audio) {
+                        (Ok(p), Some(a)) => {
+                            if let Err(e) = a.play(&p, known) {
+                                eprintln!("{}: {e}", self.tracks[i].title);
+                            }
+                            if !self.playing {
+                                a.pause();
+                            }
+                        }
+                        (Err(e), _) => {
+                            eprintln!("{}: {e}", self.tracks[i].title);
+                            self.playing = false;
+                        }
+                        _ => {}
+                    }
+                }
+                Got::Cover(i, img) if i == self.song => {
+                    if let Some(g) = &self.gpu {
+                        let (w, h) = img.dimensions();
+                        g.queue.write_texture(
+                            wgpu::TexelCopyTextureInfo { texture: g.views[0].texture(), mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                            &img,
+                            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+                            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                        );
+                    }
+                }
+                _ => {}
             }
+        }
+        match &mut self.audio {
+            // A real song: its own clock, and the next one when it ends.
+            Some(a) if a.is_loaded() => {
+                a.tick();
+                self.at = a.position();
+                if a.finished() {
+                    self.skip(1);
+                }
+            }
+            _ if self.playing && self.tracks.is_empty() => {
+                self.at += real;
+                if self.at >= SONG_SECS {
+                    self.skip(1);
+                }
+            }
+            _ => {}
         }
         if let Some(g) = &mut self.gpu
             && g.resized
@@ -480,7 +607,7 @@ impl App {
         }
         let k = g.window.scale_factor() as f32;
         let (sw, sh) = (g.config.width as f32, g.config.height as f32);
-        let mut u = vec![sw, sh, g.bg_size[0], g.bg_size[1], self.mouse[0], self.mouse[1], self.blur, self.bend, 0.08, 34.0 * k, self.scroll, 40.0 * k, self.at / SONG_SECS, k, 0.0, 0.0];
+        let mut u = vec![sw, sh, g.bg_size[0], g.bg_size[1], self.mouse[0], self.mouse[1], self.blur, self.bend, 0.08, 34.0 * k, self.scroll, 40.0 * k, (self.at / self.length()).min(1.0), k, 0.0, 0.0];
         // Shapes: the panel and the bar (layer 0), the buttons (layer 1), the rest unused.
         let mut rects = vec![self.rect, bar];
         let mut info = vec![[36.0 * k, 0.0, 0.0, 0.0], [bar[3] / 2.0, 0.0, 0.0, 0.0]];
@@ -556,8 +683,20 @@ fn main() {
         eprintln!("{path}: {e}; a made-up picture in its place");
         image::RgbaImage::from_fn(1280, 800, |x, y| image::Rgba([(x / 5) as u8, (y / 4) as u8, ((x ^ y) % 256) as u8, 255]))
     });
+    // shortcut: the list is one texture, and the GPU caps a texture at 8192 px tall (about 100
+    // rows); a longer list needs drawing only the rows on screen.
+    let mut tracks = rymplayer::recent::tracks();
+    tracks.truncate(100);
+    let audio = rymplayer::audio::Audio::new().map_err(|e| eprintln!("no sound: {e}")).ok();
+    let (tx, rx) = mpsc::channel();
     let el = EventLoop::new().unwrap();
     let mut app = App {
+        tracks,
+        audio,
+        rt: tokio::runtime::Runtime::new().unwrap(),
+        tx,
+        rx,
+        loading: false,
         gpu: None,
         picture,
         rect: [420.0, 140.0, 640.0, 220.0],
