@@ -567,6 +567,7 @@ fn arabic(en: &str) -> Option<&'static str> {
         "Glass strength" => "قوة الزجاج",
         "See-through amount" => "نسبة الشفافية",
         "Pure glass" => "زجاج صافي",
+        "Clear, no blur" => "شفاف بدون بلر",
         "The glass and the background without the song's colors" => "الزجاج والخلفية بدون ألوان الأغنية",
         "was busy: another model answered" => "كان مشغولاً، فأجاب نموذج آخر",
         "Models" => "النماذج",

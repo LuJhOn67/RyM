@@ -336,7 +336,7 @@ pub struct Config {
     #[serde(default)]
     pub autoeq_name: String,
     /// Windows 11's glass behind the window: 0 off, 1 Mica (the wallpaper's colors), 2 Acrylic
-    /// (what's behind the window, blurred).
+    /// (what's behind the window, blurred), 3 clear (what's behind it, not blurred).
     #[serde(default)]
     pub window_glass: u8,
     /// Linux: RyM's own title bar (glass with Liquid Glass) in place of the desktop's.

@@ -57,7 +57,7 @@ pub(super) fn fill_settings(st: &Shared) {
         // Windows: its own glass (Mica / Acrylic) behind the window. Linux: the window goes
         // see-through and the desktop shows behind it (the compositor draws it).
         if cfg!(windows) {
-            choice("window-glass", "Windows glass (after a restart)", t(["Off", "Mica", "Acrylic"][c.window_glass.min(2) as usize]))
+            choice("window-glass", "Windows glass (after a restart)", t(["Off", "Mica", "Acrylic", "Clear, no blur"][c.window_glass.min(3) as usize]))
         } else {
             choice("window-glass", "See-through window", t(if c.window_glass > 0 { "On" } else { "Off" }))
         },
@@ -445,7 +445,7 @@ pub(super) fn choose(st: &Shared, id: &str, step: i32) {
             {
                 let mut s = st.borrow_mut();
                 // Linux has one kind: off and on.
-                s.config.window_glass = if cfg!(windows) { cycle(s.config.window_glass.min(2) as usize, 3) as u8 } else if s.config.window_glass > 0 { 0 } else { 2 };
+                s.config.window_glass = if cfg!(windows) { cycle(s.config.window_glass.min(3) as usize, 4) as u8 } else if s.config.window_glass > 0 { 0 } else { 2 };
                 s.config.save();
             }
             apply_glass(st);
@@ -461,8 +461,8 @@ pub(super) fn choose(st: &Shared, id: &str, step: i32) {
         "see-amount" => {
             {
                 let mut s = st.borrow_mut();
-                let steps: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
-                let at = steps.iter().position(|v| (*v - s.config.see_amount).abs() < 0.05).unwrap_or(0);
+                let steps: [f32; 11] = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
+                let at = steps.iter().position(|v| *v >= s.config.see_amount - 0.01).unwrap_or(0);
                 s.config.see_amount = steps[cycle(at, steps.len())];
                 s.config.save();
             }
@@ -824,7 +824,7 @@ pub(super) fn set_text(st: &Shared, id: &str, text: &str) {
     s.config.save();
 }
 
-/// Windows 11's glass behind the window (0 off, 1 Mica, 2 Acrylic): DWM draws it, and the window's
+/// Windows 11's glass behind the window (0 off, 1 Mica, 2 Acrylic, 3 clear): DWM draws it, and the window's
 /// backgrounds go see-through so it shows. Elsewhere it does nothing.
 /// Liquid Glass and Windows' glass as set: the theme's glass surfaces, and on Windows the
 /// Acrylic backdrop under full Liquid Glass (when Windows' own glass setting is off). Where Windows
@@ -884,7 +884,8 @@ pub(super) fn window_glass(ui: &AppWindow, kind: u8) {
                 // SAFETY: the window's own handle, and values that outlive the calls.
                 let (extended, set) = unsafe { (DwmExtendFrameIntoClientArea(hwnd, &margins), DwmSetWindowAttribute(hwnd, 38, &backdrop, 4)) };
                 // With "Transparency effects" off, Windows takes the backdrop but paints it solid.
-                let took = set == 0 && (kind == 3 || transparency_on());
+                // Clear needs no backdrop attribute (Windows 10 has none): the transparent window is enough.
+                let took = kind == 3 || (set == 0 && transparency_on());
                 log(&format!("windows glass {kind}: extend {extended:#x}, backdrop {set:#x}"));
                 // Windows didn't take it (before Windows 11): the window stays solid, the blurred
                 // cover stands in.
