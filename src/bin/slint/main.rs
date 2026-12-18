@@ -595,6 +595,7 @@ fn main() {
         return;
     }
     rymplayer::updates::clean_old();
+    rymplayer::login::clean_leftovers();
     // Linux: the Japanese and dot-digit fonts that come with RyM (beside it or in its AppImage).
     rymplayer::fonts::add_bundled();
     let config = Config::load();

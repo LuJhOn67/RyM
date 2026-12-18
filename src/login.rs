@@ -231,6 +231,12 @@ fn with_your_accounts(exe: &std::path::Path, dir: &std::path::Path) -> Option<St
     }
 }
 
+/// A sign-in browser profile left by a sign-in that never ended (RyM closed or crashed meanwhile):
+/// it can hold a copy of your browser's cookies (see `with_your_accounts`).
+pub fn clean_leftovers() {
+    let _ = std::fs::remove_dir_all(crate::data_dir().join("browser-signin"));
+}
+
 /// The browser page is closed after this long without a sign-in.
 const SIGN_IN_LIMIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
@@ -252,7 +258,7 @@ fn browser_sign_in() -> Browser {
     use std::time::{Duration, Instant};
     let Some(exe) = chromium() else { return Browser::Unavailable("no Chrome or Edge".into()) };
     let dir = crate::data_dir().join("browser-signin");
-    let _ = std::fs::remove_dir_all(&dir);
+    clean_leftovers();
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return Browser::Unavailable(e.to_string());
     }
