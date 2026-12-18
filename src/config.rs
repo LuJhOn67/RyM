@@ -447,6 +447,9 @@ pub struct Config {
     /// them) are taken away, 0 (as designed) to 1 (only the desktop behind).
     #[serde(default)]
     pub see_amount: f32,
+    /// Pure glass: the glass and the background without the playing cover's colors.
+    #[serde(default)]
+    pub pure_glass: bool,
     /// RyM Slint's buttons: 1, 1.2 or 1.4 times their size (they never shrink below 1 when the
     /// window's size is made smaller).
     pub button_size: f32,
@@ -690,6 +693,7 @@ impl Default for Config {
             liquid_glass: 0,
             glass_strength: 0.6,
             see_amount: 0.0,
+            pure_glass: false,
             button_size: 1.0,
             shortcuts: Default::default(),
             my_theme: None,

@@ -566,6 +566,8 @@ fn arabic(en: &str) -> Option<&'static str> {
         "Full glass" => "زجاج كامل",
         "Glass strength" => "قوة الزجاج",
         "See-through amount" => "نسبة الشفافية",
+        "Pure glass" => "زجاج صافي",
+        "The glass and the background without the song's colors" => "الزجاج والخلفية بدون ألوان الأغنية",
         "was busy: another model answered" => "كان مشغولاً، فأجاب نموذج آخر",
         "Models" => "النماذج",
         "Model name (Custom only)" => "اسم النموذج (للمخصص فقط)",

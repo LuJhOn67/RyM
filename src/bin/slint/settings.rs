@@ -62,6 +62,7 @@ pub(super) fn fill_settings(st: &Shared) {
             choice("window-glass", "See-through window", t(if c.window_glass > 0 { "On" } else { "Off" }))
         },
         choice("liquid-glass", "Liquid Glass", t(["Off", "Panels only", "Full glass"][c.liquid_glass.min(2) as usize])),
+        switch("pure-glass", "Pure glass", "The glass and the background without the song's colors", c.pure_glass),
         choice("glass-strength", "Glass strength", format!("{}%", (c.glass_strength.clamp(0.3, 1.0) * 100.0).round() as u32)),
         choice("see-amount", "See-through amount", format!("{}%", (c.see_amount.clamp(0.0, 1.0) * 100.0).round() as u32)),
         choice("seek-step", "Arrow keys skip", format!("{} s", c.seek_step)),
@@ -281,6 +282,7 @@ pub(super) fn set_toggle(st: &Shared, id: &str, on: bool) {
             "accent" => c.accent_from_cover = on,
             "expressive-light" => c.expressive_light = on,
             "aurora" => c.aurora = on,
+            "pure-glass" => c.pure_glass = on,
             "perf" => c.perf_badge = on,
             "low-ram" => c.low_ram = on,
             "lossless" => {
@@ -363,6 +365,11 @@ pub(super) fn set_toggle(st: &Shared, id: &str, on: bool) {
         }
         "discord" if !on => rymplayer::discord::show("", rymplayer::discord::Show::Off),
         "ram-weekly" if on => ask_weekly_reset(st),
+        "pure-glass" => {
+            if let Some(ui) = st.borrow().ui.upgrade() {
+                ui.global::<Theme>().set_pure_glass(on);
+            }
+        }
         "aurora" => {
             if let Some(ui) = st.borrow().ui.upgrade() {
                 ui.global::<Theme>().set_aurora(on);
@@ -836,7 +843,8 @@ pub(super) fn apply_glass(st: &Shared) {
     theme.set_liquid(liquid as i32);
     theme.set_liquid_k(k);
     theme.set_see_amount(see);
-    window_glass(&ui, kind);
+    // 100% see-through: no Mica or Acrylic either (they blur and tint), the desktop as it is.
+    window_glass(&ui, if kind > 0 && see >= 1.0 { 3 } else { kind });
 }
 
 /// Windows' "Transparency effects" (Settings > Personalization > Colors); on when unset.
@@ -866,7 +874,7 @@ pub(super) fn window_glass(ui: &AppWindow, kind: u8) {
                 && let RawWindowHandle::Win32(h) = h.as_raw()
             {
                 let hwnd = h.hwnd.get();
-                // DWMWA_SYSTEMBACKDROP_TYPE: 1 none, 2 Mica, 3 Acrylic.
+                // DWMWA_SYSTEMBACKDROP_TYPE: 1 none, 2 Mica, 3 Acrylic. Kind 3: see-through, no backdrop.
                 let backdrop: i32 = match kind {
                     1 => 2,
                     2 => 3,
@@ -876,7 +884,7 @@ pub(super) fn window_glass(ui: &AppWindow, kind: u8) {
                 // SAFETY: the window's own handle, and values that outlive the calls.
                 let (extended, set) = unsafe { (DwmExtendFrameIntoClientArea(hwnd, &margins), DwmSetWindowAttribute(hwnd, 38, &backdrop, 4)) };
                 // With "Transparency effects" off, Windows takes the backdrop but paints it solid.
-                let took = set == 0 && transparency_on();
+                let took = set == 0 && (kind == 3 || transparency_on());
                 log(&format!("windows glass {kind}: extend {extended:#x}, backdrop {set:#x}"));
                 // Windows didn't take it (before Windows 11): the window stays solid, the blurred
                 // cover stands in.

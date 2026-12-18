@@ -882,6 +882,7 @@ fn build(ui: &AppWindow, config: Config) -> Shared {
     ui.global::<Theme>().set_cover_accent(false);
     paint(&ui.global::<Theme>(), current_colors(&config).as_ref());
     ui.global::<Theme>().set_aurora(config.aurora);
+    ui.global::<Theme>().set_pure_glass(config.pure_glass);
     ui.global::<Theme>().set_vinyl(config.vinyl);
     ui.global::<Ui>().set_calm(config.less_motion);
     ui.global::<Ui>().set_rtl(config.arabic);

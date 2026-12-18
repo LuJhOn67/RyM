@@ -172,9 +172,12 @@ export global Theme {
     // See-through window (Settings): how much of the app's own backgrounds go (0 to 1).
     in property <float> see-amount: 0;
     out property <float> see-cover: App.see-through ? 1 - see-amount : 1;
-    out property <color> glass-tint: cover-color.darker(0.45).with-alpha((0.16 + liquid-k * 0.30) * see-cover);
+    // Pure glass (Settings): no cover colors in the glass or behind it.
+    in property <bool> pure-glass;
+    out property <color> glass-tint: (pure-glass ? #1c1c1e : cover-color.darker(0.45)).with-alpha((0.16 + liquid-k * 0.30) * see-cover);
     // Real glass: what is behind a panel is blurred (Skia only; the other renderers skip it).
-    out property <length> glass-blur: 6px + liquid-k * 14px;
+    // No blur either once the window is fully see-through (100%).
+    out property <length> glass-blur: see-cover > 0 ? 6px + liquid-k * 14px : 0px;
     out property <brush> glass-rim: @linear-gradient(135deg, #ffffff73 0%, #ffffff14 38%, #ffffff00 62%, #00000066 100%);
     out property <color> bg: expressive ? m-surface : (custom ? p.bg : (index >= 4 ? #0f0f0f : (index == 3 ? #111111 : (index == 2 ? #0f0f0f : #343345))));
     out property <color> raised: expressive ? m-surface-container : (custom ? p.raised : (index >= 4 ? #1c1c1c : (index == 3 ? #202020 : (index == 2 ? #272727 : #3d3c50))));
@@ -656,7 +659,7 @@ component Backdrop inherits Rectangle {
         width: 100%;
         height: 100%;
     }
-    if Theme.glass > 0 && !App.see-through: FadeImage {
+    if Theme.glass > 0 && !App.see-through && !Theme.pure-glass: FadeImage {
         width: 100%;
         height: 100%;
         source: App.backdrop;
@@ -3435,7 +3438,8 @@ component GlassSheen inherits Rectangle {
     height: 100%;
     clip: true;
     background: @linear-gradient(160deg, Theme.on-image-tint-hover 0%, #ffffff08 30%, Theme.clear 48%, #00000014 100%);
-    opacity: 0.55 + Theme.liquid-k * 0.45;
+    // A fully see-through window (Settings, 100%) has no glass left to light.
+    opacity: (0.55 + Theme.liquid-k * 0.45) * (Theme.see-cover > 0 ? 1 : 0);
     property <length> lx: App.pointer-x - self.absolute-position.x;
     property <length> ly: App.pointer-y - self.absolute-position.y;
     property <bool> over: lx >= 0 && ly >= 0 && lx <= self.width && ly <= self.height;
@@ -3446,7 +3450,7 @@ component GlassSheen inherits Rectangle {
         x: root.lx - self.width / 2;
         y: root.ly - self.height / 2;
         border-radius: self.width / 2;
-        background: @radial-gradient(circle, #ffffff3d 0%, Theme.cover-color.brighter(0.6).with-alpha(0.10) 45%, Theme.clear 70%);
+        background: @radial-gradient(circle, #ffffff3d 0%, (Theme.pure-glass ? #ffffff : Theme.cover-color.brighter(0.6)).with-alpha(0.10) 45%, Theme.clear 70%);
         opacity: !root.over ? 0 : (root.pressed ? 1 : 0.5);
         animate opacity { duration: 220ms * Ui.motion; }
         animate width { duration: 260ms * Ui.motion; easing: ease-out; }
@@ -3884,7 +3888,7 @@ component ShellLayout inherits Rectangle {
     }
     // Liquid Glass: the playing cover, blurred, behind the glass (with Windows' own Acrylic it's
     // fainter, the desktop showing through), and a scrim so words stay clear on bright covers.
-    if Theme.liquid > 0: FadeImage {
+    if Theme.liquid > 0 && !Theme.pure-glass: FadeImage {
         width: 100%;
         height: 100%;
         source: App.backdrop;
