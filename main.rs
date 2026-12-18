@@ -281,7 +281,15 @@ async fn signed() -> anyhow::Result<rymplayer::api::Api> {
 }
 
 /// Tab cycles through these.
-const STYLES: [&str; 4] = ["liquid glass", "frosted", "solid", "cover colour"];
+const STYLES: [&str; 5] = ["liquid glass", "frosted", "solid", "cover colour", "expressive"];
+
+/// The "expressive" style: RyM's Expressive theme, Material 3 colours made from the cover.
+const EXPRESSIVE: usize = 4;
+
+/// 0xRRGGBB to a colour for the UI layer.
+fn rgba(c: u32, a: f32) -> [f32; 4] {
+    [((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, a]
+}
 
 /// A picture's average colour (every 16th pixel is plenty).
 fn average(img: &image::RgbaImage) -> [u8; 3] {
@@ -545,7 +553,7 @@ impl App {
         for page in Page::ALL {
             let w = ui.measure(fonts, page.name(), 15.0)[0] + 28.0 * k;
             if self.page == page {
-                ui.rect([x, y, w, h], 10.0 * k, [1.0, 1.0, 1.0, 0.16]);
+                ui.rect([x, y, w, h], self.round(h), self.picked(0.16));
             }
             if ui.button(fonts, [x, y, w, h], page.name()) && self.page != page {
                 go = Some(page);
@@ -608,7 +616,7 @@ impl App {
             let w = ui.measure(fonts, shelf.name(), 15.0)[0] + 24.0 * k;
             let r = [x, 62.0 * k, w, 32.0 * k];
             if self.shelf == shelf {
-                ui.rect(r, 10.0 * k, [1.0, 1.0, 1.0, 0.16]);
+                ui.rect(r, self.round(r[3]), self.picked(0.16));
             }
             if ui.button(fonts, r, shelf.name()) {
                 self.open_shelf(shelf);
@@ -656,7 +664,7 @@ impl App {
             }
             let r = [48.0 * k, top + 2.0 * k, 544.0 * k, row - 4.0 * k];
             if i == self.song && !self.tracks.is_empty() {
-                ui.rect(r, 12.0 * k, [1.0, 1.0, 1.0, 0.14]);
+                ui.rect(r, self.round(r[3]), self.picked(0.14));
             } else if hover == Some(i) {
                 ui.rect(r, 12.0 * k, [1.0, 1.0, 1.0, 0.07]);
             }
@@ -732,6 +740,22 @@ impl App {
         }
     }
 
+    /// Material 3 colours from the cover, while the style is expressive.
+    fn roles(&self) -> Option<rymplayer::material::Roles> {
+        (self.style == EXPRESSIVE).then(|| rymplayer::material::scheme(u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]), true))
+    }
+
+    /// What marks the chosen tab or row: a pill in the cover's secondary colour when
+    /// expressive, else white at `a`.
+    fn picked(&self, a: f32) -> [f32; 4] {
+        self.roles().map_or([1.0, 1.0, 1.0, a], |r| rgba(r.secondary_container, 1.0))
+    }
+
+    /// Corner radius for a highlight `h` tall: a full pill when expressive.
+    fn round(&self, h: f32) -> f32 {
+        if self.style == EXPRESSIVE { h / 2.0 } else { h * 0.3 }
+    }
+
     /// The glass's look: the style, and sliders for blur, bend and dispersion.
     fn settings_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, k: f32) {
         let x = 64.0 * k;
@@ -742,7 +766,7 @@ impl App {
         for (i, name) in STYLES.iter().enumerate() {
             let w = ui.measure(fonts, name, 15.0)[0] + 28.0 * k;
             if self.style == i {
-                ui.rect([bx, y, w, 34.0 * k], 10.0 * k, [1.0, 1.0, 1.0, 0.2]);
+                ui.rect([bx, y, w, 34.0 * k], self.round(34.0 * k), self.picked(0.2));
             }
             if ui.button(fonts, [bx, y, w, 34.0 * k], name) {
                 self.style = i;
@@ -1371,14 +1395,19 @@ impl App {
         // A place saved for a bigger window: at least 40 px of the panel stays in sight.
         self.rect[0] = self.rect[0].clamp(40.0 - self.rect[2], (sw - 40.0).max(0.0));
         self.rect[1] = self.rect[1].clamp(40.0 - self.rect[3], (sh - 40.0).max(0.0));
-        let mut u = vec![sw, sh, g.bg_size[0], g.bg_size[1], self.mouse[0], self.mouse[1], self.blur, self.bend, self.disp, 34.0 * k, self.scroll, 40.0 * k, (self.at / self.length()).min(1.0), k, self.style as f32, u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]) as f32];
+        let mut u = vec![sw, sh, g.bg_size[0], g.bg_size[1], self.mouse[0], self.mouse[1], self.blur, self.bend, self.disp, 34.0 * k, 0.0, 40.0 * k, (self.at / self.length()).min(1.0), k, self.style as f32, u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]) as f32];
+        // Expressive: the window is the scheme's surface, the panels its container.
+        if let Some(r) = self.roles() {
+            u[10] = r.surface as f32;
+            u[15] = r.surface_container as f32;
+        }
         // Frosted: the blur without the bend.
         if self.style == 1 {
             u[7] = 0.0;
         }
         // Shapes: the panel and the bar (layer 0), the buttons (layer 1), the rest unused.
         let mut rects = vec![self.rect, bar];
-        let mut info = vec![[36.0 * k, 0.0, 0.0, 0.0], [bar[3] / 2.0, 0.0, 0.0, 0.0]];
+        let mut info = vec![[if self.style == EXPRESSIVE { 28.0 } else { 36.0 } * k, 0.0, 0.0, 0.0], [bar[3] / 2.0, 0.0, 0.0, 0.0]];
         for (i, c) in centres.iter().enumerate() {
             let s = size * (1.0 + 0.2 * self.hover[i].x);
             rects.push([c[0] - s / 2.0, c[1] - s / 2.0, s, s]);

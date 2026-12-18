@@ -20,12 +20,12 @@ struct U {
     bend: f32,     // how far the edge pulls in what's behind, in pixels
     disp: f32,     // dispersion: red and blue bend this much more and less
     band: f32,     // width of the curved edge, in pixels
-    scroll: f32,   // how far the list is scrolled, in pixels
+    surface: f32,  // expressive: the window's colour, 0xRRGGBB
     merge: f32,    // how far apart two shapes start to flow together, in pixels
     progress: f32, // how far into the song, 0 to 1
     k: f32,        // the window's scale (physical pixels per logical one)
-    style: f32,    // 0 liquid glass, 1 frosted, 2 solid, 3 solid in the cover's colour
-    tint: f32,     // the cover's colour, 0xRRGGBB
+    style: f32,    // 0 liquid glass, 1 frosted, 2 solid, 3 solid in the cover's colour, 4 expressive
+    tint: f32,     // the cover's colour, 0xRRGGBB (expressive: the panels' colour)
     rect: array<vec4f, 8>,   // x, y, width, height in pixels
     info: array<vec4f, 8>,   // corner radius, layer (0, 1; -1 unused), icon, glow
 };
@@ -52,6 +52,12 @@ fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) layer: u32) -> V {
 // ---- 1. The scene ----
 
 // The picture fills the window (cropped to fit, like `image-fit: cover`), a little darker.
+// 0xRRGGBB, carried as a float (exact below 2^24), to a colour.
+fn unpack(c: f32) -> vec3f {
+    let n = u32(c);
+    return vec3f(f32((n >> 16u) & 255u), f32((n >> 8u) & 255u), f32(n & 255u)) / 255.0;
+}
+
 fn picture(p: vec2f) -> vec3f {
     let s = max(u.screen.x / u.bg.x, u.screen.y / u.bg.y);
     let size = u.bg * s;
@@ -63,6 +69,9 @@ fn picture(p: vec2f) -> vec3f {
 fn fs_scene(v: V) -> @location(0) vec4f {
     let p = v.pos.xy;
     // The pages' content is drawn over this by the UI layer, before the glass.
+    if (u.style > 3.5) {
+        return vec4f(unpack(u.surface), 1.0);
+    }
     return vec4f(picture(p), 1.0);
 }
 
@@ -182,9 +191,10 @@ fn fs_glass(v: V) -> @location(0) vec4f {
     let shift = -n * curve * u.bend;
     // Solid styles read nothing behind: a dark grey, or the cover's colour darkened.
     var col: vec3f;
-    if (u.style > 2.5) {
-        let c = u32(u.tint);
-        col = vec3f(f32((c >> 16u) & 255u), f32((c >> 8u) & 255u), f32(c & 255u)) / 255.0 * 0.45;
+    if (u.style > 3.5) {
+        col = unpack(u.tint);
+    } else if (u.style > 2.5) {
+        col = unpack(u.tint) * 0.45;
     } else if (u.style > 1.5) {
         col = vec3f(0.11, 0.11, 0.12);
     } else {
@@ -194,10 +204,13 @@ fn fs_glass(v: V) -> @location(0) vec4f {
     if (curve > 0.0 && u.style < 0.5) {
         col = vec3f(blurred(p + shift * (1.0 + u.disp), u.blur).r, col.g, blurred(p + shift * (1.0 - u.disp), u.blur).b);
     }
-    col = mix(col, vec3f(1.0), 0.06);
-    // The rim catches light from the top-left, and a little all round.
-    let lit = max(dot(n, normalize(vec2f(-1.0, -1.0))), 0.0);
-    col += smoothstep(3.0, 0.0, depth) * (0.18 + 0.55 * lit);
+    // Expressive is flat Material: no white haze and no lit rim.
+    if (u.style < 3.5) {
+        col = mix(col, vec3f(1.0), 0.06);
+        // The rim catches light from the top-left, and a little all round.
+        let lit = max(dot(n, normalize(vec2f(-1.0, -1.0))), 0.0);
+        col += smoothstep(3.0, 0.0, depth) * (0.18 + 0.55 * lit);
+    }
     // A shape under the pointer glows (info.w, 0 to 1, follows a spring).
     for (var i = 0u; i < SHAPES; i++) {
         if (u.info[i].y == f32(v.layer) && rounded(p, u.rect[i], u.info[i].x) < 0.0) {
