@@ -57,6 +57,8 @@ pub struct Ui {
     /// pixels, not shifted). `None`: not cut.
     pub clip: Option<[f32; 4]>,
     glyphs: HashMap<CacheKey, Option<Glyph>>,
+    /// Icons cut into the atlas: (which icon, its size in pixels) to its uv.
+    icons: HashMap<(usize, u32), Option<[f32; 4]>>,
     /// Letters cut this frame, not yet in the atlas: place and pixels.
     uploads: Vec<([u32; 4], Vec<u8>)>,
     /// The atlas fills in rows: the next free x, the row's top, the row's height.
@@ -174,6 +176,7 @@ impl Ui {
             fade: 1.0,
             clip: None,
             glyphs: HashMap::new(),
+            icons: HashMap::new(),
             uploads: Vec::new(),
             shelf: [0, 0, 0],
             swash: SwashCache::new(),
@@ -324,26 +327,45 @@ impl Ui {
             SwashContent::Color => img.data.chunks_exact(4).map(|p| p[3]).collect(),
             SwashContent::SubpixelMask => img.data.chunks_exact(4).map(|p| p[1]).collect(),
         };
-        let g = if w == 0 || h == 0 {
-            None
-        } else {
-            if self.shelf[0] + w + 1 > ATLAS {
-                self.shelf = [0, self.shelf[1] + self.shelf[2] + 1, 0];
-            }
-            if self.shelf[1] + h + 1 > ATLAS {
-                // Full: start again (the letters on screen are cut again this frame).
-                self.glyphs.clear();
-                self.uploads.clear();
-                self.shelf = [0, 0, 0];
-            }
-            let [x, y, row] = self.shelf;
-            self.shelf = [x + w + 1, y, row.max(h)];
-            self.uploads.push(([x, y, w, h], mask));
-            let a = ATLAS as f32;
-            Some(Glyph { uv: [x as f32 / a, y as f32 / a, (x + w) as f32 / a, (y + h) as f32 / a], left: img.placement.left as f32, top: img.placement.top as f32, w: w as f32, h: h as f32 })
-        };
+        let g = (w > 0 && h > 0).then(|| Glyph { uv: self.place(w, h, mask), left: img.placement.left as f32, top: img.placement.top as f32, w: w as f32, h: h as f32 });
         self.glyphs.insert(key, g);
         g
+    }
+
+    /// Puts a `w` x `h` alpha mask into the atlas; its uv.
+    fn place(&mut self, w: u32, h: u32, mask: Vec<u8>) -> [f32; 4] {
+        if self.shelf[0] + w + 1 > ATLAS {
+            self.shelf = [0, self.shelf[1] + self.shelf[2] + 1, 0];
+        }
+        if self.shelf[1] + h + 1 > ATLAS {
+            // Full: start again (what's on screen is cut again this frame).
+            self.glyphs.clear();
+            self.icons.clear();
+            self.uploads.clear();
+            self.shelf = [0, 0, 0];
+        }
+        let [x, y, row] = self.shelf;
+        self.shelf = [x + w + 1, y, row.max(h)];
+        self.uploads.push(([x, y, w, h], mask));
+        let a = ATLAS as f32;
+        [x as f32 / a, y as f32 / a, (x + w) as f32 / a, (y + h) as f32 / a]
+    }
+
+    /// An SVG icon in `r` (square), in `color`. Cut once per size into the atlas.
+    pub fn icon(&mut self, svg: &'static str, r: [f32; 4], color: [f32; 4]) {
+        let px = r[2].round().clamp(1.0, 256.0) as u32;
+        let key = (svg.as_ptr() as usize, px);
+        let uv = match self.icons.get(&key) {
+            Some(uv) => *uv,
+            None => {
+                let uv = rasterize(svg, px).map(|mask| self.place(px, px, mask));
+                self.icons.insert(key, uv);
+                uv
+            }
+        };
+        if let Some(uv) = uv {
+            self.push([r[0], r[1], px as f32, px as f32], uv, color, [0.0, 1.0, 0.0, 0.0]);
+        }
     }
 
     pub fn hovered(&self, r: [f32; 4]) -> bool {
@@ -481,6 +503,15 @@ impl Ui {
     }
 }
 
+/// `svg` drawn `px` square; its alpha as a mask.
+fn rasterize(svg: &str, px: u32) -> Option<Vec<u8>> {
+    let tree = resvg::usvg::Tree::from_str(svg, &Default::default()).ok()?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(px, px)?;
+    let s = px as f32 / tree.size().width().max(tree.size().height());
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(s, s), &mut pixmap.as_mut());
+    Some(pixmap.data().chunks_exact(4).map(|p| p[3]).collect())
+}
+
 fn quad_buffer(device: &wgpu::Device, quads: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (quads * 80) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
 }
@@ -495,5 +526,14 @@ mod tests {
     fn inside_includes_edges() {
         assert!(super::inside([10.0, 10.0, 5.0, 5.0], [15.0, 10.0]));
         assert!(!super::inside([10.0, 10.0, 5.0, 5.0], [15.1, 10.0]));
+    }
+
+    #[test]
+    fn an_icon_becomes_a_mask() {
+        let svg = include_str!("../../RyM/ui/icons/play-bold.svg");
+        let mask = super::rasterize(svg, 32).unwrap();
+        assert_eq!(mask.len(), 32 * 32);
+        // The triangle fills the middle, not the corner.
+        assert!(mask[16 * 32 + 16] > 200 && mask[0] == 0);
     }
 }

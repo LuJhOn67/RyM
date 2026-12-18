@@ -289,6 +289,49 @@ async fn signed() -> anyhow::Result<rymplayer::api::Api> {
 /// Tab cycles through these.
 const STYLES: [&str; 5] = ["liquid glass", "frosted", "solid", "cover colour", "expressive"];
 
+/// RyM's own icons (ui/icons), drawn by the UI layer.
+mod icons {
+    macro_rules! icon {
+        ($name:ident, $file:literal) => {
+            pub const $name: &str = include_str!(concat!("../../RyM/ui/icons/", $file));
+        };
+    }
+    icon!(PLAY, "play-bold.svg");
+    icon!(PAUSE, "pause.svg");
+    icon!(PREVIOUS, "previous.svg");
+    icon!(NEXT, "next.svg");
+    icon!(SONGS, "music-note-2-bold.svg");
+    icon!(NOW, "nav-play.svg");
+    icon!(QUEUE, "playlist.svg");
+    icon!(SETTINGS, "settings-bold.svg");
+    icon!(RECENT, "history-linear.svg");
+    icon!(LIKED, "heart-bold.svg");
+    icon!(HOME, "home-2-bold.svg");
+    icon!(MINE, "playlist-minimalistic-3-bold.svg");
+}
+
+impl Page {
+    fn icon(self) -> &'static str {
+        match self {
+            Page::Songs => icons::SONGS,
+            Page::Playing => icons::NOW,
+            Page::Queue => icons::QUEUE,
+            Page::Settings => icons::SETTINGS,
+        }
+    }
+}
+
+impl Shelf {
+    fn icon(self) -> &'static str {
+        match self {
+            Shelf::Recent => icons::RECENT,
+            Shelf::Liked => icons::LIKED,
+            Shelf::Home => icons::HOME,
+            Shelf::Mine => icons::MINE,
+        }
+    }
+}
+
 /// The "expressive" style: RyM's Expressive theme, Material 3 colours made from the cover.
 const EXPRESSIVE: usize = 4;
 
@@ -847,7 +890,7 @@ impl App {
         let mut y = side[1] + 20.0 * k;
         ui.text(fonts, "RyM", side[0] + 24.0 * k, y, 26.0, rgba(r.primary, 1.0), f32::MAX);
         y += 54.0 * k;
-        let pill = |ui: &mut ui::Ui, fonts: &mut FontSystem, y: f32, label: &str, on: bool| {
+        let pill = |ui: &mut ui::Ui, fonts: &mut FontSystem, y: f32, icon: &'static str, label: &str, on: bool| {
             let p = [px, y, pw, ph];
             if on {
                 ui.rect(p, ph / 2.0, rgba(r.secondary_container, 1.0));
@@ -855,12 +898,13 @@ impl App {
                 ui.rect(p, ph / 2.0, rgba(r.on_surface, 0.08));
             }
             let th = ui.measure(fonts, label, 16.0)[1];
-            let ink = if on { r.on_secondary_container } else { r.on_surface_variant };
-            ui.text(fonts, label, px + 20.0 * k, y + (ph - th) / 2.0, 16.0, rgba(ink, 1.0), pw - 40.0 * k);
+            let ink = rgba(if on { r.on_secondary_container } else { r.on_surface_variant }, 1.0);
+            ui.icon(icon, [px + 16.0 * k, y + (ph - 22.0 * k) / 2.0, 22.0 * k, 22.0 * k], ink);
+            ui.text(fonts, label, px + 52.0 * k, y + (ph - th) / 2.0, 16.0, ink, pw - 72.0 * k);
             ui.hovered(p) && ui.pressed
         };
         for page in Page::ALL {
-            if pill(ui, fonts, y, page.name(), self.page == page) && self.page != page {
+            if pill(ui, fonts, y, page.icon(), page.name(), self.page == page) && self.page != page {
                 *go = Some(page);
             }
             y += ph + 4.0 * k;
@@ -869,7 +913,7 @@ impl App {
         ui.text(fonts, "المكتبة", px + 20.0 * k, y, 14.0, rgba(r.on_surface_variant, 0.8), f32::MAX);
         y += 30.0 * k;
         for s in Shelf::ALL {
-            if pill(ui, fonts, y, s.name(), self.page == Page::Songs && self.shelf == s) {
+            if pill(ui, fonts, y, s.icon(), s.name(), self.page == Page::Songs && self.shelf == s) {
                 *go = (self.page != Page::Songs).then_some(Page::Songs);
                 *shelf = Some(s);
             }
@@ -900,9 +944,9 @@ impl App {
         ui.text(fonts, artist, tx, bar[1] + 46.0 * k, 13.0, rgba(r.on_surface_variant, 1.0), tw - 70.0 * k);
         let (cx, cy) = (sw / 2.0, bar[1] + 36.0 * k);
         let buttons = [
-            ([cx - 37.0 * k - 12.0 * k - 54.0 * k, cy - 21.0 * k, 54.0 * k, 42.0 * k], 16.0 * k, r.secondary_container, r.on_secondary_container, "⏮"),
-            ([cx - 37.0 * k, cy - 23.0 * k, 74.0 * k, 46.0 * k], if self.playing { 14.0 } else { 23.0 } * k, r.primary, r.on_primary, if self.playing { "⏸" } else { "▶" }),
-            ([cx + 37.0 * k + 12.0 * k, cy - 21.0 * k, 54.0 * k, 42.0 * k], 16.0 * k, r.secondary_container, r.on_secondary_container, "⏭"),
+            ([cx - 37.0 * k - 12.0 * k - 54.0 * k, cy - 21.0 * k, 54.0 * k, 42.0 * k], 16.0 * k, r.secondary_container, r.on_secondary_container, icons::PREVIOUS),
+            ([cx - 37.0 * k, cy - 23.0 * k, 74.0 * k, 46.0 * k], if self.playing { 14.0 } else { 23.0 } * k, r.primary, r.on_primary, if self.playing { icons::PAUSE } else { icons::PLAY }),
+            ([cx + 37.0 * k + 12.0 * k, cy - 21.0 * k, 54.0 * k, 42.0 * k], 16.0 * k, r.secondary_container, r.on_secondary_container, icons::NEXT),
         ];
         for (i, (b, radius, bg, fg, label)) in buttons.into_iter().enumerate() {
             ui.claim(b);
@@ -912,8 +956,8 @@ impl App {
                 *ch += (1.0 - *ch) * lift;
             }
             ui.rect(b, radius, c);
-            let [lw, lh] = ui.measure(fonts, label, 18.0);
-            ui.text(fonts, label, b[0] + (b[2] - lw) / 2.0, b[1] + (b[3] - lh) / 2.0, 18.0, rgba(fg, 1.0), f32::MAX);
+            let s = 22.0 * k;
+            ui.icon(label, [b[0] + (b[2] - s) / 2.0, b[1] + (b[3] - s) / 2.0, s, s], rgba(fg, 1.0));
             if ui.hovered(b) && ui.pressed {
                 *act = Some(i as u8);
             }
@@ -1193,8 +1237,6 @@ impl ApplicationHandler for App {
         let tex = |w, h, format, data: &[u8]| texture(&device, &queue, w, h, format, data);
         // One font (Segoe UI has Arabic), not every font on the PC.
         let mut db = cosmic_text::fontdb::Database::new();
-        // Segoe UI Symbol: the ⏮ ▶ ⏸ ⏭ on Expressive's buttons.
-        let _ = db.load_font_file(r"C:\Windows\Fonts\seguisym.ttf");
         if db.load_font_file(r"C:\Windows\Fonts\segoeui.ttf").is_err() {
             db.load_system_fonts();
         }
