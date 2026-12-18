@@ -212,6 +212,8 @@ struct App {
     page_in: Spring,
     /// A slider on the settings page moved: the theme is saved when it's let go.
     theme_moved: bool,
+    /// Where the pages start: past the side list and inside the card when expressive.
+    content_off: [f32; 2],
     /// The window's size when it was last closed (logical pixels).
     window_size: [f32; 2],
     /// Windows' media controls, and what they were last told (opening, playing).
@@ -546,10 +548,24 @@ impl App {
         ui.begin(k);
         let fonts = &mut font_system;
         let (y, h, gap) = (14.0 * k, 34.0 * k, 10.0 * k);
-
+        let mut go = None;
+        let entered;
+        let (mut act, mut shelf) = (None, None);
+        let (mut page_w, mut page_h) = (sw, sh);
+        self.content_off = [0.0, 0.0];
+        if let Some(r) = self.roles() {
+            let card = self.expressive_shell(&mut ui, fonts, &r, sw, sh, k, &mut go, &mut shelf, &mut act);
+            entered = card.1;
+            let c = card.0;
+            // The page's card, under the page (and under the glass layer, which is off here).
+            ui.layer = ui::CONTENT;
+            ui.rect(c, 28.0 * k, rgba(r.surface_container, 1.0));
+            self.content_off = [c[0], c[1]];
+            (page_w, page_h) = (c[2], c[1] + c[3]);
+            ui.layer = ui::OVER;
+        } else {
         // Page tabs, top left.
         let mut x = 16.0 * k;
-        let mut go = None;
         for page in Page::ALL {
             let w = ui.measure(fonts, page.name(), 15.0)[0] + 28.0 * k;
             if self.page == page {
@@ -573,22 +589,36 @@ impl App {
         }
         let field_w = (x - gap - tabs_end - gap).clamp(120.0 * k, 280.0 * k);
         x -= field_w + gap;
-        let entered = ui.field(fonts, SEARCH, [x, y, field_w, h], &mut self.query, "ابحث بيوتيوب ميوزك…");
+        entered = ui.field(fonts, SEARCH, [x, y, field_w, h], &mut self.query, "ابحث بيوتيوب ميوزك…");
+        }
 
         // The page, sliding in from the right as it fades in.
         self.page_in.step(0.0, dt);
         ui.layer = ui::CONTENT;
-        ui.shift = [self.page_in.x * 80.0 * k, 0.0];
+        ui.shift = [self.content_off[0] + self.page_in.x * 80.0 * k, self.content_off[1]];
         ui.fade = (1.0 - self.page_in.x).clamp(0.0, 1.0);
+        if self.roles().is_some() {
+            ui.text(fonts, self.page.name(), 48.0 * k, 26.0 * k, 40.0, [1.0; 4], page_w - 96.0 * k);
+        }
         match self.page {
-            Page::Songs => self.songs_page(&mut ui, fonts, sh, k),
-            Page::Playing => self.playing_page(&mut ui, fonts, sw, sh, k),
+            Page::Songs => self.songs_page(&mut ui, fonts, page_h - self.content_off[1], k),
+            Page::Playing => self.playing_page(&mut ui, fonts, page_w, page_h - self.content_off[1], k),
             Page::Queue => self.queue_page(&mut ui, fonts, k),
             Page::Settings => self.settings_page(&mut ui, fonts, k),
         }
+        ui.shift = [0.0, 0.0];
         ui.consumed();
         self.ui = Some(ui);
         self.fonts = Some(font_system);
+        match act {
+            Some(0) => self.skip(-1),
+            Some(1) => self.toggle(),
+            Some(_) => self.next(),
+            None => {}
+        }
+        if let Some(s) = shelf {
+            self.open_shelf(s);
+        }
         if let Some(page) = go {
             self.page = page;
             self.page_in = Spring { x: 1.0, v: 0.0 };
@@ -610,9 +640,10 @@ impl App {
 
     /// The songs, one row each: the one playing lit, the one under the pointer a little.
     fn songs_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sh: f32, k: f32) {
-        // The shelves, above the list.
+        // The shelves, above the list (in the side list when expressive).
         let mut x = 48.0 * k;
-        for shelf in Shelf::ALL {
+        let shelves = if self.style == EXPRESSIVE { &[][..] } else { &Shelf::ALL[..] };
+        for &shelf in shelves {
             let w = ui.measure(fonts, shelf.name(), 15.0)[0] + 24.0 * k;
             let r = [x, 62.0 * k, w, 32.0 * k];
             if self.shelf == shelf {
@@ -740,6 +771,112 @@ impl App {
         }
     }
 
+    /// RyM Expressive's layout: a side list (pages, library, search, volume), a floating
+    /// player bar with tonal buttons, and the card the page goes in (returned, with whether
+    /// a search was entered). Clicks are handed back through `go`, `shelf` and `act`
+    /// (0 previous, 1 play or pause, 2 next) and done once the UI is put back.
+    #[allow(clippy::too_many_arguments)]
+    fn expressive_shell(
+        &mut self,
+        ui: &mut ui::Ui,
+        fonts: &mut FontSystem,
+        r: &rymplayer::material::Roles,
+        sw: f32,
+        sh: f32,
+        k: f32,
+        go: &mut Option<Page>,
+        shelf: &mut Option<Shelf>,
+        act: &mut Option<u8>,
+    ) -> ([f32; 4], bool) {
+        let (gap, side_w, bar_h) = (12.0 * k, 280.0 * k, 84.0 * k);
+        ui.layer = ui::OVER;
+
+        // The side list.
+        let side = [gap, gap, side_w - gap, sh - bar_h - 3.0 * gap];
+        ui.rect(side, 28.0 * k, rgba(r.surface_container, 1.0));
+        ui.claim(side);
+        let (px, pw, ph) = (side[0] + 12.0 * k, side[2] - 24.0 * k, 44.0 * k);
+        let mut y = side[1] + 20.0 * k;
+        ui.text(fonts, "RyM", side[0] + 24.0 * k, y, 26.0, rgba(r.primary, 1.0), f32::MAX);
+        y += 54.0 * k;
+        let pill = |ui: &mut ui::Ui, fonts: &mut FontSystem, y: f32, label: &str, on: bool| {
+            let p = [px, y, pw, ph];
+            if on {
+                ui.rect(p, ph / 2.0, rgba(r.secondary_container, 1.0));
+            } else if ui.hovered(p) {
+                ui.rect(p, ph / 2.0, rgba(r.on_surface, 0.08));
+            }
+            let th = ui.measure(fonts, label, 16.0)[1];
+            let ink = if on { r.on_secondary_container } else { r.on_surface_variant };
+            ui.text(fonts, label, px + 20.0 * k, y + (ph - th) / 2.0, 16.0, rgba(ink, 1.0), pw - 40.0 * k);
+            ui.hovered(p) && ui.pressed
+        };
+        for page in Page::ALL {
+            if pill(ui, fonts, y, page.name(), self.page == page) && self.page != page {
+                *go = Some(page);
+            }
+            y += ph + 4.0 * k;
+        }
+        y += 16.0 * k;
+        ui.text(fonts, "المكتبة", px + 20.0 * k, y, 14.0, rgba(r.on_surface_variant, 0.8), f32::MAX);
+        y += 30.0 * k;
+        for s in Shelf::ALL {
+            if pill(ui, fonts, y, s.name(), self.page == Page::Songs && self.shelf == s) {
+                *go = (self.page != Page::Songs).then_some(Page::Songs);
+                *shelf = Some(s);
+            }
+            y += ph + 4.0 * k;
+        }
+        // Search and volume at the foot of the list.
+        let foot = side[1] + side[3] - 16.0 * k;
+        let entered = ui.field(fonts, SEARCH, [px, foot - 78.0 * k, pw, 34.0 * k], &mut self.query, "ابحث…");
+        if let Some(a) = &self.audio {
+            let mut v = a.volume();
+            if ui.slider(VOLUME, [px, foot - 32.0 * k, pw, 28.0 * k], &mut v) {
+                a.set_volume(v);
+            }
+        }
+
+        // The player bar, floating.
+        let bar = [gap, sh - bar_h - gap, sw - 2.0 * gap, bar_h];
+        ui.rect(bar, 28.0 * k, rgba(r.surface_container_high, 1.0));
+        ui.claim(bar);
+        let names = self.names();
+        let now = &names[self.song % names.len()];
+        let (artist, title) = now.split_once(" · ").unwrap_or(("", now));
+        let tw = bar[2] * 0.3;
+        ui.text(fonts, title, bar[0] + 28.0 * k, bar[1] + 20.0 * k, 16.0, rgba(r.on_surface, 1.0), tw);
+        ui.text(fonts, artist, bar[0] + 28.0 * k, bar[1] + 46.0 * k, 13.0, rgba(r.on_surface_variant, 1.0), tw);
+        let (cx, cy) = (sw / 2.0, bar[1] + 36.0 * k);
+        let buttons = [
+            ([cx - 37.0 * k - 12.0 * k - 54.0 * k, cy - 21.0 * k, 54.0 * k, 42.0 * k], 16.0 * k, r.secondary_container, r.on_secondary_container, "⏮"),
+            ([cx - 37.0 * k, cy - 23.0 * k, 74.0 * k, 46.0 * k], if self.playing { 14.0 } else { 23.0 } * k, r.primary, r.on_primary, if self.playing { "⏸" } else { "▶" }),
+            ([cx + 37.0 * k + 12.0 * k, cy - 21.0 * k, 54.0 * k, 42.0 * k], 16.0 * k, r.secondary_container, r.on_secondary_container, "⏭"),
+        ];
+        for (i, (b, radius, bg, fg, label)) in buttons.into_iter().enumerate() {
+            ui.claim(b);
+            let lift = if ui.hovered(b) { 0.08 } else { 0.0 };
+            let mut c = rgba(bg, 1.0);
+            for ch in c.iter_mut().take(3) {
+                *ch += (1.0 - *ch) * lift;
+            }
+            ui.rect(b, radius, c);
+            let [lw, lh] = ui.measure(fonts, label, 18.0);
+            ui.text(fonts, label, b[0] + (b[2] - lw) / 2.0, b[1] + (b[3] - lh) / 2.0, 18.0, rgba(fg, 1.0), f32::MAX);
+            if ui.hovered(b) && ui.pressed {
+                *act = Some(i as u8);
+            }
+        }
+        // The progress under the buttons.
+        let lw = (560.0 * k).min(sw - 2.0 * tw - 4.0 * gap);
+        let line = [cx - lw / 2.0, bar[1] + bar_h - 14.0 * k, lw, 4.0 * k];
+        ui.rect(line, 2.0 * k, rgba(r.surface_container_highest, 1.0));
+        let done = (self.at / self.length()).clamp(0.0, 1.0);
+        ui.rect([line[0], line[1], line[2] * done, line[3]], 2.0 * k, rgba(r.primary, 1.0));
+
+        ([side_w + gap, gap, sw - side_w - 2.0 * gap, sh - bar_h - 3.0 * gap], entered)
+    }
+
     /// Material 3 colours from the cover, while the style is expressive.
     fn roles(&self) -> Option<rymplayer::material::Roles> {
         (self.style == EXPRESSIVE).then(|| rymplayer::material::scheme(u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]), true))
@@ -840,9 +977,9 @@ impl App {
         if self.page != Page::Songs || !self.playlists.is_empty() {
             return None;
         }
-        let [mx, my] = self.mouse;
         let [x, y, w, h] = self.rect;
-        let on_panel = mx >= x && my >= y && mx <= x + w && my <= y + h;
+        let on_panel = self.style != EXPRESSIVE && self.mouse[0] >= x && self.mouse[1] >= y && self.mouse[0] <= x + w && self.mouse[1] <= y + h;
+        let [mx, my] = [self.mouse[0] - self.content_off[0], self.mouse[1] - self.content_off[1]];
         let row = ((my - LIST_TOP * k + self.scroll) / (52.0 * k)).floor();
         (!on_panel && mx >= 60.0 && mx <= 60.0 + 520.0 * k && row >= 0.0 && (row as usize) < self.tracks.len()).then_some(row as usize)
     }
@@ -922,6 +1059,9 @@ impl App {
     }
 
     fn button_at(&self, g: &Gpu) -> Option<usize> {
+        if self.style == EXPRESSIVE {
+            return None;
+        }
         let (_, centres, size) = self.bar(g);
         centres.iter().position(|c| (self.mouse[0] - c[0]).hypot(self.mouse[1] - c[1]) <= size / 2.0)
     }
@@ -1002,6 +1142,8 @@ impl ApplicationHandler for App {
         let tex = |w, h, format, data: &[u8]| texture(&device, &queue, w, h, format, data);
         // One font (Segoe UI has Arabic), not every font on the PC.
         let mut db = cosmic_text::fontdb::Database::new();
+        // Segoe UI Symbol: the ⏮ ▶ ⏸ ⏭ on Expressive's buttons.
+        let _ = db.load_font_file(r"C:\Windows\Fonts\seguisym.ttf");
         if db.load_font_file(r"C:\Windows\Fonts\segoeui.ttf").is_err() {
             db.load_system_fonts();
         }
@@ -1167,7 +1309,7 @@ impl ApplicationHandler for App {
                 }
                 let [x, y, w, h] = self.rect;
                 let [mx, my] = self.mouse;
-                let inside = mx >= x && my >= y && mx <= x + w && my <= y + h;
+                let inside = self.style != EXPRESSIVE && mx >= x && my >= y && mx <= x + w && my <= y + h;
                 // A click on a song in the list (rows as `resumed` lays them out) plays it.
                 let k = g.window.scale_factor() as f32;
                 let row = self.row_at(k);
@@ -1474,6 +1616,10 @@ impl App {
         if let Some(ui) = &mut self.ui {
             ui.render(&g.device, &g.queue, &mut enc, &g.targets[0], room, ui::CONTENT);
         }
+        // Expressive draws its panels and bar with the UI layer: no glass.
+        let flat = self.style == EXPRESSIVE;
+        let none = [0.0; 4];
+        let (glass0, on_bar, glass1, on_panel) = if flat { (none, none, none, none) } else { (glass0, on_bar, glass1, on_panel) };
         pass(&mut enc, &g.targets[1], &g.binds[1], &[(&g.copy, 0, whole), (&g.glass, 0, glass0), (&g.bar, 0, on_bar)]);
         pass(&mut enc, &view, &g.binds[2], &[(&g.copy, 0, whole), (&g.glass, 1, glass1), (&g.text, 0, on_panel)]);
         if let Some(ui) = &mut self.ui {
@@ -1572,6 +1718,7 @@ fn main() {
         page: Page::Songs,
         page_in: Spring::default(),
         theme_moved: false,
+        content_off: [0.0, 0.0],
         window_size: [1100.0, 720.0],
         media: None,
         media_told: None,
