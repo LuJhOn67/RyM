@@ -302,7 +302,8 @@ impl App {
             let (m, s) = t.duration.split_once(':')?;
             Some(m.parse::<f32>().ok()? * 60.0 + s.parse::<f32>().ok()?)
         });
-        self.audio.as_ref().and_then(|a| a.duration()).or(known).unwrap_or(SONG_SECS).max(1.0)
+        // Finite (YouTube's text could read "inf"): Durations are made from it.
+        self.audio.as_ref().and_then(|a| a.duration()).or(known).filter(|v| v.is_finite()).unwrap_or(SONG_SECS).clamp(1.0, 86400.0)
     }
 
     /// Opens song `self.song` and its cover on `rt`; `draw` plays them when they come back.
@@ -557,16 +558,16 @@ impl App {
         self.media_told = Some(now);
         let t = self.tracks.get(self.song);
         let cover = t.and_then(|t| t.thumb.as_deref()).map(|u| rymplayer::api::thumb_sized(u, 544));
-        let length = std::time::Duration::from_secs_f32(self.length());
+        let length = std::time::Duration::try_from_secs_f32(self.length()).ok();
         let Some(m) = &mut self.media else { return };
         let _ = m.set_metadata(souvlaki::MediaMetadata {
             title: t.map(|t| t.title.as_str()),
             artist: t.map(|t| t.artist.as_str()),
             album: None,
             cover_url: cover.as_deref(),
-            duration: Some(length),
+            duration: length,
         });
-        let progress = Some(souvlaki::MediaPosition(std::time::Duration::from_secs_f32(self.at)));
+        let progress = std::time::Duration::try_from_secs_f32(self.at).ok().map(souvlaki::MediaPosition);
         let _ = m.set_playback(if self.playing { souvlaki::MediaPlayback::Playing { progress } } else { souvlaki::MediaPlayback::Paused { progress } });
     }
 
@@ -899,7 +900,7 @@ impl App {
         let width = self.gpu.as_ref().map_or(1000.0, |g| self.bar(g).0[2]).max(1.0);
         let pixel = self.length() / width;
         let line = self.lyrics.iter().find(|(t, _)| *t > self.at).map_or(f32::MAX, |(t, _)| t - self.at);
-        std::time::Duration::from_secs_f32(pixel.min(line).clamp(0.05, 1.0))
+        std::time::Duration::try_from_secs_f32(pixel.min(line).clamp(0.05, 1.0)).unwrap_or(std::time::Duration::from_secs(1))
     }
 
     fn draw(&mut self) {
