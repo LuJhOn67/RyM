@@ -202,6 +202,10 @@ struct App {
     /// The theme text this app last wrote: the watcher sends it back, and it isn't applied
     /// again (it could be older than the values by then).
     saved: String,
+    /// The first row written into the list's texture (None: write it again).
+    list_first: Option<usize>,
+    /// The window's size when it was last closed (logical pixels).
+    window_size: [f32; 2],
 }
 
 /// Tab cycles through these.
@@ -221,10 +225,14 @@ fn average(img: &image::RgbaImage) -> [u8; 3] {
 
 /// `text` drawn once into an alpha picture `width` wide (cosmic-text shapes the Arabic and lays
 /// out its right-to-left runs).
-fn text_picture(fonts: &mut FontSystem, text: &str, width: f32, size: f32, line: f32, height: Option<u32>) -> (Vec<u8>, u32, u32) {
+/// `wrap: false` keeps each line on one row (cut at the edge), so rows stay where clicks expect.
+fn text_picture(fonts: &mut FontSystem, text: &str, width: f32, size: f32, line: f32, height: Option<u32>, wrap: bool) -> (Vec<u8>, u32, u32) {
     let mut cache = SwashCache::new();
     let mut buf = Buffer::new(fonts, Metrics::new(size, line));
     buf.set_size(Some(width), None);
+    if !wrap {
+        buf.set_wrap(cosmic_text::Wrap::None);
+    }
     buf.set_text(text, &Attrs::new().family(Family::Name("Segoe UI")), Shaping::Advanced, None);
     buf.shape_until_scroll(fonts, false);
     let h = height.unwrap_or_else(|| buf.layout_runs().map(|r| r.line_top + r.line_height).fold(0.0f32, f32::max).ceil().max(1.0) as u32);
@@ -267,7 +275,7 @@ fn now_playing(fonts: &mut FontSystem, names: &[String], i: usize, scale: f32) -
         Some((artist, name)) => format!("{name}\n{artist}"),
         None => format!("{s}\nRyM"),
     };
-    text_picture(fonts, &text, 420.0 * scale, 17.0 * scale, 23.0 * scale, Some((50.0 * scale) as u32))
+    text_picture(fonts, &text, 420.0 * scale, 17.0 * scale, 23.0 * scale, Some((50.0 * scale) as u32), false)
 }
 
 impl App {
@@ -350,7 +358,7 @@ impl App {
         self.line = None;
         let (Some(g), Some(fonts)) = (&self.gpu, &mut self.fonts) else { return };
         let t = g.views[1].texture();
-        let (px, w, h) = text_picture(fonts, text, t.width() as f32, 26.0 * g.window.scale_factor() as f32, 38.0 * g.window.scale_factor() as f32, Some(t.height()));
+        let (px, w, h) = text_picture(fonts, text, t.width() as f32, 26.0 * g.window.scale_factor() as f32, 38.0 * g.window.scale_factor() as f32, Some(t.height()), true);
         g.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             &px,
@@ -412,14 +420,28 @@ impl App {
 
     /// The list shows `self.tracks` (a new texture: its height follows the number of songs).
     fn relist(&mut self) {
+        self.list_first = None;
+        if let Some(g) = &self.gpu {
+            g.window.request_redraw();
+        }
+    }
+
+    /// The rows in sight, from `first`, written into the list's texture.
+    fn draw_rows(&mut self, first: usize) {
         let names = self.names();
-        let (Some(g), Some(fonts)) = (&mut self.gpu, &mut self.fonts) else { return };
+        let (Some(g), Some(fonts)) = (&self.gpu, &mut self.fonts) else { return };
+        let t = g.views[2].texture();
         let k = g.window.scale_factor() as f32;
-        let (px, w, h) = text_picture(fonts, &names.join("\n"), 520.0 * k, 30.0 * k, 52.0 * k, None);
-        g.views[2] = texture(&g.device, &g.queue, w, h, wgpu::TextureFormat::Rgba8Unorm, &px);
-        let parts = (&g.device, &g.layout, &g.uniforms, &g.sampler, &g.views);
-        g.binds = [make_bind(parts, &g.views[3]), make_bind(parts, &g.targets[0]), make_bind(parts, &g.targets[1])];
-        g.window.request_redraw();
+        let rows = (t.height() as f32 / (52.0 * k)) as usize;
+        let text = names.iter().skip(first).take(rows).cloned().collect::<Vec<_>>().join("\n");
+        let (px, w, h) = text_picture(fonts, &text, t.width() as f32, 30.0 * k, 52.0 * k, Some(t.height()), false);
+        g.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &px,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.list_first = Some(first);
     }
 
     /// Takes the theme file's values; unknown keys and bad numbers are left alone.
@@ -433,6 +455,8 @@ impl App {
                 ("dispersion", Some(v)) => self.disp = v.clamp(0.0, 0.5),
                 ("panel_x", Some(v)) => self.rect[0] = v.clamp(-10000.0, 10000.0),
                 ("panel_y", Some(v)) => self.rect[1] = v.clamp(-10000.0, 10000.0),
+                ("window_width", Some(v)) => self.window_size[0] = v.clamp(400.0, 8000.0),
+                ("window_height", Some(v)) => self.window_size[1] = v.clamp(300.0, 8000.0),
                 _ => {}
             }
         }
@@ -443,14 +467,16 @@ impl App {
 
     fn save_theme(&mut self) {
         let text = format!(
-            "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n",
+            "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n# the window's size when it was last closed\nwindow_width = {}\nwindow_height = {}\n",
             STYLES.join(", "),
             STYLES[self.style],
             self.blur,
             self.bend,
             self.disp,
             self.rect[0],
-            self.rect[1]
+            self.rect[1],
+            self.window_size[0],
+            self.window_size[1]
         );
         if let Err(e) = std::fs::write(theme_path(), &text) {
             eprintln!("theme not saved: {e}");
@@ -527,7 +553,7 @@ impl ApplicationHandler for App {
         if self.gpu.is_some() {
             return;
         }
-        let window = Arc::new(el.create_window(Window::default_attributes().with_title("RyM Engine").with_inner_size(winit::dpi::LogicalSize::new(1100.0, 720.0))).unwrap());
+        let window = Arc::new(el.create_window(Window::default_attributes().with_title("RyM Engine").with_inner_size(winit::dpi::LogicalSize::new(self.window_size[0], self.window_size[1]))).unwrap());
         let scale = window.scale_factor() as f32;
         if bench().is_some() {
             window.set_maximized(true);
@@ -561,10 +587,16 @@ impl ApplicationHandler for App {
         }
         let mut fonts = FontSystem::new_with_locale_and_db("ar".into(), db);
         let (pw, ph) = self.picture.dimensions();
-        let (txt, tw, th) = text_picture(&mut fonts, PANEL, self.rect[2] - 56.0, 26.0 * scale, 38.0 * scale, None);
+        let (txt, tw, th) = text_picture(&mut fonts, PANEL, self.rect[2] - 56.0, 26.0 * scale, 38.0 * scale, None, true);
         let names = self.names();
         let (now, nw, nh) = now_playing(&mut fonts, &names, self.song, scale);
-        let (list, lw, lh) = text_picture(&mut fonts, &names.join("\n"), 520.0 * scale, 30.0 * scale, 52.0 * scale, None);
+        // The list's texture holds one screen of rows (the screen's height, and two rows more);
+        // `draw` writes the rows in sight into it as the list scrolls.
+        // The tallest screen, so a window moved to a taller one still fills its list.
+        let screen_h = el.available_monitors().map(|m| m.size().height).max().unwrap_or(2160);
+        let lw = (520.0 * scale).ceil() as u32;
+        let lh = ((screen_h as f32 / (52.0 * scale)).ceil() as u32 + 2) * (52.0 * scale) as u32;
+        let list = vec![0u8; (lw * lh * 4) as usize];
         let views = [
             tex(pw, ph, wgpu::TextureFormat::Rgba8UnormSrgb, &self.picture),
             tex(tw, th, wgpu::TextureFormat::Rgba8Unorm, &txt),
@@ -657,7 +689,16 @@ impl ApplicationHandler for App {
         }
         let Some(g) = &mut self.gpu else { return };
         match event {
-            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::CloseRequested => {
+                // Its size is kept for next time (not maximized or minimized: those aren't the
+                // user's size, and a minimized window reads 0 x 0).
+                if !g.window.is_maximized() && g.window.is_minimized() != Some(true) {
+                    let size = g.window.inner_size().to_logical::<f32>(g.window.scale_factor());
+                    self.window_size = [size.width, size.height];
+                }
+                self.save_theme();
+                el.exit();
+            }
             WindowEvent::Resized(s) => {
                 g.config.width = s.width.max(1);
                 g.config.height = s.height.max(1);
@@ -826,8 +867,7 @@ impl App {
                     self.apply_theme(&text);
                     self.title();
                 }
-                Got::Found(Ok(mut found)) if !found.is_empty() => {
-                    found.truncate(100);
+                Got::Found(Ok(found)) if !found.is_empty() => {
                     self.tracks = found;
                     self.scroll = 0.0;
                     self.relist();
@@ -873,10 +913,16 @@ impl App {
         }
         let k = g.window.scale_factor() as f32;
         let (sw, sh) = (g.config.width as f32, g.config.height as f32);
+        let row = 52.0 * k;
+        let first = (self.scroll / row).floor().max(0.0) as usize;
+        if self.list_first != Some(first) {
+            self.draw_rows(first);
+        }
+        let Some(g) = &self.gpu else { return };
         // A place saved for a bigger window: at least 40 px of the panel stays in sight.
         self.rect[0] = self.rect[0].clamp(40.0 - self.rect[2], (sw - 40.0).max(0.0));
         self.rect[1] = self.rect[1].clamp(40.0 - self.rect[3], (sh - 40.0).max(0.0));
-        let mut u = vec![sw, sh, g.bg_size[0], g.bg_size[1], self.mouse[0], self.mouse[1], self.blur, self.bend, self.disp, 34.0 * k, self.scroll, 40.0 * k, (self.at / self.length()).min(1.0), k, self.style as f32, u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]) as f32];
+        let mut u = vec![sw, sh, g.bg_size[0], g.bg_size[1], self.mouse[0], self.mouse[1], self.blur, self.bend, self.disp, 34.0 * k, self.scroll - first as f32 * row, 40.0 * k, (self.at / self.length()).min(1.0), k, self.style as f32, u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]) as f32];
         // Frosted: the blur without the bend.
         if self.style == 1 {
             u[7] = 0.0;
@@ -991,10 +1037,7 @@ fn main() {
         eprintln!("{path}: {e}; a made-up picture in its place");
         image::RgbaImage::from_fn(1280, 800, |x, y| image::Rgba([(x / 5) as u8, (y / 4) as u8, ((x ^ y) % 256) as u8, 255]))
     });
-    // shortcut: the list is one texture, and the GPU caps a texture at 8192 px tall (about 100
-    // rows); a longer list needs drawing only the rows on screen.
-    let mut tracks = rymplayer::recent::tracks();
-    tracks.truncate(100);
+    let tracks = rymplayer::recent::tracks();
     let audio = rymplayer::audio::Audio::new().map_err(|e| eprintln!("no sound: {e}")).ok();
     // RyM's own sound: its last volume, speed and EQ.
     let config = rymplayer::config::Config::load();
@@ -1037,6 +1080,8 @@ fn main() {
         style: 0,
         disp: 0.08,
         saved: String::new(),
+        list_first: None,
+        window_size: [1100.0, 720.0],
     };
     match std::fs::read_to_string(theme_path()) {
         Ok(text) => app.apply_theme(&text),
