@@ -307,6 +307,9 @@ export global App {
     in property <float> clock;
     // Windows 11's glass (Mica / Acrylic) shows through the window: the backgrounds go see-through.
     in property <bool> see-through;
+    // "Clear, no blur" under 100% (Windows): what's behind the window, captured, and its blur.
+    in property <image> desktop;
+    in property <length> desktop-blur;
     // The song plays lossless (FLAC): a gold badge by the title.
     in property <bool> lossless;
     // Rain or ash falling over the window: every particle in one path (drawn at once), from Rust.
@@ -4074,6 +4077,10 @@ export component AppWindow inherits Window {
             reject
         }
     }
+
+    // What's behind the window, captured and blurred as lightly as asked (see App.desktop).
+    if App.desktop-blur > 0: Image { width: root.width; height: root.height; source: App.desktop; image-fit: fill; }
+    if App.desktop-blur > 0: Rectangle { width: root.width; height: root.height; backdrop-blur: App.desktop-blur; }
 
     // Everything under the title bar (the whole window when there's no bar of RyM's own).
     Rectangle {

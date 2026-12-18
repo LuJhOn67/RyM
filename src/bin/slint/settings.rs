@@ -64,6 +64,7 @@ pub(super) fn fill_settings(st: &Shared) {
         choice("liquid-glass", "Liquid Glass", t(["Off", "Panels only", "Full glass"][c.liquid_glass.min(2) as usize])),
         switch("pure-glass", "Pure glass", "The glass and the background without the song's colors", c.pure_glass),
         choice("glass-strength", "Glass strength", format!("{}%", (c.glass_strength.clamp(0.3, 1.0) * 100.0).round() as u32)),
+        choice("desktop-blur", "Background blur", if c.desktop_blur < 0.5 { t("Off") } else { format!("{} px", c.desktop_blur.round()) }),
         choice("see-amount", "See-through amount", format!("{}%", (c.see_amount.clamp(0.0, 1.0) * 100.0).round() as u32)),
         choice("seek-step", "Arrow keys skip", format!("{} s", c.seek_step)),
         choice("fps", "Animation frame rate", if c.fps_cap == 0 { t("As fast as the screen") } else { format!("{} FPS", c.fps_cap) }),
@@ -229,6 +230,10 @@ pub(super) fn fill_settings(st: &Shared) {
     // Only a see-through window has backgrounds to take away.
     if c.window_glass == 0 && c.liquid_glass < 2 {
         rows.retain(|r| r.id != "see-amount");
+    }
+    // Only "Clear, no blur" on Windows draws its own blur.
+    if !cfg!(windows) || c.window_glass != 3 {
+        rows.retain(|r| r.id != "desktop-blur");
     }
     rows.splice(0..0, std::iter::once(head("Account")).chain(account));
     // Linux: RyM's own glass title bar, or the desktop's (after a restart).
@@ -454,6 +459,16 @@ pub(super) fn choose(st: &Shared, id: &str, step: i32) {
             {
                 let mut s = st.borrow_mut();
                 s.config.liquid_glass = cycle(s.config.liquid_glass.min(2) as usize, 3) as u8;
+                s.config.save();
+            }
+            apply_glass(st);
+        }
+        "desktop-blur" => {
+            {
+                let mut s = st.borrow_mut();
+                let steps: [f32; 8] = [0.0, 1.0, 2.0, 4.0, 6.0, 10.0, 16.0, 24.0];
+                let at = steps.iter().position(|v| *v >= s.config.desktop_blur - 0.01).unwrap_or(0);
+                s.config.desktop_blur = steps[cycle(at, steps.len())];
                 s.config.save();
             }
             apply_glass(st);
@@ -845,6 +860,12 @@ pub(super) fn apply_glass(st: &Shared) {
     theme.set_see_amount(see);
     // 100% see-through: no Mica or Acrylic either (they blur and tint), the desktop as it is.
     window_glass(&ui, if kind > 0 && see >= 1.0 { 3 } else { kind });
+    // Clear under 100%: our own capture of what's behind, blurred as set (Background blur).
+    #[cfg(windows)]
+    {
+        let blur = st.borrow().config.desktop_blur.clamp(0.0, 24.0);
+        desktop::follow(&ui, kind == 3 && see < 1.0 && blur > 0.0 && SEE_THROUGH.with(|s| s.get()), blur);
+    }
 }
 
 /// Windows' "Transparency effects" (Settings > Personalization > Colors); on when unset.

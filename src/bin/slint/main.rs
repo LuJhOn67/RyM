@@ -36,6 +36,8 @@ mod lyric_cards;
 mod media;
 mod answers;
 mod layout_check;
+#[cfg(windows)]
+mod desktop;
 use covers::*;
 use screen::*;
 use settings::*;

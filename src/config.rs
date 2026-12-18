@@ -447,6 +447,10 @@ pub struct Config {
     /// them) are taken away, 0 (as designed) to 1 (only the desktop behind).
     #[serde(default)]
     pub see_amount: f32,
+    /// "Clear, no blur" on Windows: how blurred what's behind the window is drawn, in pixels
+    /// (0: not blurred).
+    #[serde(default = "desktop_blur")]
+    pub desktop_blur: f32,
     /// Pure glass: the glass and the background without the playing cover's colors.
     #[serde(default)]
     pub pure_glass: bool,
@@ -694,6 +698,7 @@ impl Default for Config {
             glass_strength: 0.6,
             see_amount: 0.0,
             pure_glass: false,
+            desktop_blur: desktop_blur(),
             button_size: 1.0,
             shortcuts: Default::default(),
             my_theme: None,
@@ -1208,6 +1213,10 @@ mod tests {
         let partial: Config = serde_json::from_str(r#"{"theme": 2}"#).unwrap();
         assert_eq!(partial.library_width, 28);
     }
+}
+
+fn desktop_blur() -> f32 {
+    6.0
 }
 
 fn glass_blur() -> f32 {
