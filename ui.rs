@@ -266,7 +266,7 @@ impl Ui {
         g
     }
 
-    fn hovered(&self, r: [f32; 4]) -> bool {
+    pub fn hovered(&self, r: [f32; 4]) -> bool {
         inside([r[0] + self.shift[0], r[1] + self.shift[1], r[2], r[3]], self.mouse)
     }
 

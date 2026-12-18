@@ -185,6 +185,9 @@ struct App {
     rx: mpsc::Receiver<Got>,
     /// Waiting for the song to open.
     loading: bool,
+    shelf: Shelf,
+    /// "قوائمي" shows these until one is opened.
+    playlists: Vec<rymplayer::api::Playlist>,
     /// One screen refresh: Mailbox doesn't wait for the screen, so draws are spaced by hand.
     gap: std::time::Duration,
     /// A draw put off until this time, to keep to `gap`.
@@ -223,7 +226,7 @@ struct App {
 }
 
 /// The list's first row starts this far down (logical pixels), under the toolbar.
-const LIST_TOP: f32 = 64.0;
+const LIST_TOP: f32 = 108.0;
 
 /// The search field's id (widgets that keep state across frames need one).
 const SEARCH: u64 = 1;
@@ -248,6 +251,33 @@ impl Page {
             Page::Settings => "الإعدادات",
         }
     }
+}
+
+/// Where the songs page's list comes from.
+#[derive(Clone, Copy, PartialEq)]
+enum Shelf {
+    Recent,
+    Liked,
+    Home,
+    Mine,
+}
+
+impl Shelf {
+    const ALL: [Shelf; 4] = [Shelf::Recent, Shelf::Liked, Shelf::Home, Shelf::Mine];
+    fn name(self) -> &'static str {
+        match self {
+            Shelf::Recent => "آخر ما سمعت",
+            Shelf::Liked => "المعجبة",
+            Shelf::Home => "الرئيسية",
+            Shelf::Mine => "قوائمي",
+        }
+    }
+}
+
+/// The signed-in YouTube Music, from the cookie RyM saved when you signed in there.
+async fn signed() -> anyhow::Result<rymplayer::api::Api> {
+    let cookie = rymplayer::secret::read_cookie().ok_or_else(|| anyhow::anyhow!("سجّل دخول بـ RyM أول"))?;
+    rymplayer::api::Api::with_cookie(cookie).await
 }
 
 /// Tab cycles through these.
@@ -294,6 +324,10 @@ fn text_picture(fonts: &mut FontSystem, text: &str, width: f32, size: f32, line:
 /// Results from `rt`, each tagged with the `ticket` of the opening it belongs to.
 enum Got {
     Song(u64, anyhow::Result<rymplayer::stream::Playable>),
+    /// A shelf's or a playlist's songs: they replace the list, the song playing stays.
+    /// Tagged with the shelf that asked, so a late answer for another shelf is dropped.
+    List(Shelf, anyhow::Result<Vec<Track>>),
+    Playlists(Shelf, anyhow::Result<Vec<rymplayer::api::Playlist>>),
     Cover(u64, image::RgbaImage),
     Lyrics(u64, Vec<(f32, String)>),
     Found(anyhow::Result<Vec<Track>>),
@@ -466,15 +500,35 @@ impl App {
 
     /// Asks YouTube Music for `self.query`; the results come back as `Got::Found`.
     fn search(&mut self) {
-        let (q, tx) = (self.query.trim().to_string(), self.tx.clone());
+        let q = self.query.trim().to_string();
         if q.is_empty() {
             return;
         }
         self.show(&format!("…\n{q}"));
+        self.ask(async move { Got::Found(async { rymplayer::api::Api::guest().await?.search(q).await }.await) });
+    }
+
+    /// Runs `job` in the background; its answer comes back as a `Got` and wakes the window.
+    fn ask(&self, job: impl std::future::Future<Output = Got> + Send + 'static) {
+        let (tx, wake) = (self.tx.clone(), self.wake.clone());
         self.rt.spawn(async move {
-            let found = async { rymplayer::api::Api::guest().await?.search(q).await }.await;
-            let _ = tx.send(Got::Found(found));
+            let _ = tx.send(job.await);
+            if let Some(w) = wake {
+                let _ = w.send_event(());
+            }
         });
+    }
+
+    /// Fills the songs list from `shelf`.
+    fn open_shelf(&mut self, shelf: Shelf) {
+        self.shelf = shelf;
+        self.playlists.clear();
+        match shelf {
+            Shelf::Recent => self.ask(async move { Got::List(shelf, Ok(rymplayer::recent::tracks())) }),
+            Shelf::Liked => self.ask(async move { Got::List(shelf, Ok(rymplayer::likes::load().0)) }),
+            Shelf::Home => self.ask(async move { Got::List(shelf, async { signed().await?.home().await }.await) }),
+            Shelf::Mine => self.ask(async move { Got::Playlists(shelf, async { signed().await?.library_playlists().await }.await) }),
+        }
     }
 
     /// The UI for this frame: the toolbar and page tabs over everything, and the page's
@@ -548,12 +602,55 @@ impl App {
 
     /// The songs, one row each: the one playing lit, the one under the pointer a little.
     fn songs_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sh: f32, k: f32) {
+        // The shelves, above the list.
+        let mut x = 48.0 * k;
+        for shelf in Shelf::ALL {
+            let w = ui.measure(fonts, shelf.name(), 15.0)[0] + 24.0 * k;
+            let r = [x, 62.0 * k, w, 32.0 * k];
+            if self.shelf == shelf {
+                ui.rect(r, 10.0 * k, [1.0, 1.0, 1.0, 0.16]);
+            }
+            if ui.button(fonts, r, shelf.name()) {
+                self.open_shelf(shelf);
+            }
+            x += w + 8.0 * k;
+        }
         let row = 52.0 * k;
+        if !self.playlists.is_empty() {
+            let mut open = None;
+            for (i, p) in self.playlists.iter().enumerate() {
+                let top = LIST_TOP * k + i as f32 * row - self.scroll;
+                if top < (LIST_TOP - 20.0) * k {
+                    continue;
+                }
+                if top > sh {
+                    break;
+                }
+                let r = [48.0 * k, top + 2.0 * k, 544.0 * k, row - 4.0 * k];
+                ui.claim(r);
+                if ui.hovered(r) {
+                    ui.rect(r, 12.0 * k, [1.0, 1.0, 1.0, 0.07]);
+                }
+                let th = ui.measure(fonts, &p.title, 22.0)[1];
+                ui.text(fonts, &p.title, 64.0 * k, top + (row - th) / 2.0, 22.0, [1.0; 4], 520.0 * k);
+                if ui.hovered(r) && ui.pressed {
+                    open = Some(p.id.clone());
+                }
+            }
+            if let Some(id) = open {
+                self.playlists.clear();
+                self.ask(async move { Got::List(Shelf::Mine, async { signed().await?.playlist_tracks(id).await }.await) });
+            }
+            return;
+        }
         let names = self.names();
         let first = (self.scroll / row).floor().max(0.0) as usize;
         let hover = self.row_at(k);
         for i in first..names.len() {
             let top = LIST_TOP * k + i as f32 * row - self.scroll;
+            if top < (LIST_TOP - 20.0) * k {
+                continue;
+            }
             if top > sh {
                 break;
             }
@@ -716,7 +813,7 @@ impl App {
 
     /// The song row under the pointer (rows as `songs_page` lays them out), not under the panel.
     fn row_at(&self, k: f32) -> Option<usize> {
-        if self.page != Page::Songs {
+        if self.page != Page::Songs || !self.playlists.is_empty() {
             return None;
         }
         let [mx, my] = self.mouse;
@@ -1075,7 +1172,13 @@ impl ApplicationHandler for App {
                 } else if self.mods.control_key() {
                     self.blur = (self.blur + step * 2.0).clamp(0.0, 40.0);
                 } else if self.page == Page::Songs {
-                    let rows = if self.tracks.is_empty() { SONGS.len() } else { self.tracks.len() };
+                    let rows = if !self.playlists.is_empty() {
+                        self.playlists.len()
+                    } else if self.tracks.is_empty() {
+                        SONGS.len()
+                    } else {
+                        self.tracks.len()
+                    };
                     let end = (rows as f32 * 52.0 * g.window.scale_factor() as f32 - 400.0).max(0.0);
                     self.scroll = (self.scroll - step * 60.0).clamp(0.0, end);
                 }
@@ -1200,6 +1303,30 @@ impl App {
                     self.playing = true;
                     self.skip(-(self.song as isize));
                 }
+                Got::List(shelf, _) | Got::Playlists(shelf, _) if shelf != self.shelf => {}
+                Got::List(_, Ok(list)) if !list.is_empty() => {
+                    // The song playing keeps playing, and stays in the list.
+                    let now = self.tracks.get(self.song).cloned();
+                    self.queue.clear();
+                    self.tracks = list;
+                    self.scroll = 0.0;
+                    self.song = match now {
+                        Some(t) => match self.tracks.iter().position(|x| x.video_id == t.video_id) {
+                            Some(i) => i,
+                            None => {
+                                self.tracks.insert(0, t);
+                                0
+                            }
+                        },
+                        None => 0,
+                    };
+                }
+                Got::Playlists(_, Ok(p)) if !p.is_empty() => {
+                    self.playlists = p;
+                    self.scroll = 0.0;
+                }
+                Got::List(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or("فاضية".to_string(), |e| e.to_string()))),
+                Got::Playlists(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or("ماكو قوائم".to_string(), |e| e.to_string()))),
                 Got::Found(r) => {
                     let why = r.err().map_or("ماكو نتائج".to_string(), |e| e.to_string());
                     self.show(&format!("{why}\n{PANEL}"));
@@ -1387,6 +1514,8 @@ fn main() {
         tx,
         rx,
         loading: false,
+        shelf: Shelf::Recent,
+        playlists: Vec::new(),
         gpu: None,
         picture,
         rect: [420.0, 140.0, 640.0, 220.0],
