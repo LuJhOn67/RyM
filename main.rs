@@ -5,7 +5,7 @@
 //! under the pointer.
 //!
 //! Mouse: drag the panel, click play; the wheel scrolls the list, Ctrl + wheel changes the
-//! blur, Shift + wheel the bend. `rym-engine [picture]` (a Windows wallpaper by default).
+//! blur, Shift + wheel the bend, Alt + wheel the volume. `rym-engine [picture]` (a Windows wallpaper by default).
 //! DirectX 12 on Windows; `WGPU_BACKEND=vulkan` picks Vulkan.
 
 use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache};
@@ -77,6 +77,27 @@ fn make_bind(g: (&wgpu::Device, &wgpu::BindGroupLayout, &wgpu::Buffer, &wgpu::Sa
             view(6, &views[4]),
         ],
     })
+}
+
+/// A picture as a texture the shader reads.
+fn texture(device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, format: wgpu::TextureFormat, data: &[u8]) -> wgpu::TextureView {
+    let t = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo { texture: &t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        data,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+    t.create_view(&Default::default())
 }
 
 impl Gpu {
@@ -166,6 +187,11 @@ struct App {
     gap: std::time::Duration,
     /// A draw put off until this time, to keep to `gap`.
     due: Option<Instant>,
+    /// The song's synced lyrics (empty: none found yet), and the line the panel shows.
+    lyrics: Vec<(f32, String)>,
+    line: Option<usize>,
+    /// What is being typed for a search (empty: not searching).
+    query: String,
 }
 
 /// `text` drawn once into an alpha picture `width` wide (cosmic-text shapes the Arabic and lays
@@ -193,6 +219,8 @@ fn text_picture(fonts: &mut FontSystem, text: &str, width: f32, size: f32, line:
 enum Got {
     Song(usize, anyhow::Result<rymplayer::stream::Playable>),
     Cover(usize, image::RgbaImage),
+    Lyrics(usize, Vec<(f32, String)>),
+    Found(anyhow::Result<Vec<Track>>),
 }
 
 /// Song `i`'s cover, as big as the scene's picture (the stream's thumbnail service sends 544 px).
@@ -249,6 +277,14 @@ impl App {
                 let _ = cover_tx.send(Got::Cover(i, c));
             }
         });
+        self.lyrics.clear();
+        self.show(PANEL);
+        let lyrics_tx = tx.clone();
+        let lyrics_t = t.clone();
+        self.rt.spawn(async move {
+            let l = rymplayer::lyrics::for_track(None, lyrics_t).await;
+            let _ = lyrics_tx.send(Got::Lyrics(i, l.map(|l| l.synced).unwrap_or_default()));
+        });
         self.rt.spawn(async move {
             let _ = tx.send(Got::Song(i, rymplayer::stream::open_track(t).await));
         });
@@ -261,8 +297,12 @@ impl App {
         self.at = 0.0;
         if self.playing {
             self.open();
-        } else if let Some(a) = &mut self.audio {
-            a.stop();
+        } else {
+            if let Some(a) = &mut self.audio {
+                a.stop();
+            }
+            self.lyrics.clear();
+            self.show(PANEL);
         }
         let (Some(g), Some(fonts)) = (&self.gpu, &mut self.fonts) else { return };
         let (px, w, h) = now_playing(fonts, &names, self.song, g.window.scale_factor() as f32);
@@ -275,9 +315,82 @@ impl App {
         g.window.request_redraw();
     }
 
+    /// `text` on the panel, written into its texture (always the same size).
+    fn show(&mut self, text: &str) {
+        self.line = None;
+        let (Some(g), Some(fonts)) = (&self.gpu, &mut self.fonts) else { return };
+        let t = g.views[1].texture();
+        let (px, w, h) = text_picture(fonts, text, t.width() as f32, 26.0 * g.window.scale_factor() as f32, 38.0 * g.window.scale_factor() as f32, Some(t.height()));
+        g.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &px,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+    }
+
+    /// The lyrics line sung at `self.at` and the one after it, when that line changed.
+    fn follow_lyrics(&mut self) {
+        let Some(i) = self.lyrics.iter().rposition(|(t, _)| *t <= self.at) else { return };
+        if self.line == Some(i) {
+            return;
+        }
+        let next = self.lyrics.get(i + 1).map_or("", |l| l.1.as_str());
+        let text = format!("{}\n{next}", self.lyrics[i].1);
+        self.show(&text);
+        self.line = Some(i);
+    }
+
+    /// Typing searches: letters add to the query, Backspace takes one off, Enter asks YouTube
+    /// Music, Escape gives up.
+    fn typed(&mut self, key: &winit::event::KeyEvent) {
+        use winit::keyboard::{Key, NamedKey};
+        match &key.logical_key {
+            Key::Named(NamedKey::Enter) if !self.query.is_empty() => {
+                let (q, tx) = (std::mem::take(&mut self.query), self.tx.clone());
+                self.show(&format!("…\n{q}"));
+                self.rt.spawn(async move {
+                    let found = async { rymplayer::api::Api::guest().await?.search(q).await }.await;
+                    let _ = tx.send(Got::Found(found));
+                });
+            }
+            Key::Named(NamedKey::Escape) => {
+                self.query.clear();
+                self.show(PANEL);
+            }
+            Key::Named(NamedKey::Backspace) => {
+                self.query.pop();
+                self.show(&format!("بحث\n{}", self.query));
+            }
+            _ => match &key.text {
+                Some(t) if !t.chars().any(char::is_control) && !self.mods.control_key() => {
+                    self.query.push_str(t);
+                    self.show(&format!("بحث\n{}", self.query));
+                }
+                _ => return,
+            },
+        }
+        if let Some(g) = &self.gpu {
+            g.window.request_redraw();
+        }
+    }
+
+    /// The list shows `self.tracks` (a new texture: its height follows the number of songs).
+    fn relist(&mut self) {
+        let names = self.names();
+        let (Some(g), Some(fonts)) = (&mut self.gpu, &mut self.fonts) else { return };
+        let k = g.window.scale_factor() as f32;
+        let (px, w, h) = text_picture(fonts, &names.join("\n"), 520.0 * k, 30.0 * k, 52.0 * k, None);
+        g.views[2] = texture(&g.device, &g.queue, w, h, wgpu::TextureFormat::Rgba8Unorm, &px);
+        let parts = (&g.device, &g.layout, &g.uniforms, &g.sampler, &g.views);
+        g.binds = [make_bind(parts, &g.views[3]), make_bind(parts, &g.targets[0]), make_bind(parts, &g.targets[1])];
+        g.window.request_redraw();
+    }
+
     fn title(&self) {
         if let Some(g) = &self.gpu {
-            g.window.set_title(&format!("RyM Engine · blur {:.0}px · bend {:.0}px", self.blur, self.bend));
+            let volume = self.audio.as_ref().map_or(0.0, |a| a.volume() * 100.0);
+            g.window.set_title(&format!("RyM Engine · blur {:.0}px · bend {:.0}px · volume {volume:.0}%", self.blur, self.bend));
         }
     }
 
@@ -304,6 +417,9 @@ impl ApplicationHandler for App {
         }
         let window = Arc::new(el.create_window(Window::default_attributes().with_title("RyM Engine").with_inner_size(winit::dpi::LogicalSize::new(1100.0, 720.0))).unwrap());
         let scale = window.scale_factor() as f32;
+        if bench().is_some() {
+            window.set_maximized(true);
+        }
         // DirectX 12 on Windows: about 70 MB less RAM than Vulkan on the same card.
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         if cfg!(windows) {
@@ -325,25 +441,7 @@ impl ApplicationHandler for App {
         }
         println!("RyM Engine on {:?} ({})", adapter.get_info().backend, adapter.get_info().name);
 
-        let tex = |w: u32, h: u32, format: wgpu::TextureFormat, data: &[u8]| {
-            let t = device.create_texture(&wgpu::TextureDescriptor {
-                label: None,
-                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo { texture: &t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                data,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
-                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            );
-            t.create_view(&Default::default())
-        };
+        let tex = |w, h, format, data: &[u8]| texture(&device, &queue, w, h, format, data);
         // One font (Segoe UI has Arabic), not every font on the PC.
         let mut db = cosmic_text::fontdb::Database::new();
         if db.load_font_file(r"C:\Windows\Fonts\segoeui.ttf").is_err() {
@@ -439,6 +537,12 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && key.state == ElementState::Pressed
+        {
+            self.typed(key);
+            return;
+        }
         let Some(g) = &mut self.gpu else { return };
         match event {
             WindowEvent::CloseRequested => el.exit(),
@@ -497,7 +601,11 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
                 };
-                if self.mods.shift_key() {
+                if self.mods.alt_key() {
+                    if let Some(a) = &self.audio {
+                        a.set_volume((a.volume() + step * 0.05).clamp(0.0, 1.0));
+                    }
+                } else if self.mods.shift_key() {
                     self.bend = (self.bend + step * 4.0).clamp(0.0, 120.0);
                 } else if self.mods.control_key() {
                     self.blur = (self.blur + step * 2.0).clamp(0.0, 40.0);
@@ -537,7 +645,7 @@ impl App {
         let t0 = Instant::now();
         // At most one draw per screen refresh, but never hold back a resize.
         let resizing = self.gpu.as_ref().is_some_and(|g| g.resized);
-        if !resizing && t0 < self.last + self.gap {
+        if !resizing && bench().is_none() && t0 < self.last + self.gap {
             self.due = Some(self.last + self.gap);
             return;
         }
@@ -578,6 +686,20 @@ impl App {
                         );
                     }
                 }
+                Got::Lyrics(i, l) if i == self.song => self.lyrics = l,
+                Got::Found(Ok(mut found)) if !found.is_empty() => {
+                    found.truncate(100);
+                    self.tracks = found;
+                    self.scroll = 0.0;
+                    self.relist();
+                    // The first result plays, its name on the bar.
+                    self.playing = true;
+                    self.skip(-(self.song as isize));
+                }
+                Got::Found(r) => {
+                    let why = r.err().map_or("ماكو نتائج".to_string(), |e| e.to_string());
+                    self.show(&format!("{why}\n{PANEL}"));
+                }
                 _ => {}
             }
         }
@@ -598,6 +720,7 @@ impl App {
             }
             _ => {}
         }
+        self.follow_lyrics();
         if let Some(g) = &mut self.gpu
             && g.resized
         {
@@ -621,6 +744,16 @@ impl App {
             let icon = [1.0, if self.playing { 3.0 } else { 2.0 }, 4.0][i];
             info.push([s / 2.0, 1.0, icon, self.hover[i].x.clamp(0.0, 1.0)]);
         }
+        // Where each draw can change a pixel: the glass with its shadow (gone 110 px out), the
+        // bar, the panel's text, the whole window. Scissored to that, the rest isn't shaded.
+        let around = |rs: &[[f32; 4]], m: f32| {
+            let x0 = rs.iter().map(|r| r[0]).fold(f32::MAX, f32::min) - m;
+            let y0 = rs.iter().map(|r| r[1]).fold(f32::MAX, f32::min) - m;
+            let x1 = rs.iter().map(|r| r[0] + r[2]).fold(f32::MIN, f32::max) + m;
+            let y1 = rs.iter().map(|r| r[1] + r[3]).fold(f32::MIN, f32::max) + m;
+            [x0, y0, x1, y1]
+        };
+        let (glass0, glass1, on_bar, on_panel, whole) = (around(&rects[..2], 120.0), around(&rects[2..], 120.0), around(&[bar], 0.0), around(&[self.rect], 0.0), [0.0, 0.0, sw, sh]);
         rects.resize(8, [0.0; 4]);
         info.resize(8, [0.0, -1.0, 0.0, 0.0]);
         u.extend(rects.into_iter().flatten());
@@ -642,7 +775,7 @@ impl App {
         };
         let view = frame.texture.create_view(&Default::default());
         let mut enc = g.device.create_command_encoder(&Default::default());
-        let mut pass = |target: &wgpu::TextureView, bind: &wgpu::BindGroup, draws: &[(&wgpu::RenderPipeline, u32)]| {
+        let mut pass = |target: &wgpu::TextureView, bind: &wgpu::BindGroup, draws: &[(&wgpu::RenderPipeline, u32, [f32; 4])]| {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -654,23 +787,48 @@ impl App {
                 ..Default::default()
             });
             pass.set_bind_group(0, bind, &[]);
-            for (p, layer) in draws {
+            for (p, layer, [x0, y0, x1, y1]) in draws {
+                let (x0, y0) = (x0.max(0.0) as u32, y0.max(0.0) as u32);
+                let (x1, y1) = (x1.min(sw).ceil() as u32, y1.min(sh).ceil() as u32);
+                if x1 <= x0 || y1 <= y0 {
+                    continue;
+                }
+                pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
                 pass.set_pipeline(p);
                 pass.draw(0..3, *layer..*layer + 1);
             }
         };
-        pass(&g.targets[0], &g.binds[0], &[(&g.scene, 0)]);
-        pass(&g.targets[1], &g.binds[1], &[(&g.copy, 0), (&g.glass, 0), (&g.bar, 0)]);
-        pass(&view, &g.binds[2], &[(&g.copy, 0), (&g.glass, 1), (&g.text, 0)]);
+        pass(&g.targets[0], &g.binds[0], &[(&g.scene, 0, whole)]);
+        pass(&g.targets[1], &g.binds[1], &[(&g.copy, 0, whole), (&g.glass, 0, glass0), (&g.bar, 0, on_bar)]);
+        pass(&view, &g.binds[2], &[(&g.copy, 0, whole), (&g.glass, 1, glass1), (&g.text, 0, on_panel)]);
         g.queue.submit([enc.finish()]);
         let t1 = Instant::now();
         g.queue.present(frame);
         trace(format_args!("frame {:.1} ms, present {:.1} ms", t1.duration_since(t0).as_secs_f64() * 1e3, t1.elapsed().as_secs_f64() * 1e3));
+        if let Some((start, frames)) = bench() {
+            *frames += 1;
+            if start.elapsed().as_secs() >= 5 {
+                println!("bench: {:.0} frames/s at {}x{}", *frames as f64 / start.elapsed().as_secs_f64(), g.config.width, g.config.height);
+                std::process::exit(0);
+            }
+            g.window.request_redraw();
+        }
         // Keep drawing while a spring is still moving.
         if self.hover.iter().enumerate().any(|(i, s)| s.moving(if over == Some(i) { 1.0 } else { 0.0 })) {
             g.window.request_redraw();
         }
     }
+}
+
+/// `RYM_ENGINE_BENCH=1`: maximized, draws without pause for 5 seconds, prints frames per second, quits.
+fn bench() -> Option<&'static mut (Instant, u64)> {
+    static mut B: Option<(Instant, u64)> = None;
+    if std::env::var_os("RYM_ENGINE_BENCH").is_none() {
+        return None;
+    }
+    // Only the event loop's thread draws.
+    #[allow(static_mut_refs)]
+    unsafe { Some(B.get_or_insert_with(|| (Instant::now(), 0))) }
 }
 
 /// `RYM_ENGINE_TRACE=1`: timings on stderr.
@@ -692,6 +850,13 @@ fn main() {
     let mut tracks = rymplayer::recent::tracks();
     tracks.truncate(100);
     let audio = rymplayer::audio::Audio::new().map_err(|e| eprintln!("no sound: {e}")).ok();
+    // RyM's own sound: its last volume, speed and EQ.
+    let config = rymplayer::config::Config::load();
+    rymplayer::fx::set(config.fx());
+    if let Some(a) = &audio {
+        a.set_volume(rymplayer::session::load().map_or(0.8, |s| s.volume).clamp(0.0, 1.0));
+        a.set_speed(config.speed);
+    }
     let (tx, rx) = mpsc::channel();
     let el = EventLoop::new().unwrap();
     let mut app = App {
@@ -718,6 +883,9 @@ fn main() {
         last: Instant::now(),
         gap: std::time::Duration::from_secs(1) / 60,
         due: None,
+        lyrics: Vec::new(),
+        line: None,
+        query: String::new(),
     };
     el.run_app(&mut app).unwrap();
 }

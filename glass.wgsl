@@ -168,24 +168,31 @@ fn fs_glass(v: V) -> @location(0) vec4f {
     let d = sd(p, v.layer);
     // Outside: a soft shadow below the glass.
     if (d > 0.5) {
+        // The shadow is gone (under 1/255) this far out.
+        if (d > 110.0) {
+            return vec4f(0.0);
+        }
         let ds = sd(p - vec2f(0.0, 10.0), v.layer);
         let a = 0.28 * exp(-max(ds, 0.0) / 18.0);
         return vec4f(0.0, 0.0, 0.0, a);
     }
-    // Outward normal from the distance field's slope.
-    let n = normalize(vec2f(sd(p + vec2f(1.0, 0.0), v.layer) - sd(p - vec2f(1.0, 0.0), v.layer),
-                            sd(p + vec2f(0.0, 1.0), v.layer) - sd(p - vec2f(0.0, 1.0), v.layer)) + vec2f(1e-5));
     let depth = -d;
+    // Outward normal from the distance field's slope; only the bevel and the rim use it.
+    var n = vec2f(0.0);
+    if (depth < max(u.band, 3.0)) {
+        n = normalize(vec2f(sd(p + vec2f(1.0, 0.0), v.layer) - sd(p - vec2f(1.0, 0.0), v.layer),
+                            sd(p + vec2f(0.0, 1.0), v.layer) - sd(p - vec2f(0.0, 1.0), v.layer)) + vec2f(1e-5));
+    }
     // A quarter-circle bevel: 1 right at the rim, falling to 0 at the end of the curve.
     let t = clamp(depth / u.band, 0.0, 1.0);
     let curve = 1.0 - sqrt(max(1.0 - (1.0 - t) * (1.0 - t), 0.0));
     // Pull what's behind from further inside (against the outward normal).
     let shift = -n * curve * u.bend;
-    var col = vec3f(
-        blurred(p + shift * (1.0 + u.disp), u.blur).r,
-        blurred(p + shift, u.blur).g,
-        blurred(p + shift * (1.0 - u.disp), u.blur).b,
-    );
+    // Colours split only where the bevel bends; inside it one blur serves all three.
+    var col = blurred(p + shift, u.blur);
+    if (curve > 0.0) {
+        col = vec3f(blurred(p + shift * (1.0 + u.disp), u.blur).r, col.g, blurred(p + shift * (1.0 - u.disp), u.blur).b);
+    }
     col = mix(col, vec3f(1.0), 0.06);
     // The rim catches light from the top-left, and a little all round.
     let lit = max(dot(n, normalize(vec2f(-1.0, -1.0))), 0.0);
