@@ -67,7 +67,8 @@ pub struct Ui {
 }
 
 impl Ui {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Ui {
+    /// `picture`: the cover, for [`Ui::picture`].
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, picture: &wgpu::TextureView) -> Ui {
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("glyph atlas"),
             size: wgpu::Extent3d { width: ATLAS, height: ATLAS, depth_or_array_layers: 1 },
@@ -87,6 +88,7 @@ impl Ui {
                 entry(0, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
                 entry(1, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                entry(3, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
             ],
         });
         let view = atlas.create_view(&Default::default());
@@ -98,6 +100,7 @@ impl Ui {
                     wgpu::BindGroupEntry { binding: 0, resource: screen[i].as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(picture) },
                 ],
             })
         });
@@ -179,6 +182,15 @@ impl Ui {
 
     pub fn rect(&mut self, r: [f32; 4], radius: f32, color: [f32; 4]) {
         self.push(r, [0.0; 4], color, [radius, 0.0, 0.0, 0.0]);
+    }
+
+    /// The cover in a rounded rectangle, its middle cropped to fill it. `size`: the cover's
+    /// pixels.
+    pub fn picture(&mut self, r: [f32; 4], radius: f32, size: [f32; 2]) {
+        // Crop the longer side so the picture fills `r` without stretching.
+        let (fx, fy) = ((r[2] / r[3]) / (size[0] / size[1]), (r[3] / r[2]) / (size[1] / size[0]));
+        let (w, h) = if fx < 1.0 { (fx, 1.0) } else { (1.0, fy) };
+        self.push(r, [(1.0 - w) / 2.0, (1.0 - h) / 2.0, (1.0 + w) / 2.0, (1.0 + h) / 2.0], [1.0; 4], [radius, 2.0, 0.0, 0.0]);
     }
 
     pub fn border(&mut self, r: [f32; 4], radius: f32, width: f32, color: [f32; 4]) {

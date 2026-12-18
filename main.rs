@@ -338,7 +338,7 @@ enum Got {
     /// Tagged with the shelf that asked, so a late answer for another shelf is dropped.
     List(Shelf, anyhow::Result<Vec<Track>>),
     Playlists(Shelf, anyhow::Result<Vec<rymplayer::api::Playlist>>),
-    Cover(u64, image::RgbaImage),
+    Cover(u64, image::RgbaImage, image::RgbaImage),
     Lyrics(u64, Vec<(f32, String)>),
     Found(anyhow::Result<Vec<Track>>),
     /// The theme file changed: its text.
@@ -348,12 +348,17 @@ enum Got {
 }
 
 /// Song `i`'s cover, as big as the scene's picture (the stream's thumbnail service sends 544 px).
-async fn cover(t: &Track, size: (u32, u32)) -> Option<image::RgbaImage> {
+async fn cover(t: &Track, size: (u32, u32)) -> Option<(image::RgbaImage, image::RgbaImage)> {
     let url = rymplayer::api::thumb_sized(t.thumb.as_deref()?, 544);
     let bytes = reqwest::get(url).await.ok()?.bytes().await.ok()?;
-    // Cropped to the picture's shape, not squashed into it.
-    Some(image::load_from_memory(&bytes).ok()?.resize_to_fill(size.0, size.1, image::imageops::FilterType::Triangle).to_rgba8())
+    let img = image::load_from_memory(&bytes).ok()?;
+    // Cropped to the picture's shape, not squashed into it; and whole, square, for the UI.
+    let wide = img.resize_to_fill(size.0, size.1, image::imageops::FilterType::Triangle).to_rgba8();
+    Some((wide, img.resize_to_fill(COVER, COVER, image::imageops::FilterType::Triangle).to_rgba8()))
 }
+
+/// The square cover's side, in pixels (YouTube's thumbnails come 544 px).
+const COVER: u32 = 544;
 
 /// The bar's text for song `i`: its name, and under it the artist ("artist · name" in SONGS).
 /// Always the same size, so a new song is written into the same texture.
@@ -399,8 +404,8 @@ impl App {
         let cover_tx = tx.clone();
         let cover_t = t.clone();
         self.rt.spawn(async move {
-            if let Some(c) = cover(&cover_t, size).await {
-                let _ = cover_tx.send(Got::Cover(i, c));
+            if let Some((c, square)) = cover(&cover_t, size).await {
+                let _ = cover_tx.send(Got::Cover(i, c, square));
             }
         });
         self.lyrics.clear();
@@ -597,7 +602,7 @@ impl App {
         ui.layer = ui::CONTENT;
         ui.shift = [self.content_off[0] + self.page_in.x * 80.0 * k, self.content_off[1]];
         ui.fade = (1.0 - self.page_in.x).clamp(0.0, 1.0);
-        if self.roles().is_some() {
+        if self.roles().is_some() && self.page != Page::Playing {
             ui.text(fonts, self.page.name(), 48.0 * k, 26.0 * k, 40.0, [1.0; 4], page_w - 96.0 * k);
         }
         match self.page {
@@ -721,19 +726,30 @@ impl App {
             let w = ui.measure(fonts, text, size)[0];
             ui.text(fonts, text, ((sw - w) / 2.0).max(16.0 * k), y, size, [1.0, 1.0, 1.0, a], sw - 32.0 * k);
         };
-        centred(ui, &title, 76.0 * k, 34.0, 1.0);
-        centred(ui, &artist, 124.0 * k, 20.0, 0.7);
+        // Expressive: the cover big over the name, like RyM's now playing.
+        let top = if self.style == EXPRESSIVE {
+            let side = (sh * 0.36).clamp(120.0 * k, 300.0 * k);
+            let pic = [COVER as f32; 2];
+            ui.picture([(sw - side) / 2.0, 28.0 * k, side, side], 28.0 * k, pic);
+            side + 20.0 * k
+        } else {
+            0.0
+        };
+        centred(ui, &title, 76.0 * k + top - if top > 0.0 { 48.0 * k } else { 0.0 }, 34.0, 1.0);
+        centred(ui, &artist, 124.0 * k + top - if top > 0.0 { 48.0 * k } else { 0.0 }, 20.0, 0.7);
         if self.lyrics.is_empty() {
-            centred(ui, "ماكو كلمات متزامنة لهالأغنية", sh * 0.45, 22.0, 0.6);
+            centred(ui, "ماكو كلمات متزامنة لهالأغنية", (sh * 0.45).max(top + 120.0 * k), 22.0, 0.6);
             return;
         }
         let now = self.lyrics.iter().rposition(|(t, _)| *t <= self.at);
         let line = 48.0 * k;
-        let middle = sh * 0.5;
+        // The lyrics start under the name (and the cover, when it's shown).
+        let first = 170.0 * k + (top - 48.0 * k).max(0.0);
+        let middle = (sh * 0.5).max(first + 2.0 * line);
         for (i, (_, text)) in self.lyrics.iter().enumerate() {
             let off = i as f32 - now.map_or(-1.0, |n| n as f32);
             let y = middle + off * line;
-            if y < 170.0 * k || y > sh - 140.0 * k {
+            if y < first || y > sh - if top > 0.0 { 40.0 } else { 140.0 } * k {
                 continue;
             }
             let lit = Some(i) == now;
@@ -845,8 +861,11 @@ impl App {
         let now = &names[self.song % names.len()];
         let (artist, title) = now.split_once(" · ").unwrap_or(("", now));
         let tw = bar[2] * 0.3;
-        ui.text(fonts, title, bar[0] + 28.0 * k, bar[1] + 20.0 * k, 16.0, rgba(r.on_surface, 1.0), tw);
-        ui.text(fonts, artist, bar[0] + 28.0 * k, bar[1] + 46.0 * k, 13.0, rgba(r.on_surface_variant, 1.0), tw);
+        let pic = [COVER as f32; 2];
+        ui.picture([bar[0] + 14.0 * k, bar[1] + 14.0 * k, 56.0 * k, 56.0 * k], 14.0 * k, pic);
+        let tx = bar[0] + 84.0 * k;
+        ui.text(fonts, title, tx, bar[1] + 20.0 * k, 16.0, rgba(r.on_surface, 1.0), tw - 70.0 * k);
+        ui.text(fonts, artist, tx, bar[1] + 46.0 * k, 13.0, rgba(r.on_surface_variant, 1.0), tw - 70.0 * k);
         let (cx, cy) = (sw / 2.0, bar[1] + 36.0 * k);
         let buttons = [
             ([cx - 37.0 * k - 12.0 * k - 54.0 * k, cy - 21.0 * k, 54.0 * k, 42.0 * k], 16.0 * k, r.secondary_container, r.on_secondary_container, "⏮"),
@@ -1155,8 +1174,8 @@ impl ApplicationHandler for App {
         let views = [
             tex(pw, ph, wgpu::TextureFormat::Rgba8UnormSrgb, &self.picture),
             tex(tw, th, wgpu::TextureFormat::Rgba8Unorm, &txt),
-            // shortcut: binding 4 held the old list texture; unused now, drop it with the next layout change.
-            tex(1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0; 4]),
+            // The cover, square, for the UI layer (the glass shader's binding 4 doesn't read it).
+            tex(COVER, COVER, wgpu::TextureFormat::Rgba8UnormSrgb, &image::imageops::resize(&self.picture, COVER, COVER, image::imageops::FilterType::Triangle)),
             tex(1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0; 4]),
             tex(nw, nh, wgpu::TextureFormat::Rgba8Unorm, &now),
         ];
@@ -1233,7 +1252,7 @@ impl ApplicationHandler for App {
         };
         g.fit();
         let window = g.window.clone();
-        self.ui = Some(ui::Ui::new(&g.device, g.config.format));
+        self.ui = Some(ui::Ui::new(&g.device, g.config.format, &g.views[2]));
         self.gpu = Some(g);
         self.start_media(&window);
         self.title();
@@ -1427,16 +1446,18 @@ impl App {
                         _ => {}
                     }
                 }
-                Got::Cover(t, img) if t == self.ticket => {
+                Got::Cover(t, img, square) if t == self.ticket => {
                     self.tint = average(&img);
                     if let Some(g) = &self.gpu {
-                        let (w, h) = img.dimensions();
-                        g.queue.write_texture(
-                            wgpu::TexelCopyTextureInfo { texture: g.views[0].texture(), mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                            &img,
-                            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
-                            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                        );
+                        for (view, img) in [(&g.views[0], &img), (&g.views[2], &square)] {
+                            let (w, h) = img.dimensions();
+                            g.queue.write_texture(
+                                wgpu::TexelCopyTextureInfo { texture: view.texture(), mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                                img,
+                                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+                                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                            );
+                        }
                     }
                 }
                 Got::Lyrics(t, l) if t == self.ticket => self.lyrics = l,

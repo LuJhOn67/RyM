@@ -9,12 +9,13 @@ struct Screen {
 @group(0) @binding(0) var<uniform> screen: Screen;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
+@group(0) @binding(3) var picture: texture_2d<f32>;
 
 struct Quad {
     @location(0) rect: vec4f,  // x, y, width, height in pixels
     @location(1) uv: vec4f,    // a letter's place in the atlas, 0 to 1 (u0, v0, u1, v1)
     @location(2) color: vec4f, // straight alpha
-    @location(3) extra: vec4f, // corner radius, kind (0 shape, 1 letter), border width, 0
+    @location(3) extra: vec4f, // corner radius, kind (0 shape, 1 letter, 2 the cover), border width, 0
 };
 
 struct V {
@@ -43,6 +44,12 @@ fn rounded(p: vec2f, size: vec2f, r: f32) -> f32 {
 @fragment
 fn fs(v: V) -> @location(0) vec4f {
     var a: f32;
+    if (v.extra.y > 1.5) {
+        // The cover, in a rounded shape.
+        let d = rounded(v.local, v.rect.zw, min(v.extra.x, min(v.rect.z, v.rect.w) * 0.5));
+        let al = clamp(0.5 - d, 0.0, 1.0) * v.color.a;
+        return vec4f(textureSampleLevel(picture, samp, v.uv, 0.0).rgb * al, al);
+    }
     if (v.extra.y > 0.5) {
         a = textureSampleLevel(atlas, samp, v.uv, 0.0).r;
     } else {
