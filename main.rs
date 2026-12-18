@@ -206,6 +206,13 @@ struct App {
     list_first: Option<usize>,
     /// The window's size when it was last closed (logical pixels).
     window_size: [f32; 2],
+    /// Windows' media controls, and what they were last told (opening, playing).
+    media: Option<souvlaki::MediaControls>,
+    media_told: Option<(u64, bool)>,
+    /// Wakes the event loop from other threads.
+    wake: Option<winit::event_loop::EventLoopProxy<()>>,
+    /// Songs (rows of the list) to play next, in order: right-click adds one.
+    queue: Vec<usize>,
 }
 
 /// Tab cycles through these.
@@ -257,6 +264,8 @@ enum Got {
     Found(anyhow::Result<Vec<Track>>),
     /// The theme file changed: its text.
     Theme(String),
+    /// A media key, or a button in Windows' media overlay.
+    Media(souvlaki::MediaControlEvent),
 }
 
 /// Song `i`'s cover, as big as the scene's picture (the stream's thumbnail service sends 544 px).
@@ -327,10 +336,22 @@ impl App {
         });
     }
 
+    /// The next song: the queue's first, else the one after this.
+    fn next(&mut self) {
+        match self.queue.first() {
+            Some(&to) => {
+                self.queue.remove(0);
+                self.skip(to as isize - self.song as isize);
+            }
+            None => self.skip(1),
+        }
+    }
+
     /// Back or forward `by` songs: the bar shows it, from its start.
     fn skip(&mut self, by: isize) {
         let names = self.names();
         self.song = (self.song as isize + by).rem_euclid(names.len() as isize) as usize;
+        self.title();
         self.ticket += 1;
         self.at = 0.0;
         if self.playing {
@@ -484,10 +505,76 @@ impl App {
         self.saved = text;
     }
 
+    /// The song row under the pointer (rows as `draw_rows` lays them out), not under the panel.
+    fn row_at(&self, k: f32) -> Option<usize> {
+        let [mx, my] = self.mouse;
+        let [x, y, w, h] = self.rect;
+        let on_panel = mx >= x && my >= y && mx <= x + w && my <= y + h;
+        let row = ((my - 40.0 + self.scroll) / (52.0 * k)).floor();
+        (!on_panel && mx >= 60.0 && mx <= 60.0 + 520.0 * k && row >= 0.0 && (row as usize) < self.tracks.len()).then_some(row as usize)
+    }
+
+    /// Play or pause.
+    fn toggle(&mut self) {
+        self.playing = !self.playing;
+        match &self.audio {
+            Some(a) if a.is_loaded() => a.toggle(),
+            _ if self.playing => self.open(),
+            _ => {}
+        }
+        if let Some(g) = &self.gpu {
+            g.window.request_redraw();
+        }
+    }
+
+    /// Windows' media keys and overlay, tied to this window.
+    fn start_media(&mut self, window: &Window) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let hwnd = match window.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get() as *mut std::ffi::c_void),
+            _ => None,
+        };
+        let config = souvlaki::PlatformConfig { display_name: "RyM Engine", dbus_name: "rym_engine", hwnd };
+        let Ok(mut controls) = souvlaki::MediaControls::new(config) else { return };
+        let (tx, wake) = (self.tx.clone(), self.wake.clone());
+        let attached = controls.attach(move |e| {
+            let _ = tx.send(Got::Media(e));
+            if let Some(w) = &wake {
+                let _ = w.send_event(());
+            }
+        });
+        if attached.is_ok() {
+            self.media = Some(controls);
+        }
+    }
+
+    /// Tells Windows' media overlay the song and whether it plays, when either changed.
+    fn tell_media(&mut self) {
+        let now = (self.ticket, self.playing);
+        if self.media_told == Some(now) {
+            return;
+        }
+        self.media_told = Some(now);
+        let t = self.tracks.get(self.song);
+        let cover = t.and_then(|t| t.thumb.as_deref()).map(|u| rymplayer::api::thumb_sized(u, 544));
+        let length = std::time::Duration::from_secs_f32(self.length());
+        let Some(m) = &mut self.media else { return };
+        let _ = m.set_metadata(souvlaki::MediaMetadata {
+            title: t.map(|t| t.title.as_str()),
+            artist: t.map(|t| t.artist.as_str()),
+            album: None,
+            cover_url: cover.as_deref(),
+            duration: Some(length),
+        });
+        let progress = Some(souvlaki::MediaPosition(std::time::Duration::from_secs_f32(self.at)));
+        let _ = m.set_playback(if self.playing { souvlaki::MediaPlayback::Playing { progress } } else { souvlaki::MediaPlayback::Paused { progress } });
+    }
+
     fn title(&self) {
         if let Some(g) = &self.gpu {
             let volume = self.audio.as_ref().map_or(0.0, |a| a.volume() * 100.0);
-            g.window.set_title(&format!("RyM Engine · {} (Tab) · blur {:.0}px · bend {:.0}px · volume {volume:.0}%", STYLES[self.style], self.blur, self.bend));
+            let queued = if self.queue.is_empty() { String::new() } else { format!(" · {} queued", self.queue.len()) };
+            g.window.set_title(&format!("RyM Engine · {} (Tab) · blur {:.0}px · bend {:.0}px · volume {volume:.0}%{queued}", STYLES[self.style], self.blur, self.bend));
         }
     }
 
@@ -676,7 +763,9 @@ impl ApplicationHandler for App {
             bg_size: [pw as f32, ph as f32],
         };
         g.fit();
+        let window = g.window.clone();
         self.gpu = Some(g);
+        self.start_media(&window);
         self.title();
     }
 
@@ -714,6 +803,14 @@ impl ApplicationHandler for App {
                 }
                 g.window.request_redraw();
             }
+            // Right-click on a song: it plays next (after the ones queued before it).
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
+                let k = g.window.scale_factor() as f32;
+                if let Some(row) = self.row_at(k) {
+                    self.queue.push(row);
+                    self.title();
+                }
+            }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 let Some(g) = &self.gpu else { return };
                 if state == ElementState::Pressed
@@ -721,18 +818,8 @@ impl ApplicationHandler for App {
                 {
                     match b {
                         0 => self.skip(-1),
-                        2 => self.skip(1),
-                        _ => {
-                            self.playing = !self.playing;
-                            match &self.audio {
-                                Some(a) if a.is_loaded() => a.toggle(),
-                                _ if self.playing => self.open(),
-                                _ => {}
-                            }
-                            if let Some(g) = &self.gpu {
-                                g.window.request_redraw();
-                            }
-                        }
+                        2 => self.next(),
+                        _ => self.toggle(),
                     }
                     return;
                 }
@@ -741,8 +828,8 @@ impl ApplicationHandler for App {
                 let inside = mx >= x && my >= y && mx <= x + w && my <= y + h;
                 // A click on a song in the list (rows as `resumed` lays them out) plays it.
                 let k = g.window.scale_factor() as f32;
-                let row = ((my - 40.0 + self.scroll) / (52.0 * k)).floor();
-                if state == ElementState::Pressed && !inside && !self.tracks.is_empty() && mx >= 60.0 && mx <= 60.0 + 520.0 * k && row >= 0.0 && (row as usize) < self.tracks.len() {
+                let row = self.row_at(k);
+                if state == ElementState::Pressed && let Some(row) = row {
                     self.playing = true;
                     self.skip(row as isize - self.song as isize);
                     return;
@@ -863,11 +950,28 @@ impl App {
                     }
                 }
                 Got::Lyrics(t, l) if t == self.ticket => self.lyrics = l,
+                Got::Media(key) => {
+                    use souvlaki::MediaControlEvent as K;
+                    match key {
+                        K::Toggle => self.toggle(),
+                        K::Play if !self.playing => self.toggle(),
+                        K::Pause | K::Stop if self.playing => self.toggle(),
+                        K::Next => self.next(),
+                        K::Previous => self.skip(-1),
+                        K::SetPosition(souvlaki::MediaPosition(at)) => {
+                            if let Some(a) = &self.audio {
+                                a.seek(at.as_secs_f32());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 Got::Theme(text) if text != self.saved => {
                     self.apply_theme(&text);
                     self.title();
                 }
                 Got::Found(Ok(found)) if !found.is_empty() => {
+                    self.queue.clear();
                     self.tracks = found;
                     self.scroll = 0.0;
                     self.relist();
@@ -888,18 +992,19 @@ impl App {
                 a.tick();
                 self.at = a.position();
                 if a.finished() {
-                    self.skip(1);
+                    self.next();
                 }
             }
             _ if self.playing && self.tracks.is_empty() => {
                 self.at += real;
                 if self.at >= SONG_SECS {
-                    self.skip(1);
+                    self.next();
                 }
             }
             _ => {}
         }
         self.follow_lyrics();
+        self.tell_media();
         if let Some(g) = &mut self.gpu
             && g.resized
         {
@@ -1082,11 +1187,16 @@ fn main() {
         saved: String::new(),
         list_first: None,
         window_size: [1100.0, 720.0],
+        media: None,
+        media_told: None,
+        wake: None,
+        queue: Vec::new(),
     };
     match std::fs::read_to_string(theme_path()) {
         Ok(text) => app.apply_theme(&text),
         Err(_) => app.save_theme(),
     }
+    app.wake = Some(el.create_proxy());
     watch_theme(app.tx.clone(), el.create_proxy());
     el.run_app(&mut app).unwrap();
 }
