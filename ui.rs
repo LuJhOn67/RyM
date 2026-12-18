@@ -14,6 +14,10 @@ const ATLAS: u32 = 2048;
 /// One quad: rect, uv, color, extra, clip (see ui.wgsl).
 type Quad = [f32; 20];
 
+/// The small covers' atlas: `THUMBS` x `THUMBS` tiles of `THUMB` pixels.
+pub const THUMB: u32 = 64;
+const THUMBS: u32 = 32;
+
 /// No clip: the whole window and more.
 const NO_CLIP: [f32; 4] = [-1e9, -1e9, 2e9, 2e9];
 
@@ -37,6 +41,11 @@ pub struct Ui {
     bind: [wgpu::BindGroup; 2],
     screen: [wgpu::Buffer; 2],
     atlas: wgpu::Texture,
+    /// The songs' small covers, one tile each; which song is in which tile, and the next
+    /// tile to fill (round and round: the oldest goes first).
+    thumbs: wgpu::Texture,
+    thumb_of: HashMap<String, u32>,
+    next_thumb: u32,
     buf: [wgpu::Buffer; 2],
     cap: [usize; 2],
     quads: [Vec<Quad>; 2],
@@ -95,8 +104,20 @@ impl Ui {
                 entry(1, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
                 entry(3, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+                entry(4, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
             ],
         });
+        let thumbs = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("small covers"),
+            size: wgpu::Extent3d { width: THUMB * THUMBS, height: THUMB * THUMBS, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let thumbs_view = thumbs.create_view(&Default::default());
         let view = atlas.create_view(&Default::default());
         let bind = [0, 1].map(|i| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -107,6 +128,7 @@ impl Ui {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(picture) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&thumbs_view) },
                 ],
             })
         });
@@ -141,6 +163,9 @@ impl Ui {
             bind,
             screen,
             atlas,
+            thumbs,
+            thumb_of: HashMap::new(),
+            next_thumb: 0,
             buf,
             cap,
             quads: [Vec::new(), Vec::new()],
@@ -199,6 +224,41 @@ impl Ui {
         let (fx, fy) = ((r[2] / r[3]) / (size[0] / size[1]), (r[3] / r[2]) / (size[1] / size[0]));
         let (w, h) = if fx < 1.0 { (fx, 1.0) } else { (1.0, fy) };
         self.push(r, [(1.0 - w) / 2.0, (1.0 - h) / 2.0, (1.0 + w) / 2.0, (1.0 + h) / 2.0], [1.0; 4], [radius, 2.0, 0.0, 0.0]);
+    }
+
+    /// Whether song `id`'s small cover is in the atlas.
+    pub fn has_thumb(&self, id: &str) -> bool {
+        self.thumb_of.contains_key(id)
+    }
+
+    /// Puts song `id`'s small cover (`THUMB` x `THUMB`, RGBA) into the next tile, in place
+    /// of the oldest one; returns the song whose cover that was, if any.
+    pub fn put_thumb(&mut self, queue: &wgpu::Queue, id: String, px: &[u8]) -> Option<String> {
+        let tile = self.next_thumb;
+        self.next_thumb = (tile + 1) % (THUMBS * THUMBS);
+        let gone = self.thumb_of.iter().find(|(_, t)| **t == tile).map(|(id, _)| id.clone());
+        if let Some(g) = &gone {
+            self.thumb_of.remove(g);
+        }
+        let (x, y) = (tile % THUMBS * THUMB, tile / THUMBS * THUMB);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &self.thumbs, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
+            px,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(THUMB * 4), rows_per_image: Some(THUMB) },
+            wgpu::Extent3d { width: THUMB, height: THUMB, depth_or_array_layers: 1 },
+        );
+        self.thumb_of.insert(id, tile);
+        gone
+    }
+
+    /// Song `id`'s small cover in a rounded rectangle; nothing if it isn't in yet.
+    pub fn thumb(&mut self, r: [f32; 4], radius: f32, id: &str) {
+        let Some(&tile) = self.thumb_of.get(id) else { return };
+        let n = THUMBS as f32;
+        let (u, v) = ((tile % THUMBS) as f32 / n, (tile / THUMBS) as f32 / n);
+        // Half a pixel in from the tile's edge, so the neighbours don't bleed in.
+        let e = 0.5 / (THUMB * THUMBS) as f32;
+        self.push(r, [u + e, v + e, u + 1.0 / n - e, v + 1.0 / n - e], [1.0; 4], [radius, 3.0, 0.0, 0.0]);
     }
 
     pub fn border(&mut self, r: [f32; 4], radius: f32, width: f32, color: [f32; 4]) {

@@ -216,6 +216,8 @@ struct App {
     content_off: [f32; 2],
     /// The page's room in the window: the card when expressive, else the whole window.
     page_rect: [f32; 4],
+    /// Songs whose small cover was asked for (once each).
+    thumbs_asked: std::collections::HashSet<String>,
     /// The window's size when it was last closed (logical pixels).
     window_size: [f32; 2],
     /// Windows' media controls, and what they were last told (opening, playing).
@@ -341,6 +343,8 @@ enum Got {
     List(Shelf, anyhow::Result<Vec<Track>>),
     Playlists(Shelf, anyhow::Result<Vec<rymplayer::api::Playlist>>),
     Cover(u64, image::RgbaImage, image::RgbaImage),
+    /// A song's small cover for the list (`None`: it couldn't be had).
+    Thumb(String, Option<Vec<u8>>),
     Lyrics(u64, Vec<(f32, String)>),
     Found(anyhow::Result<Vec<Track>>),
     /// The theme file changed: its text.
@@ -357,6 +361,14 @@ async fn cover(t: &Track, size: (u32, u32)) -> Option<(image::RgbaImage, image::
     // Cropped to the picture's shape, not squashed into it; and whole, square, for the UI.
     let wide = img.resize_to_fill(size.0, size.1, image::imageops::FilterType::Triangle).to_rgba8();
     Some((wide, img.resize_to_fill(COVER, COVER, image::imageops::FilterType::Triangle).to_rgba8()))
+}
+
+/// Song `t`'s small cover for the list: `ui::THUMB` square, RGBA. None if it can't be had.
+async fn small_cover(t: &Track) -> Option<Vec<u8>> {
+    let url = rymplayer::api::thumb_sized(t.thumb.as_deref()?, 120);
+    let bytes = reqwest::get(url).await.ok()?.bytes().await.ok()?;
+    let img = image::load_from_memory(&bytes).ok()?;
+    Some(img.resize_to_fill(ui::THUMB, ui::THUMB, image::imageops::FilterType::Triangle).to_rgba8().into_raw())
 }
 
 /// The square cover's side, in pixels (YouTube's thumbnails come 544 px).
@@ -713,8 +725,19 @@ impl App {
             } else if hover == Some(i) {
                 ui.rect(r, 12.0 * k, [1.0, 1.0, 1.0, 0.07]);
             }
+            // The song's small cover at the row's start; asked for the first time it's seen.
+            let mut tx = 64.0 * k;
+            if let Some(t) = self.tracks.get(i) {
+                if ui.has_thumb(&t.video_id) {
+                    ui.thumb([60.0 * k, top + 6.0 * k, 40.0 * k, 40.0 * k], 8.0 * k, &t.video_id);
+                } else if t.thumb.is_some() && self.thumbs_asked.insert(t.video_id.clone()) {
+                    let t = t.clone();
+                    self.ask(async move { Got::Thumb(t.video_id.clone(), small_cover(&t).await) });
+                }
+                tx = 112.0 * k;
+            }
             let th = ui.measure(fonts, &names[i], 22.0)[1];
-            ui.text(fonts, &names[i], 64.0 * k, top + (row - th) / 2.0, 22.0, [1.0; 4], 520.0 * k);
+            ui.text(fonts, &names[i], tx, top + (row - th) / 2.0, 22.0, [1.0; 4], 520.0 * k - (tx - 64.0 * k));
             if let Some(n) = self.queue.iter().position(|&q| q == i) {
                 let tag = format!("{}", n + 1);
                 ui.rect([r[0] + r[2] - 40.0 * k, top + 14.0 * k, 28.0 * k, 24.0 * k], 12.0 * k, [1.0, 1.0, 1.0, 0.25]);
@@ -1470,6 +1493,14 @@ impl App {
                     }
                 }
                 Got::Lyrics(t, l) if t == self.ticket => self.lyrics = l,
+                Got::Thumb(id, Some(px)) => {
+                    if let (Some(ui), Some(g)) = (&mut self.ui, &self.gpu) {
+                        // A cover pushed out can be asked for again when its row shows.
+                        if let Some(gone) = ui.put_thumb(&g.queue, id, &px) {
+                            self.thumbs_asked.remove(&gone);
+                        }
+                    }
+                }
                 Got::Media(key) => {
                     use souvlaki::MediaControlEvent as K;
                     match key {
@@ -1750,6 +1781,7 @@ fn main() {
         theme_moved: false,
         content_off: [0.0, 0.0],
         page_rect: [0.0; 4],
+        thumbs_asked: Default::default(),
         window_size: [1100.0, 720.0],
         media: None,
         media_told: None,
