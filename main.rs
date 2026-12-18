@@ -241,12 +241,16 @@ impl App {
         if let Some(a) = &mut self.audio {
             a.stop();
         }
+        // The cover comes in while the song still opens (a stream can take seconds).
+        let cover_tx = tx.clone();
+        let cover_t = t.clone();
         self.rt.spawn(async move {
-            let song = rymplayer::stream::open_track(t.clone()).await;
-            let _ = tx.send(Got::Song(i, song));
-            if let Some(c) = cover(&t, size).await {
-                let _ = tx.send(Got::Cover(i, c));
+            if let Some(c) = cover(&cover_t, size).await {
+                let _ = cover_tx.send(Got::Cover(i, c));
             }
+        });
+        self.rt.spawn(async move {
+            let _ = tx.send(Got::Song(i, rymplayer::stream::open_track(t).await));
         });
     }
 
