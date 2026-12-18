@@ -34,7 +34,6 @@ struct U {
 @group(0) @binding(1) var bgt: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var txt: texture_2d<f32>;
-@group(0) @binding(4) var list: texture_2d<f32>;
 @group(0) @binding(5) var under_t: texture_2d<f32>;
 @group(0) @binding(6) var bartxt: texture_2d<f32>;
 
@@ -63,15 +62,8 @@ fn picture(p: vec2f) -> vec3f {
 @fragment
 fn fs_scene(v: V) -> @location(0) vec4f {
     let p = v.pos.xy;
-    var col = picture(p);
-    // The list, from 60 px in, moving up as it scrolls.
-    let size = vec2f(textureDimensions(list));
-    let uv = (p - vec2f(60.0, 64.0 * u.k - u.scroll)) / size; // 64: LIST_TOP in main.rs
-    if (all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0))) {
-        let a = textureSampleLevel(list, samp, uv, 0.0).a;
-        col = mix(col, vec3f(1.0), a);
-    }
-    return vec4f(col, 1.0);
+    // The pages' content is drawn over this by the UI layer, before the glass.
+    return vec4f(picture(p), 1.0);
 }
 
 // ---- 2 and 3. Glass over what is under it ----

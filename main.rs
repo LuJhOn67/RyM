@@ -204,8 +204,11 @@ struct App {
     /// The theme text this app last wrote: the watcher sends it back, and it isn't applied
     /// again (it could be older than the values by then).
     saved: String,
-    /// The first row written into the list's texture (None: write it again).
-    list_first: Option<usize>,
+    /// The page shown, and a spring that slides a new page in (1 just changed, 0 settled).
+    page: Page,
+    page_in: Spring,
+    /// A slider on the settings page moved: the theme is saved when it's let go.
+    theme_moved: bool,
     /// The window's size when it was last closed (logical pixels).
     window_size: [f32; 2],
     /// Windows' media controls, and what they were last told (opening, playing).
@@ -225,6 +228,27 @@ const LIST_TOP: f32 = 64.0;
 /// The search field's id (widgets that keep state across frames need one).
 const SEARCH: u64 = 1;
 const VOLUME: u64 = 2;
+
+/// The pages, in the tabs' order.
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Songs,
+    Playing,
+    Queue,
+    Settings,
+}
+
+impl Page {
+    const ALL: [Page; 4] = [Page::Songs, Page::Playing, Page::Queue, Page::Settings];
+    fn name(self) -> &'static str {
+        match self {
+            Page::Songs => "الأغاني",
+            Page::Playing => "يشتغل هسه",
+            Page::Queue => "الانتظار",
+            Page::Settings => "الإعدادات",
+        }
+    }
+}
 
 /// Tab cycles through these.
 const STYLES: [&str; 4] = ["liquid glass", "frosted", "solid", "cover colour"];
@@ -453,11 +477,30 @@ impl App {
         });
     }
 
-    /// The toolbar at the top right: the search field, the style, the volume.
-    fn build_ui(&mut self, sw: f32, k: f32) {
-        let (Some(mut ui), Some(mut fonts)) = (self.ui.take(), self.fonts.take()) else { return };
+    /// The UI for this frame: the toolbar and page tabs over everything, and the page's
+    /// content under the glass.
+    fn build_ui(&mut self, sw: f32, sh: f32, k: f32, dt: f32) {
+        let (Some(mut ui), Some(mut font_system)) = (self.ui.take(), self.fonts.take()) else { return };
         ui.begin(k);
+        let fonts = &mut font_system;
         let (y, h, gap) = (14.0 * k, 34.0 * k, 10.0 * k);
+
+        // Page tabs, top left.
+        let mut x = 16.0 * k;
+        let mut go = None;
+        for page in Page::ALL {
+            let w = ui.measure(fonts, page.name(), 15.0)[0] + 28.0 * k;
+            if self.page == page {
+                ui.rect([x, y, w, h], 10.0 * k, [1.0, 1.0, 1.0, 0.16]);
+            }
+            if ui.button(fonts, [x, y, w, h], page.name()) && self.page != page {
+                go = Some(page);
+            }
+            x += w + gap;
+        }
+        let tabs_end = x;
+
+        // Search and volume, top right.
         let mut x = sw - 16.0 * k - 140.0 * k;
         if let Some(a) = &self.audio {
             let mut v = a.volume();
@@ -466,49 +509,169 @@ impl App {
                 self.title();
             }
         }
-        let label = STYLES[self.style];
-        let bw = ui.measure(&mut fonts, label, 15.0)[0] + 28.0 * k;
-        x -= bw + gap;
-        let restyle = ui.button(&mut fonts, [x, y, bw, h], label);
-        x -= 280.0 * k + gap;
-        let entered = ui.field(&mut fonts, SEARCH, [x, y, 280.0 * k, h], &mut self.query, "ابحث بيوتيوب ميوزك…");
+        let field_w = (x - gap - tabs_end - gap).clamp(120.0 * k, 280.0 * k);
+        x -= field_w + gap;
+        let entered = ui.field(fonts, SEARCH, [x, y, field_w, h], &mut self.query, "ابحث بيوتيوب ميوزك…");
+
+        // The page, sliding in from the right as it fades in.
+        self.page_in.step(0.0, dt);
+        ui.layer = ui::CONTENT;
+        ui.shift = [self.page_in.x * 80.0 * k, 0.0];
+        ui.fade = (1.0 - self.page_in.x).clamp(0.0, 1.0);
+        match self.page {
+            Page::Songs => self.songs_page(&mut ui, fonts, sh, k),
+            Page::Playing => self.playing_page(&mut ui, fonts, sw, sh, k),
+            Page::Queue => self.queue_page(&mut ui, fonts, k),
+            Page::Settings => self.settings_page(&mut ui, fonts, k),
+        }
         ui.consumed();
         self.ui = Some(ui);
-        self.fonts = Some(fonts);
-        if restyle {
-            self.style = (self.style + 1) % STYLES.len();
-            self.save_theme();
-            self.title();
+        self.fonts = Some(font_system);
+        if let Some(page) = go {
+            self.page = page;
+            self.page_in = Spring { x: 1.0, v: 0.0 };
         }
         if entered {
+            self.page = Page::Songs;
             self.search();
         }
-    }
-
-    /// The list shows `self.tracks` (a new texture: its height follows the number of songs).
-    fn relist(&mut self) {
-        self.list_first = None;
-        if let Some(g) = &self.gpu {
+        if self.theme_moved && !self.ui.as_ref().is_some_and(|u| u.down) {
+            self.theme_moved = false;
+            self.save_theme();
+        }
+        if self.page_in.moving(0.0)
+            && let Some(g) = &self.gpu
+        {
             g.window.request_redraw();
         }
     }
 
-    /// The rows in sight, from `first`, written into the list's texture.
-    fn draw_rows(&mut self, first: usize) {
+    /// The songs, one row each: the one playing lit, the one under the pointer a little.
+    fn songs_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sh: f32, k: f32) {
+        let row = 52.0 * k;
         let names = self.names();
-        let (Some(g), Some(fonts)) = (&self.gpu, &mut self.fonts) else { return };
-        let t = g.views[2].texture();
-        let k = g.window.scale_factor() as f32;
-        let rows = (t.height() as f32 / (52.0 * k)) as usize;
-        let text = names.iter().skip(first).take(rows).cloned().collect::<Vec<_>>().join("\n");
-        let (px, w, h) = text_picture(fonts, &text, t.width() as f32, 30.0 * k, 52.0 * k, Some(t.height()), false);
-        g.queue.write_texture(
-            wgpu::TexelCopyTextureInfo { texture: t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            &px,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
-        self.list_first = Some(first);
+        let first = (self.scroll / row).floor().max(0.0) as usize;
+        let hover = self.row_at(k);
+        for i in first..names.len() {
+            let top = LIST_TOP * k + i as f32 * row - self.scroll;
+            if top > sh {
+                break;
+            }
+            let r = [48.0 * k, top + 2.0 * k, 544.0 * k, row - 4.0 * k];
+            if i == self.song && !self.tracks.is_empty() {
+                ui.rect(r, 12.0 * k, [1.0, 1.0, 1.0, 0.14]);
+            } else if hover == Some(i) {
+                ui.rect(r, 12.0 * k, [1.0, 1.0, 1.0, 0.07]);
+            }
+            let th = ui.measure(fonts, &names[i], 22.0)[1];
+            ui.text(fonts, &names[i], 64.0 * k, top + (row - th) / 2.0, 22.0, [1.0; 4], 520.0 * k);
+            if let Some(n) = self.queue.iter().position(|&q| q == i) {
+                let tag = format!("{}", n + 1);
+                ui.rect([r[0] + r[2] - 40.0 * k, top + 14.0 * k, 28.0 * k, 24.0 * k], 12.0 * k, [1.0, 1.0, 1.0, 0.25]);
+                let [tw, tth] = ui.measure(fonts, &tag, 14.0);
+                ui.text(fonts, &tag, r[0] + r[2] - 26.0 * k - tw / 2.0, top + 26.0 * k - tth / 2.0, 14.0, [1.0; 4], f32::MAX);
+            }
+        }
+    }
+
+    /// The song's name big, and its lyrics around the line sung now.
+    fn playing_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sw: f32, sh: f32, k: f32) {
+        let names = self.names();
+        let (title, artist) = match names[self.song % names.len()].split_once(" · ") {
+            Some((a, t)) => (t.to_string(), a.to_string()),
+            None => (names[self.song % names.len()].clone(), String::new()),
+        };
+        let mut centred = |ui: &mut ui::Ui, text: &str, y: f32, size: f32, a: f32| {
+            let w = ui.measure(fonts, text, size)[0];
+            ui.text(fonts, text, ((sw - w) / 2.0).max(16.0 * k), y, size, [1.0, 1.0, 1.0, a], sw - 32.0 * k);
+        };
+        centred(ui, &title, 76.0 * k, 34.0, 1.0);
+        centred(ui, &artist, 124.0 * k, 20.0, 0.7);
+        if self.lyrics.is_empty() {
+            centred(ui, "ماكو كلمات متزامنة لهالأغنية", sh * 0.45, 22.0, 0.6);
+            return;
+        }
+        let now = self.lyrics.iter().rposition(|(t, _)| *t <= self.at);
+        let line = 48.0 * k;
+        let middle = sh * 0.5;
+        for (i, (_, text)) in self.lyrics.iter().enumerate() {
+            let off = i as f32 - now.map_or(-1.0, |n| n as f32);
+            let y = middle + off * line;
+            if y < 170.0 * k || y > sh - 140.0 * k {
+                continue;
+            }
+            let lit = Some(i) == now;
+            centred(ui, text, y, if lit { 30.0 } else { 24.0 }, if lit { 1.0 } else { 0.4 });
+        }
+    }
+
+    /// The songs queued to play next; each can be taken out.
+    fn queue_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, k: f32) {
+        let names = self.names();
+        if self.queue.is_empty() {
+            ui.text(fonts, "قائمة الانتظار فاضية: كليك يمين على أغنية يضيفها", 64.0 * k, LIST_TOP * k + 16.0 * k, 20.0, [1.0, 1.0, 1.0, 0.6], f32::MAX);
+            return;
+        }
+        let row = 52.0 * k;
+        let mut out = None;
+        for (j, &i) in self.queue.iter().enumerate() {
+            let top = LIST_TOP * k + j as f32 * row;
+            ui.rect([48.0 * k, top + 2.0 * k, 600.0 * k, row - 4.0 * k], 12.0 * k, [1.0, 1.0, 1.0, 0.07]);
+            let name = format!("{}. {}", j + 1, names[i % names.len()]);
+            let th = ui.measure(fonts, &name, 20.0)[1];
+            ui.text(fonts, &name, 64.0 * k, top + (row - th) / 2.0, 20.0, [1.0; 4], 460.0 * k);
+            if ui.button(fonts, [560.0 * k, top + 9.0 * k, 76.0 * k, 34.0 * k], "شيل") {
+                out = Some(j);
+            }
+        }
+        if let Some(j) = out {
+            self.queue.remove(j);
+            self.title();
+        }
+        let top = LIST_TOP * k + self.queue.len() as f32 * row + 12.0 * k;
+        if ui.button(fonts, [48.0 * k, top, 120.0 * k, 36.0 * k], "فرّغ الكل") {
+            self.queue.clear();
+            self.title();
+        }
+    }
+
+    /// The glass's look: the style, and sliders for blur, bend and dispersion.
+    fn settings_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, k: f32) {
+        let x = 64.0 * k;
+        let mut y = LIST_TOP * k + 12.0 * k;
+        ui.text(fonts, "الستايل", x, y, 20.0, [1.0, 1.0, 1.0, 0.7], f32::MAX);
+        y += 36.0 * k;
+        let mut bx = x;
+        for (i, name) in STYLES.iter().enumerate() {
+            let w = ui.measure(fonts, name, 15.0)[0] + 28.0 * k;
+            if self.style == i {
+                ui.rect([bx, y, w, 34.0 * k], 10.0 * k, [1.0, 1.0, 1.0, 0.2]);
+            }
+            if ui.button(fonts, [bx, y, w, 34.0 * k], name) {
+                self.style = i;
+                self.save_theme();
+                self.title();
+            }
+            bx += w + 10.0 * k;
+        }
+        y += 64.0 * k;
+        let rows: [(&str, u64, f32, f32); 3] = [("البلر", 10, self.blur, 40.0), ("الانكسار", 11, self.bend, 120.0), ("تشتيت الألوان", 12, self.disp, 0.5)];
+        for (label, id, value, max) in rows {
+            let shown = if max < 1.0 { format!("{label}  {value:.2}") } else { format!("{label}  {value:.0}") };
+            ui.text(fonts, &shown, x, y, 18.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
+            let mut v = value / max;
+            if ui.slider(id, [x, y + 30.0 * k, 360.0 * k, 28.0 * k], &mut v) {
+                match id {
+                    10 => self.blur = v * max,
+                    11 => self.bend = v * max,
+                    _ => self.disp = v * max,
+                }
+                self.theme_moved = true;
+                self.title();
+            }
+            y += 80.0 * k;
+        }
+        ui.text(fonts, "كلشي هنا ينحفظ بملف الثيم engine-theme.toml", x, y, 15.0, [1.0, 1.0, 1.0, 0.5], f32::MAX);
     }
 
     /// Takes the theme file's values; unknown keys and bad numbers are left alone.
@@ -551,8 +714,11 @@ impl App {
         self.saved = text;
     }
 
-    /// The song row under the pointer (rows as `draw_rows` lays them out), not under the panel.
+    /// The song row under the pointer (rows as `songs_page` lays them out), not under the panel.
     fn row_at(&self, k: f32) -> Option<usize> {
+        if self.page != Page::Songs {
+            return None;
+        }
         let [mx, my] = self.mouse;
         let [x, y, w, h] = self.rect;
         let on_panel = mx >= x && my >= y && mx <= x + w && my <= y + h;
@@ -723,17 +889,11 @@ impl ApplicationHandler for App {
         let (txt, tw, th) = text_picture(&mut fonts, PANEL, self.rect[2] - 56.0, 26.0 * scale, 38.0 * scale, None, true);
         let names = self.names();
         let (now, nw, nh) = now_playing(&mut fonts, &names, self.song, scale);
-        // The list's texture holds one screen of rows (the screen's height, and two rows more);
-        // `draw` writes the rows in sight into it as the list scrolls.
-        // The tallest screen, so a window moved to a taller one still fills its list.
-        let screen_h = el.available_monitors().map(|m| m.size().height).max().unwrap_or(2160);
-        let lw = (520.0 * scale).ceil() as u32;
-        let lh = ((screen_h as f32 / (52.0 * scale)).ceil() as u32 + 2) * (52.0 * scale) as u32;
-        let list = vec![0u8; (lw * lh * 4) as usize];
         let views = [
             tex(pw, ph, wgpu::TextureFormat::Rgba8UnormSrgb, &self.picture),
             tex(tw, th, wgpu::TextureFormat::Rgba8Unorm, &txt),
-            tex(lw, lh, wgpu::TextureFormat::Rgba8Unorm, &list),
+            // shortcut: binding 4 held the old list texture; unused now, drop it with the next layout change.
+            tex(1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0; 4]),
             tex(1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0; 4]),
             tex(nw, nh, wgpu::TextureFormat::Rgba8Unorm, &now),
         ];
@@ -914,7 +1074,7 @@ impl ApplicationHandler for App {
                     self.bend = (self.bend + step * 4.0).clamp(0.0, 120.0);
                 } else if self.mods.control_key() {
                     self.blur = (self.blur + step * 2.0).clamp(0.0, 40.0);
-                } else {
+                } else if self.page == Page::Songs {
                     let rows = if self.tracks.is_empty() { SONGS.len() } else { self.tracks.len() };
                     let end = (rows as f32 * 52.0 * g.window.scale_factor() as f32 - 400.0).max(0.0);
                     self.scroll = (self.scroll - step * 60.0).clamp(0.0, end);
@@ -1035,7 +1195,7 @@ impl App {
                     self.queue.clear();
                     self.tracks = found;
                     self.scroll = 0.0;
-                    self.relist();
+
                     // The first result plays, its name on the bar.
                     self.playing = true;
                     self.skip(-(self.song as isize));
@@ -1079,17 +1239,12 @@ impl App {
         }
         let k = g.window.scale_factor() as f32;
         let (sw, sh) = (g.config.width as f32, g.config.height as f32);
-        let row = 52.0 * k;
-        let first = (self.scroll / row).floor().max(0.0) as usize;
-        if self.list_first != Some(first) {
-            self.draw_rows(first);
-        }
-        self.build_ui(sw, k);
+        self.build_ui(sw, sh, k, dt);
         let Some(g) = &self.gpu else { return };
         // A place saved for a bigger window: at least 40 px of the panel stays in sight.
         self.rect[0] = self.rect[0].clamp(40.0 - self.rect[2], (sw - 40.0).max(0.0));
         self.rect[1] = self.rect[1].clamp(40.0 - self.rect[3], (sh - 40.0).max(0.0));
-        let mut u = vec![sw, sh, g.bg_size[0], g.bg_size[1], self.mouse[0], self.mouse[1], self.blur, self.bend, self.disp, 34.0 * k, self.scroll - first as f32 * row, 40.0 * k, (self.at / self.length()).min(1.0), k, self.style as f32, u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]) as f32];
+        let mut u = vec![sw, sh, g.bg_size[0], g.bg_size[1], self.mouse[0], self.mouse[1], self.blur, self.bend, self.disp, 34.0 * k, self.scroll, 40.0 * k, (self.at / self.length()).min(1.0), k, self.style as f32, u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]) as f32];
         // Frosted: the blur without the bend.
         if self.style == 1 {
             u[7] = 0.0;
@@ -1134,7 +1289,7 @@ impl App {
         };
         let view = frame.texture.create_view(&Default::default());
         let mut enc = g.device.create_command_encoder(&Default::default());
-        let mut pass = |target: &wgpu::TextureView, bind: &wgpu::BindGroup, draws: &[(&wgpu::RenderPipeline, u32, [f32; 4])]| {
+        let pass = |enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, bind: &wgpu::BindGroup, draws: &[(&wgpu::RenderPipeline, u32, [f32; 4])]| {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1157,11 +1312,17 @@ impl App {
                 pass.draw(0..3, *layer..*layer + 1);
             }
         };
-        pass(&g.targets[0], &g.binds[0], &[(&g.scene, 0, whole)]);
-        pass(&g.targets[1], &g.binds[1], &[(&g.copy, 0, whole), (&g.glass, 0, glass0), (&g.bar, 0, on_bar)]);
-        pass(&view, &g.binds[2], &[(&g.copy, 0, whole), (&g.glass, 1, glass1), (&g.text, 0, on_panel)]);
+        let room = [g.room[0] as f32, g.room[1] as f32];
+        pass(&mut enc, &g.targets[0], &g.binds[0], &[(&g.scene, 0, whole)]);
+        // The pages' content goes into the scene, so the glass bends it.
         if let Some(ui) = &mut self.ui {
-            ui.render(&g.device, &g.queue, &mut enc, &view, [sw, sh]);
+            ui.render(&g.device, &g.queue, &mut enc, &g.targets[0], room, ui::CONTENT);
+        }
+        pass(&mut enc, &g.targets[1], &g.binds[1], &[(&g.copy, 0, whole), (&g.glass, 0, glass0), (&g.bar, 0, on_bar)]);
+        pass(&mut enc, &view, &g.binds[2], &[(&g.copy, 0, whole), (&g.glass, 1, glass1), (&g.text, 0, on_panel)]);
+        if let Some(ui) = &mut self.ui {
+            ui.render(&g.device, &g.queue, &mut enc, &view, [sw, sh], ui::OVER);
+            ui.end();
         }
         g.queue.submit([enc.finish()]);
         let t1 = Instant::now();
@@ -1250,7 +1411,9 @@ fn main() {
         style: 0,
         disp: 0.08,
         saved: String::new(),
-        list_first: None,
+        page: Page::Songs,
+        page_in: Spring::default(),
+        theme_moved: false,
         window_size: [1100.0, 720.0],
         media: None,
         media_told: None,

@@ -24,14 +24,23 @@ struct Glyph {
     h: f32,
 }
 
+/// What's drawn under the glass (so the glass bends it), and what's drawn over everything.
+pub const CONTENT: usize = 0;
+pub const OVER: usize = 1;
+
 pub struct Ui {
     pipeline: wgpu::RenderPipeline,
-    bind: wgpu::BindGroup,
-    screen: wgpu::Buffer,
+    /// Per layer: its bind group, screen size buffer, quad buffer and its room, its quads.
+    bind: [wgpu::BindGroup; 2],
+    screen: [wgpu::Buffer; 2],
     atlas: wgpu::Texture,
-    buf: wgpu::Buffer,
-    cap: usize,
-    quads: Vec<Quad>,
+    buf: [wgpu::Buffer; 2],
+    cap: [usize; 2],
+    quads: [Vec<Quad>; 2],
+    /// The layer being built, and a shift and fade applied to what's added (page transitions).
+    pub layer: usize,
+    pub shift: [f32; 2],
+    pub fade: f32,
     glyphs: HashMap<CacheKey, Option<Glyph>>,
     /// Letters cut this frame, not yet in the atlas: place and pixels.
     uploads: Vec<([u32; 4], Vec<u8>)>,
@@ -69,7 +78,7 @@ impl Ui {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let screen = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let screen = [(); 2].map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty, count: None };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -81,14 +90,16 @@ impl Ui {
             ],
         });
         let view = atlas.create_view(&Default::default());
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: screen.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
-            ],
+        let bind = [0, 1].map(|i| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: screen[i].as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+                ],
+            })
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("ui.wgsl").into()) });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
@@ -114,8 +125,8 @@ impl Ui {
             multiview_mask: None,
             cache: None,
         });
-        let cap = 1024;
-        let buf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (cap * 64) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let cap = [1024; 2];
+        let buf = cap.map(|c| quad_buffer(device, c));
         Ui {
             pipeline,
             bind,
@@ -123,7 +134,10 @@ impl Ui {
             atlas,
             buf,
             cap,
-            quads: Vec::new(),
+            quads: [Vec::new(), Vec::new()],
+            layer: OVER,
+            shift: [0.0; 2],
+            fade: 1.0,
             glyphs: HashMap::new(),
             uploads: Vec::new(),
             shelf: [0, 0, 0],
@@ -147,8 +161,9 @@ impl Ui {
     /// A new frame: nothing on screen yet.
     pub fn begin(&mut self, k: f32) {
         self.k = k;
-        self.quads.clear();
+        self.quads.iter_mut().for_each(Vec::clear);
         self.rects.clear();
+        (self.layer, self.shift, self.fade) = (OVER, [0.0; 2], 1.0);
     }
 
     /// Whether `p` is on a widget (as of the last frame drawn).
@@ -156,12 +171,18 @@ impl Ui {
         self.last_rects.iter().any(|r| inside(*r, p))
     }
 
+    /// Adds a quad to the current layer, shifted and faded.
+    fn push(&mut self, r: [f32; 4], uv: [f32; 4], color: [f32; 4], extra: [f32; 4]) {
+        let (x, y) = (r[0] + self.shift[0], r[1] + self.shift[1]);
+        self.quads[self.layer].push([x, y, r[2], r[3], uv[0], uv[1], uv[2], uv[3], color[0], color[1], color[2], color[3] * self.fade, extra[0], extra[1], extra[2], extra[3]]);
+    }
+
     pub fn rect(&mut self, r: [f32; 4], radius: f32, color: [f32; 4]) {
-        self.quads.push([r[0], r[1], r[2], r[3], 0.0, 0.0, 0.0, 0.0, color[0], color[1], color[2], color[3], radius, 0.0, 0.0, 0.0]);
+        self.push(r, [0.0; 4], color, [radius, 0.0, 0.0, 0.0]);
     }
 
     pub fn border(&mut self, r: [f32; 4], radius: f32, width: f32, color: [f32; 4]) {
-        self.quads.push([r[0], r[1], r[2], r[3], 0.0, 0.0, 0.0, 0.0, color[0], color[1], color[2], color[3], radius, 0.0, width, 0.0]);
+        self.push(r, [0.0; 4], color, [radius, 0.0, width, 0.0]);
     }
 
     /// `text` laid out once at `size` (logical pixels) and kept; at most 512 kept.
@@ -194,18 +215,19 @@ impl Ui {
     pub fn text(&mut self, fonts: &mut FontSystem, text: &str, x: f32, y: f32, size: f32, color: [f32; 4], max_w: f32) {
         let mut pens = Vec::new();
         for run in self.layout(fonts, text, size).layout_runs() {
+            // A right-to-left line starts on the right, so a too-long one keeps its right end.
+            let off = if run.rtl { (max_w - run.line_w).min(0.0) } else { 0.0 };
             for g in run.glyphs {
-                if g.x + g.w > max_w {
+                if g.x + off < 0.0 || g.x + off + g.w > max_w {
                     continue;
                 }
-                let p = g.physical((x, y), 1.0);
+                let p = g.physical((x + off, y), 1.0);
                 pens.push((p.cache_key, p.x as f32, p.y as f32 + run.line_y));
             }
         }
         for (key, px, py) in pens {
             let Some(g) = self.glyph(fonts, key) else { continue };
-            let q = [px + g.left, py - g.top, g.w, g.h];
-            self.quads.push([q[0], q[1], q[2], q[3], g.uv[0], g.uv[1], g.uv[2], g.uv[3], color[0], color[1], color[2], color[3], 0.0, 1.0, 0.0, 0.0]);
+            self.push([px + g.left, py - g.top, g.w, g.h], g.uv, color, [0.0, 1.0, 0.0, 0.0]);
         }
     }
 
@@ -245,12 +267,17 @@ impl Ui {
     }
 
     fn hovered(&self, r: [f32; 4]) -> bool {
-        inside(r, self.mouse)
+        inside([r[0] + self.shift[0], r[1] + self.shift[1], r[2], r[3]], self.mouse)
+    }
+
+    /// `r` takes clicks: the scene behind it doesn't get them.
+    pub fn claim(&mut self, r: [f32; 4]) {
+        self.rects.push([r[0] + self.shift[0], r[1] + self.shift[1], r[2], r[3]]);
     }
 
     /// A rounded button with `label` in its middle; true when it was pressed this frame.
     pub fn button(&mut self, fonts: &mut FontSystem, r: [f32; 4], label: &str) -> bool {
-        self.rects.push(r);
+        self.claim(r);
         let hover = self.hovered(r);
         let shade = if hover && self.down { 0.30 } else if hover { 0.22 } else { 0.14 };
         self.rect(r, 10.0 * self.k, [1.0, 1.0, 1.0, shade]);
@@ -262,7 +289,7 @@ impl Ui {
 
     /// A slider from 0 to 1; true while it's being moved. Drag anywhere on it.
     pub fn slider(&mut self, id: u64, r: [f32; 4], value: &mut f32) -> bool {
-        self.rects.push(r);
+        self.claim(r);
         if self.hovered(r) && self.pressed {
             self.active = Some(id);
         }
@@ -287,7 +314,7 @@ impl Ui {
     /// A one-line text field; true when Enter was pressed in it. A click on it takes the
     /// keyboard; a click elsewhere gives it back.
     pub fn field(&mut self, fonts: &mut FontSystem, id: u64, r: [f32; 4], text: &mut String, hint: &str) -> bool {
-        self.rects.push(r);
+        self.claim(r);
         let hover = self.hovered(r);
         if self.pressed {
             if hover {
@@ -321,8 +348,9 @@ impl Ui {
         entered
     }
 
-    /// Draws the frame's quads onto `target`, over what's there.
-    pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, size: [f32; 2]) {
+    /// Draws `layer`'s quads onto `target` (`size` pixels), over what's there. Letters cut this
+    /// frame go into the atlas first.
+    pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, size: [f32; 2], layer: usize) {
         for ([x, y, w, h], px) in self.uploads.drain(..) {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo { texture: &self.atlas, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
@@ -331,28 +359,34 @@ impl Ui {
                 wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             );
         }
-        queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&[size[0], size[1], 0.0, 0.0]));
-        if self.quads.len() > self.cap {
-            self.cap = self.quads.len().next_power_of_two();
-            self.buf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (self.cap * 64) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let quads = &self.quads[layer];
+        if quads.is_empty() {
+            return;
         }
-        if !self.quads.is_empty() {
-            queue.write_buffer(&self.buf, 0, bytemuck::cast_slice(&self.quads));
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("ui"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind, &[]);
-            pass.set_vertex_buffer(0, self.buf.slice(..));
-            pass.draw(0..6, 0..self.quads.len() as u32);
+        queue.write_buffer(&self.screen[layer], 0, bytemuck::cast_slice(&[size[0], size[1], 0.0, 0.0]));
+        if quads.len() > self.cap[layer] {
+            self.cap[layer] = quads.len().next_power_of_two();
+            self.buf[layer] = quad_buffer(device, self.cap[layer]);
         }
+        queue.write_buffer(&self.buf[layer], 0, bytemuck::cast_slice(quads));
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ui"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind[layer], &[]);
+        pass.set_vertex_buffer(0, self.buf[layer].slice(..));
+        pass.draw(0..6, 0..quads.len() as u32);
+    }
+
+    /// The frame is drawn: its widgets now take the clicks.
+    pub fn end(&mut self) {
         self.last_rects = std::mem::take(&mut self.rects);
     }
 
@@ -365,6 +399,10 @@ impl Ui {
         self.backspace = false;
         self.enter = false;
     }
+}
+
+fn quad_buffer(device: &wgpu::Device, quads: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (quads * 64) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
 }
 
 fn inside(r: [f32; 4], p: [f32; 2]) -> bool {
