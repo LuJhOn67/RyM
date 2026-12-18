@@ -16,6 +16,7 @@ struct Quad {
     @location(1) uv: vec4f,    // a letter's place in the atlas, 0 to 1 (u0, v0, u1, v1)
     @location(2) color: vec4f, // straight alpha
     @location(3) extra: vec4f, // corner radius, kind (0 shape, 1 letter, 2 the cover), border width, 0
+    @location(4) clip: vec4f,  // nothing is drawn outside this (x, y, width, height)
 };
 
 struct V {
@@ -25,6 +26,7 @@ struct V {
     @location(2) color: vec4f,
     @location(3) @interpolate(flat) rect: vec4f,
     @location(4) @interpolate(flat) extra: vec4f,
+    @location(5) @interpolate(flat) clip: vec4f,
 };
 
 @vertex
@@ -33,7 +35,7 @@ fn vs(@builtin(vertex_index) i: u32, q: Quad) -> V {
     let corner = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0))[i];
     let p = q.rect.xy + corner * q.rect.zw;
     let clip = vec2f(p.x / screen.size.x * 2.0 - 1.0, 1.0 - p.y / screen.size.y * 2.0);
-    return V(vec4f(clip, 0.0, 1.0), corner * q.rect.zw, mix(q.uv.xy, q.uv.zw, corner), q.color, q.rect, q.extra);
+    return V(vec4f(clip, 0.0, 1.0), corner * q.rect.zw, mix(q.uv.xy, q.uv.zw, corner), q.color, q.rect, q.extra, q.clip);
 }
 
 fn rounded(p: vec2f, size: vec2f, r: f32) -> f32 {
@@ -43,6 +45,10 @@ fn rounded(p: vec2f, size: vec2f, r: f32) -> f32 {
 
 @fragment
 fn fs(v: V) -> @location(0) vec4f {
+    let p = v.pos.xy;
+    if (p.x < v.clip.x || p.y < v.clip.y || p.x > v.clip.x + v.clip.z || p.y > v.clip.y + v.clip.w) {
+        discard;
+    }
     var a: f32;
     if (v.extra.y > 1.5) {
         // The cover, in a rounded shape.

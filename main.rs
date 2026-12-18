@@ -214,6 +214,8 @@ struct App {
     theme_moved: bool,
     /// Where the pages start: past the side list and inside the card when expressive.
     content_off: [f32; 2],
+    /// The page's room in the window: the card when expressive, else the whole window.
+    page_rect: [f32; 4],
     /// The window's size when it was last closed (logical pixels).
     window_size: [f32; 2],
     /// Windows' media controls, and what they were last told (opening, playing).
@@ -558,6 +560,7 @@ impl App {
         let (mut act, mut shelf) = (None, None);
         let (mut page_w, mut page_h) = (sw, sh);
         self.content_off = [0.0, 0.0];
+        self.page_rect = [0.0, 0.0, sw, sh];
         if let Some(r) = self.roles() {
             let card = self.expressive_shell(&mut ui, fonts, &r, sw, sh, k, &mut go, &mut shelf, &mut act);
             entered = card.1;
@@ -566,6 +569,7 @@ impl App {
             ui.layer = ui::CONTENT;
             ui.rect(c, 28.0 * k, rgba(r.surface_container, 1.0));
             self.content_off = [c[0], c[1]];
+            self.page_rect = c;
             (page_w, page_h) = (c[2], c[1] + c[3]);
             ui.layer = ui::OVER;
         } else {
@@ -602,6 +606,7 @@ impl App {
         ui.layer = ui::CONTENT;
         ui.shift = [self.content_off[0] + self.page_in.x * 80.0 * k, self.content_off[1]];
         ui.fade = (1.0 - self.page_in.x).clamp(0.0, 1.0);
+        ui.clip = Some(self.page_rect);
         if self.roles().is_some() && self.page != Page::Playing {
             ui.text(fonts, self.page.name(), 48.0 * k, 26.0 * k, 40.0, [1.0; 4], page_w - 96.0 * k);
         }
@@ -611,7 +616,7 @@ impl App {
             Page::Queue => self.queue_page(&mut ui, fonts, k),
             Page::Settings => self.settings_page(&mut ui, fonts, k),
         }
-        ui.shift = [0.0, 0.0];
+        (ui.shift, ui.clip) = ([0.0, 0.0], None);
         ui.consumed();
         self.ui = Some(ui);
         self.fonts = Some(font_system);
@@ -660,11 +665,15 @@ impl App {
             x += w + 8.0 * k;
         }
         let row = 52.0 * k;
+        // The rows scroll under the shelves and the card's edge, cut there, not popping out.
+        let pr = self.page_rect;
+        let top_y = pr[1] + (LIST_TOP - 6.0) * k;
+        ui.clip = Some([pr[0], top_y, pr[2], pr[1] + pr[3] - top_y]);
         if !self.playlists.is_empty() {
             let mut open = None;
             for (i, p) in self.playlists.iter().enumerate() {
                 let top = LIST_TOP * k + i as f32 * row - self.scroll;
-                if top < (LIST_TOP - 20.0) * k {
+                if top + row < LIST_TOP * k {
                     continue;
                 }
                 if top > sh {
@@ -677,7 +686,7 @@ impl App {
                 }
                 let th = ui.measure(fonts, &p.title, 22.0)[1];
                 ui.text(fonts, &p.title, 64.0 * k, top + (row - th) / 2.0, 22.0, [1.0; 4], 520.0 * k);
-                if ui.hovered(r) && ui.pressed {
+                if ui.hovered(r) && ui.pressed && ui.mouse[1] >= top_y {
                     open = Some(p.id.clone());
                 }
             }
@@ -692,7 +701,7 @@ impl App {
         let hover = self.row_at(k);
         for i in first..names.len() {
             let top = LIST_TOP * k + i as f32 * row - self.scroll;
-            if top < (LIST_TOP - 20.0) * k {
+            if top + row < LIST_TOP * k {
                 continue;
             }
             if top > sh {
@@ -1740,6 +1749,7 @@ fn main() {
         page_in: Spring::default(),
         theme_moved: false,
         content_off: [0.0, 0.0],
+        page_rect: [0.0; 4],
         window_size: [1100.0, 720.0],
         media: None,
         media_told: None,

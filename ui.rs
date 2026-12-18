@@ -11,8 +11,11 @@ use std::collections::HashMap;
 /// The atlas's side, in pixels. When it fills up it is emptied and letters are cut again.
 const ATLAS: u32 = 2048;
 
-/// One quad: rect, uv, color, extra (see ui.wgsl).
-type Quad = [f32; 16];
+/// One quad: rect, uv, color, extra, clip (see ui.wgsl).
+type Quad = [f32; 20];
+
+/// No clip: the whole window and more.
+const NO_CLIP: [f32; 4] = [-1e9, -1e9, 2e9, 2e9];
 
 /// Where a letter sits in the atlas (uv), and its offset and size from the pen.
 #[derive(Clone, Copy)]
@@ -41,6 +44,9 @@ pub struct Ui {
     pub layer: usize,
     pub shift: [f32; 2],
     pub fade: f32,
+    /// What's added from now is cut to this rectangle (x, y, width, height, in window
+    /// pixels, not shifted). `None`: not cut.
+    pub clip: Option<[f32; 4]>,
     glyphs: HashMap<CacheKey, Option<Glyph>>,
     /// Letters cut this frame, not yet in the atlas: place and pixels.
     uploads: Vec<([u32; 4], Vec<u8>)>,
@@ -106,14 +112,14 @@ impl Ui {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("ui.wgsl").into()) });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
+        let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("ui"),
             layout: Some(&pl),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs"),
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 64, step_mode: wgpu::VertexStepMode::Instance, attributes: &attrs })],
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 80, step_mode: wgpu::VertexStepMode::Instance, attributes: &attrs })],
                 compilation_options: Default::default(),
             },
             primitive: Default::default(),
@@ -141,6 +147,7 @@ impl Ui {
             layer: OVER,
             shift: [0.0; 2],
             fade: 1.0,
+            clip: None,
             glyphs: HashMap::new(),
             uploads: Vec::new(),
             shelf: [0, 0, 0],
@@ -166,7 +173,7 @@ impl Ui {
         self.k = k;
         self.quads.iter_mut().for_each(Vec::clear);
         self.rects.clear();
-        (self.layer, self.shift, self.fade) = (OVER, [0.0; 2], 1.0);
+        (self.layer, self.shift, self.fade, self.clip) = (OVER, [0.0; 2], 1.0, None);
     }
 
     /// Whether `p` is on a widget (as of the last frame drawn).
@@ -177,7 +184,8 @@ impl Ui {
     /// Adds a quad to the current layer, shifted and faded.
     fn push(&mut self, r: [f32; 4], uv: [f32; 4], color: [f32; 4], extra: [f32; 4]) {
         let (x, y) = (r[0] + self.shift[0], r[1] + self.shift[1]);
-        self.quads[self.layer].push([x, y, r[2], r[3], uv[0], uv[1], uv[2], uv[3], color[0], color[1], color[2], color[3] * self.fade, extra[0], extra[1], extra[2], extra[3]]);
+        let c = self.clip.unwrap_or(NO_CLIP);
+        self.quads[self.layer].push([x, y, r[2], r[3], uv[0], uv[1], uv[2], uv[3], color[0], color[1], color[2], color[3] * self.fade, extra[0], extra[1], extra[2], extra[3], c[0], c[1], c[2], c[3]]);
     }
 
     pub fn rect(&mut self, r: [f32; 4], radius: f32, color: [f32; 4]) {
@@ -414,7 +422,7 @@ impl Ui {
 }
 
 fn quad_buffer(device: &wgpu::Device, quads: usize) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (quads * 64) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+    device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (quads * 80) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
 }
 
 fn inside(r: [f32; 4], p: [f32; 2]) -> bool {
