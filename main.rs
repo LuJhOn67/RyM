@@ -85,7 +85,9 @@ impl Gpu {
     /// of a drag reuses them.
     fn fit(&mut self) {
         self.resized = false;
+        let t = Instant::now();
         self.surface.configure(&self.device, &self.config);
+        trace(format_args!("configure {}x{} {:.1} ms", self.config.width, self.config.height, t.elapsed().as_secs_f64() * 1e3));
         let (w, h) = (self.config.width, self.config.height);
         let [rw, rh] = self.room;
         if w <= rw && h <= rh && w * 2 > rw && h * 2 > rh {
@@ -150,6 +152,10 @@ struct App {
     song: usize,
     fonts: Option<FontSystem>,
     last: Instant,
+    /// One screen refresh: Mailbox doesn't wait for the screen, so draws are spaced by hand.
+    gap: std::time::Duration,
+    /// A draw put off until this time, to keep to `gap`.
+    due: Option<Instant>,
 }
 
 /// `text` drawn once into an alpha picture `width` wide (cosmic-text shapes the Arabic and lays
@@ -241,7 +247,14 @@ impl ApplicationHandler for App {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("no graphics device");
         let size = window.inner_size();
         let mut config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).unwrap();
-        config.present_mode = wgpu::PresentMode::AutoVsync;
+        // Mailbox: a resize swaps buffers without waiting on vsync, so dragging an edge
+        // stalls about half as long as with Fifo (varies run to run).
+        if surface.get_capabilities(&adapter).present_modes.contains(&wgpu::PresentMode::Mailbox) {
+            config.present_mode = wgpu::PresentMode::Mailbox;
+        }
+        if let Some(mhz) = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()) {
+            self.gap = std::time::Duration::from_secs(1000) / mhz.max(1);
+        }
         println!("RyM Engine on {:?} ({})", adapter.get_info().backend, adapter.get_info().name);
 
         let tex = |w: u32, h: u32, format: wgpu::TextureFormat, data: &[u8]| {
@@ -418,7 +431,12 @@ impl ApplicationHandler for App {
     // While a song plays the progress moves: wake ten times a second to draw it.
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         use winit::event_loop::ControlFlow;
-        el.set_control_flow(if self.playing { ControlFlow::WaitUntil(Instant::now() + std::time::Duration::from_millis(100)) } else { ControlFlow::Wait });
+        let tick = self.playing.then(|| Instant::now() + std::time::Duration::from_millis(100));
+        el.set_control_flow(match (self.due, tick) {
+            (Some(a), Some(b)) => ControlFlow::WaitUntil(a.min(b)),
+            (Some(t), None) | (None, Some(t)) => ControlFlow::WaitUntil(t),
+            (None, None) => ControlFlow::Wait,
+        });
     }
 
     fn new_events(&mut self, _: &ActiveEventLoop, cause: winit::event::StartCause) {
@@ -430,6 +448,14 @@ impl ApplicationHandler for App {
 
 impl App {
     fn draw(&mut self) {
+        let t0 = Instant::now();
+        // At most one draw per screen refresh, but never hold back a resize.
+        let resizing = self.gpu.as_ref().is_some_and(|g| g.resized);
+        if !resizing && t0 < self.last + self.gap {
+            self.due = Some(self.last + self.gap);
+            return;
+        }
+        self.due = None;
         // Real time for the song; at most a 30th of a second per step for the springs.
         let real = self.last.elapsed().as_secs_f32().min(1.0);
         let dt = real.min(1.0 / 30.0);
@@ -506,11 +532,21 @@ impl App {
         pass(&g.targets[1], &g.binds[1], &[(&g.copy, 0), (&g.glass, 0), (&g.bar, 0)]);
         pass(&view, &g.binds[2], &[(&g.copy, 0), (&g.glass, 1), (&g.text, 0)]);
         g.queue.submit([enc.finish()]);
+        let t1 = Instant::now();
         g.queue.present(frame);
+        trace(format_args!("frame {:.1} ms, present {:.1} ms", t1.duration_since(t0).as_secs_f64() * 1e3, t1.elapsed().as_secs_f64() * 1e3));
         // Keep drawing while a spring is still moving.
         if self.hover.iter().enumerate().any(|(i, s)| s.moving(if over == Some(i) { 1.0 } else { 0.0 })) {
             g.window.request_redraw();
         }
+    }
+}
+
+/// `RYM_ENGINE_TRACE=1`: timings on stderr.
+fn trace(s: std::fmt::Arguments) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("RYM_ENGINE_TRACE").is_some()) {
+        eprintln!("{s}");
     }
 }
 
@@ -537,6 +573,8 @@ fn main() {
         song: 0,
         fonts: None,
         last: Instant::now(),
+        gap: std::time::Duration::from_secs(1) / 60,
+        due: None,
     };
     el.run_app(&mut app).unwrap();
 }
