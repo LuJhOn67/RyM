@@ -38,6 +38,8 @@ fn capture_loop(weak: slint::Weak<AppWindow>) {
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic};
+    // The last picture sent: an unchanged desktop isn't sent again (each one redraws the window).
+    let mut sent: Option<SharedPixelBuffer<Rgba8Pixel>> = None;
     loop {
         std::thread::sleep(Duration::from_millis(if ON.load(Ordering::Relaxed) { 33 } else { 250 }));
         let hwnd = HWND.load(Ordering::Relaxed) as _;
@@ -74,7 +76,7 @@ fn capture_loop(weak: slint::Weak<AppWindow>) {
                 StretchBlt(mem, 0, 0, sw, sh, screen, at.x, at.y, w, h, SRCCOPY);
                 GdiFlush();
                 let src = std::slice::from_raw_parts(bits as *const u8, (sw * sh * 4) as usize);
-                for (p, c) in buf.make_mut_slice().iter_mut().zip(src.chunks_exact(4)) {
+                for (p, c) in buf.make_mut_slice().iter_mut().zip(src.as_chunks::<4>().0) {
                     *p = Rgba8Pixel { r: c[2], g: c[1], b: c[0], a: 255 };
                 }
                 SelectObject(mem, old);
@@ -83,6 +85,10 @@ fn capture_loop(weak: slint::Weak<AppWindow>) {
             DeleteDC(mem);
             ReleaseDC(std::ptr::null_mut(), screen);
         }
+        if sent.as_ref().is_some_and(|s| s.width() == buf.width() && s.height() == buf.height() && s.as_bytes() == buf.as_bytes()) {
+            continue;
+        }
+        sent = Some(buf.clone());
         let weak = weak.clone();
         if slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {

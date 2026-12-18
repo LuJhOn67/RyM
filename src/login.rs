@@ -171,7 +171,7 @@ fn chromium() -> Option<std::path::PathBuf> {
         if let Some(exe) = default_chromium() {
             return Some(exe);
         }
-        let dirs: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().filter_map(|v| std::env::var_os(v)).map(PathBuf::from).collect();
+        let dirs: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
         [r"Google\Chrome\Application\chrome.exe", r"Microsoft\Edge\Application\msedge.exe"].iter().find_map(|exe| dirs.iter().map(|d| d.join(exe)).find(|p| p.is_file()))
     }
     #[cfg(target_os = "macos")]
@@ -199,6 +199,38 @@ fn music_cookies(cookies: &[serde_json::Value]) -> Option<String> {
     (names.contains(&"SAPISID") && names.contains(&"LOGIN_INFO")).then(|| sent.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; "))
 }
 
+/// Your accounts in the sign-in browser: the cookies of the profile you used last in that browser
+/// are copied into RyM's fresh one (Google then only asks which account). Nothing when the browser
+/// is open (it locks them) or unknown: the page then starts signed out, as before. The copy goes
+/// with the rest of the sign-in profile when the sign-in ends. Returns the profile's folder name,
+/// which the browser must then open.
+#[cfg(windows)]
+fn with_your_accounts(exe: &std::path::Path, dir: &std::path::Path) -> Option<String> {
+    let name = exe.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let home = match name.as_str() {
+        "chrome.exe" => r"Google\Chrome\User Data",
+        "msedge.exe" => r"Microsoft\Edge\User Data",
+        "brave.exe" => r"BraveSoftware\Brave-Browser\User Data",
+        "vivaldi.exe" => r"Vivaldi\User Data",
+        _ => return None,
+    };
+    let local = std::env::var_os("LOCALAPPDATA")?;
+    let from = std::path::Path::new(&local).join(home);
+    // "Local State" holds the key the cookies are sealed with.
+    let state = std::fs::read_to_string(from.join("Local State")).ok()?;
+    let last = serde_json::from_str::<serde_json::Value>(&state).ok().and_then(|v| v["profile"]["last_used"].as_str().map(String::from)).unwrap_or_else(|| "Default".into());
+    let to = dir.join(&last).join("Network");
+    // The cookies first: without them the key alone would only bring the browser's profile picker.
+    let copied = std::fs::create_dir_all(&to).and_then(|_| std::fs::copy(from.join(&last).join("Network").join("Cookies"), to.join("Cookies"))).and_then(|_| std::fs::write(dir.join("Local State"), &state));
+    match copied {
+        Ok(()) => Some(last),
+        Err(e) => {
+            eprintln!("sign-in: your browser's accounts weren't copied ({e}); a signed-out page");
+            None
+        }
+    }
+}
+
 /// The browser page is closed after this long without a sign-in.
 const SIGN_IN_LIMIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
@@ -224,8 +256,13 @@ fn browser_sign_in() -> Browser {
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return Browser::Unavailable(e.to_string());
     }
+    #[cfg(windows)]
+    let profile = with_your_accounts(&exe, &dir);
+    #[cfg(not(windows))]
+    let profile: Option<String> = None;
     let child = std::process::Command::new(&exe)
         .arg(format!("--user-data-dir={}", dir.display()))
+        .args(profile.map(|p| format!("--profile-directory={p}")))
         // Port 0: the browser picks one and writes it to DevToolsActivePort. Device-bound sessions
         // off, as in the window (a copied session would die in minutes).
         .args(["--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--disable-features=EnableBoundSessionCredentials,DeviceBoundSessions", SIGN_IN])
@@ -313,7 +350,7 @@ pub async fn sign_in() -> anyhow::Result<String> {
     match tokio::task::spawn_blocking(browser_sign_in).await? {
         Browser::Done(header) => {
             crate::secret::write_cookie(&header)?;
-            return Ok(header);
+            Ok(header)
         }
         Browser::Closed(why) => anyhow::bail!(why),
         // The window then; if it fails too, the error says why the browser wasn't used.
