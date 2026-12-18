@@ -1,0 +1,381 @@
+//! The UI layer: rounded rectangles and letters, drawn in one pass over everything else, and
+//! the widgets made of them (buttons, sliders, text fields). Immediate mode: each frame the
+//! app says what is on screen, and the widgets answer whether they were used.
+//!
+//! Letters come from cosmic-text (shaping, Arabic, right to left) and are cut once into a
+//! glyph atlas: one texture holding every letter drawn so far.
+
+use cosmic_text::{Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent, Wrap};
+use std::collections::HashMap;
+
+/// The atlas's side, in pixels. When it fills up it is emptied and letters are cut again.
+const ATLAS: u32 = 2048;
+
+/// One quad: rect, uv, color, extra (see ui.wgsl).
+type Quad = [f32; 16];
+
+/// Where a letter sits in the atlas (uv), and its offset and size from the pen.
+#[derive(Clone, Copy)]
+struct Glyph {
+    uv: [f32; 4],
+    left: f32,
+    top: f32,
+    w: f32,
+    h: f32,
+}
+
+pub struct Ui {
+    pipeline: wgpu::RenderPipeline,
+    bind: wgpu::BindGroup,
+    screen: wgpu::Buffer,
+    atlas: wgpu::Texture,
+    buf: wgpu::Buffer,
+    cap: usize,
+    quads: Vec<Quad>,
+    glyphs: HashMap<CacheKey, Option<Glyph>>,
+    /// Letters cut this frame, not yet in the atlas: place and pixels.
+    uploads: Vec<([u32; 4], Vec<u8>)>,
+    /// The atlas fills in rows: the next free x, the row's top, the row's height.
+    shelf: [u32; 3],
+    swash: SwashCache,
+    layouts: HashMap<(String, u32), Buffer>,
+    /// The widgets' rectangles last frame: a click there is the UI's, not the scene's.
+    last_rects: Vec<[f32; 4]>,
+    rects: Vec<[f32; 4]>,
+    active: Option<u64>,
+    /// The window's scale, so sizes are given in logical pixels.
+    pub k: f32,
+    pub mouse: [f32; 2],
+    pub down: bool,
+    /// The button went down or up since the last frame.
+    pub pressed: bool,
+    pub released: bool,
+    /// The text field that takes typing, and what was typed for it since the last frame.
+    pub focus: Option<u64>,
+    pub typed: String,
+    pub backspace: bool,
+    pub enter: bool,
+}
+
+impl Ui {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Ui {
+        let atlas = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("glyph atlas"),
+            size: wgpu::Extent3d { width: ATLAS, height: ATLAS, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let screen = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty, count: None };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                entry(0, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
+                entry(1, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+                entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            ],
+        });
+        let view = atlas.create_view(&Default::default());
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: screen.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+            ],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("ui.wgsl").into()) });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ui"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 64, step_mode: wgpu::VertexStepMode::Instance, attributes: &attrs })],
+                compilation_options: Default::default(),
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let cap = 1024;
+        let buf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (cap * 64) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        Ui {
+            pipeline,
+            bind,
+            screen,
+            atlas,
+            buf,
+            cap,
+            quads: Vec::new(),
+            glyphs: HashMap::new(),
+            uploads: Vec::new(),
+            shelf: [0, 0, 0],
+            swash: SwashCache::new(),
+            layouts: HashMap::new(),
+            last_rects: Vec::new(),
+            rects: Vec::new(),
+            active: None,
+            k: 1.0,
+            mouse: [0.0; 2],
+            down: false,
+            pressed: false,
+            released: false,
+            focus: None,
+            typed: String::new(),
+            backspace: false,
+            enter: false,
+        }
+    }
+
+    /// A new frame: nothing on screen yet.
+    pub fn begin(&mut self, k: f32) {
+        self.k = k;
+        self.quads.clear();
+        self.rects.clear();
+    }
+
+    /// Whether `p` is on a widget (as of the last frame drawn).
+    pub fn covers(&self, p: [f32; 2]) -> bool {
+        self.last_rects.iter().any(|r| inside(*r, p))
+    }
+
+    pub fn rect(&mut self, r: [f32; 4], radius: f32, color: [f32; 4]) {
+        self.quads.push([r[0], r[1], r[2], r[3], 0.0, 0.0, 0.0, 0.0, color[0], color[1], color[2], color[3], radius, 0.0, 0.0, 0.0]);
+    }
+
+    pub fn border(&mut self, r: [f32; 4], radius: f32, width: f32, color: [f32; 4]) {
+        self.quads.push([r[0], r[1], r[2], r[3], 0.0, 0.0, 0.0, 0.0, color[0], color[1], color[2], color[3], radius, 0.0, width, 0.0]);
+    }
+
+    /// `text` laid out once at `size` (logical pixels) and kept; at most 512 kept.
+    fn layout(&mut self, fonts: &mut FontSystem, text: &str, size: f32) -> &Buffer {
+        let px = size * self.k;
+        let key = (text.to_string(), px.to_bits());
+        if !self.layouts.contains_key(&key) {
+            if self.layouts.len() > 512 {
+                self.layouts.clear();
+            }
+            let mut buf = Buffer::new(fonts, Metrics::new(px, px * 1.3));
+            buf.set_wrap(Wrap::None);
+            buf.set_size(None, None);
+            buf.set_text(text, &Attrs::new().family(Family::Name("Segoe UI")), Shaping::Advanced, None);
+            buf.shape_until_scroll(fonts, false);
+            self.layouts.insert(key.clone(), buf);
+        }
+        &self.layouts[&key]
+    }
+
+    /// The width and height `text` takes at `size`, in physical pixels.
+    pub fn measure(&mut self, fonts: &mut FontSystem, text: &str, size: f32) -> [f32; 2] {
+        let buf = self.layout(fonts, text, size);
+        let w = buf.layout_runs().map(|r| r.line_w).fold(0.0, f32::max);
+        let h = buf.layout_runs().map(|r| r.line_top + r.line_height).fold(0.0, f32::max);
+        [w, h]
+    }
+
+    /// `text` with its top-left at (x, y) in physical pixels. Letters past `max_w` are left out.
+    pub fn text(&mut self, fonts: &mut FontSystem, text: &str, x: f32, y: f32, size: f32, color: [f32; 4], max_w: f32) {
+        let mut pens = Vec::new();
+        for run in self.layout(fonts, text, size).layout_runs() {
+            for g in run.glyphs {
+                if g.x + g.w > max_w {
+                    continue;
+                }
+                let p = g.physical((x, y), 1.0);
+                pens.push((p.cache_key, p.x as f32, p.y as f32 + run.line_y));
+            }
+        }
+        for (key, px, py) in pens {
+            let Some(g) = self.glyph(fonts, key) else { continue };
+            let q = [px + g.left, py - g.top, g.w, g.h];
+            self.quads.push([q[0], q[1], q[2], q[3], g.uv[0], g.uv[1], g.uv[2], g.uv[3], color[0], color[1], color[2], color[3], 0.0, 1.0, 0.0, 0.0]);
+        }
+    }
+
+    /// A letter's place in the atlas, cut the first time it's drawn.
+    fn glyph(&mut self, fonts: &mut FontSystem, key: CacheKey) -> Option<Glyph> {
+        if let Some(g) = self.glyphs.get(&key) {
+            return *g;
+        }
+        let img = self.swash.get_image_uncached(fonts, key)?;
+        let (w, h) = (img.placement.width, img.placement.height);
+        // Colour letters (emoji) come as RGBA: their alpha is kept as the mask.
+        let mask: Vec<u8> = match img.content {
+            SwashContent::Mask => img.data,
+            SwashContent::Color => img.data.chunks_exact(4).map(|p| p[3]).collect(),
+            SwashContent::SubpixelMask => img.data.chunks_exact(4).map(|p| p[1]).collect(),
+        };
+        let g = if w == 0 || h == 0 {
+            None
+        } else {
+            if self.shelf[0] + w + 1 > ATLAS {
+                self.shelf = [0, self.shelf[1] + self.shelf[2] + 1, 0];
+            }
+            if self.shelf[1] + h + 1 > ATLAS {
+                // Full: start again (the letters on screen are cut again this frame).
+                self.glyphs.clear();
+                self.uploads.clear();
+                self.shelf = [0, 0, 0];
+            }
+            let [x, y, row] = self.shelf;
+            self.shelf = [x + w + 1, y, row.max(h)];
+            self.uploads.push(([x, y, w, h], mask));
+            let a = ATLAS as f32;
+            Some(Glyph { uv: [x as f32 / a, y as f32 / a, (x + w) as f32 / a, (y + h) as f32 / a], left: img.placement.left as f32, top: img.placement.top as f32, w: w as f32, h: h as f32 })
+        };
+        self.glyphs.insert(key, g);
+        g
+    }
+
+    fn hovered(&self, r: [f32; 4]) -> bool {
+        inside(r, self.mouse)
+    }
+
+    /// A rounded button with `label` in its middle; true when it was pressed this frame.
+    pub fn button(&mut self, fonts: &mut FontSystem, r: [f32; 4], label: &str) -> bool {
+        self.rects.push(r);
+        let hover = self.hovered(r);
+        let shade = if hover && self.down { 0.30 } else if hover { 0.22 } else { 0.14 };
+        self.rect(r, 10.0 * self.k, [1.0, 1.0, 1.0, shade]);
+        self.border(r, 10.0 * self.k, 1.0 * self.k, [1.0, 1.0, 1.0, 0.18]);
+        let [w, h] = self.measure(fonts, label, 15.0);
+        self.text(fonts, label, r[0] + (r[2] - w) / 2.0, r[1] + (r[3] - h) / 2.0, 15.0, [1.0; 4], f32::MAX);
+        hover && self.pressed
+    }
+
+    /// A slider from 0 to 1; true while it's being moved. Drag anywhere on it.
+    pub fn slider(&mut self, id: u64, r: [f32; 4], value: &mut f32) -> bool {
+        self.rects.push(r);
+        if self.hovered(r) && self.pressed {
+            self.active = Some(id);
+        }
+        let mut moved = false;
+        if self.active == Some(id) {
+            if self.down {
+                *value = ((self.mouse[0] - r[0]) / r[2]).clamp(0.0, 1.0);
+                moved = true;
+            } else {
+                self.active = None;
+            }
+        }
+        let k = self.k;
+        let track = [r[0], r[1] + r[3] / 2.0 - 2.0 * k, r[2], 4.0 * k];
+        self.rect(track, 2.0 * k, [1.0, 1.0, 1.0, 0.2]);
+        self.rect([track[0], track[1], track[2] * *value, track[3]], 2.0 * k, [1.0, 1.0, 1.0, 0.85]);
+        let knob = 14.0 * k * if self.active == Some(id) { 1.2 } else { 1.0 };
+        self.rect([r[0] + r[2] * *value - knob / 2.0, r[1] + r[3] / 2.0 - knob / 2.0, knob, knob], knob / 2.0, [1.0; 4]);
+        moved
+    }
+
+    /// A one-line text field; true when Enter was pressed in it. A click on it takes the
+    /// keyboard; a click elsewhere gives it back.
+    pub fn field(&mut self, fonts: &mut FontSystem, id: u64, r: [f32; 4], text: &mut String, hint: &str) -> bool {
+        self.rects.push(r);
+        let hover = self.hovered(r);
+        if self.pressed {
+            if hover {
+                self.focus = Some(id);
+            } else if self.focus == Some(id) {
+                self.focus = None;
+            }
+        }
+        let focused = self.focus == Some(id);
+        let mut entered = false;
+        if focused {
+            text.push_str(&self.typed);
+            if self.backspace {
+                text.pop();
+            }
+            entered = self.enter;
+        }
+        let k = self.k;
+        self.rect(r, 10.0 * k, [0.0, 0.0, 0.0, if focused { 0.45 } else { 0.30 }]);
+        self.border(r, 10.0 * k, 1.0 * k, [1.0, 1.0, 1.0, if focused { 0.5 } else { 0.18 }]);
+        let (shown, color) = if text.is_empty() { (hint, [1.0, 1.0, 1.0, 0.45]) } else { (text.as_str(), [1.0; 4]) };
+        let shown = shown.to_string();
+        let [w, h] = self.measure(fonts, &shown, 15.0);
+        let pad = 12.0 * k;
+        let y = r[1] + (r[3] - h) / 2.0;
+        self.text(fonts, &shown, r[0] + pad, y, 15.0, color, r[2] - 2.0 * pad);
+        if focused {
+            let x = if text.is_empty() { r[0] + pad } else { (r[0] + pad + w).min(r[0] + r[2] - pad) };
+            self.rect([x, y, 1.5 * k, h], 0.0, [1.0; 4]);
+        }
+        entered
+    }
+
+    /// Draws the frame's quads onto `target`, over what's there.
+    pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, size: [f32; 2]) {
+        for ([x, y, w, h], px) in self.uploads.drain(..) {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &self.atlas, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
+                &px,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: Some(h) },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+        }
+        queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&[size[0], size[1], 0.0, 0.0]));
+        if self.quads.len() > self.cap {
+            self.cap = self.quads.len().next_power_of_two();
+            self.buf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (self.cap * 64) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        }
+        if !self.quads.is_empty() {
+            queue.write_buffer(&self.buf, 0, bytemuck::cast_slice(&self.quads));
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ui"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_vertex_buffer(0, self.buf.slice(..));
+            pass.draw(0..6, 0..self.quads.len() as u32);
+        }
+        self.last_rects = std::mem::take(&mut self.rects);
+    }
+
+    /// The widgets have taken this frame's input: clear it (also when the frame isn't drawn,
+    /// so a letter or a press isn't taken twice).
+    pub fn consumed(&mut self) {
+        self.pressed = false;
+        self.released = false;
+        self.typed.clear();
+        self.backspace = false;
+        self.enter = false;
+    }
+}
+
+fn inside(r: [f32; 4], p: [f32; 2]) -> bool {
+    p[0] >= r[0] && p[1] >= r[1] && p[0] <= r[0] + r[2] && p[1] <= r[1] + r[3]
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn inside_includes_edges() {
+        assert!(super::inside([10.0, 10.0, 5.0, 5.0], [15.0, 10.0]));
+        assert!(!super::inside([10.0, 10.0, 5.0, 5.0], [15.1, 10.0]));
+    }
+}

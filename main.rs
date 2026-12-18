@@ -8,6 +8,8 @@
 //! blur, Shift + wheel the bend, Alt + wheel the volume. `rym-engine [picture]` (a Windows wallpaper by default).
 //! DirectX 12 on Windows; `WGPU_BACKEND=vulkan` picks Vulkan.
 
+mod ui;
+
 use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache};
 use rymplayer::api::Track;
 use std::sync::{Arc, mpsc};
@@ -213,7 +215,16 @@ struct App {
     wake: Option<winit::event_loop::EventLoopProxy<()>>,
     /// Songs (rows of the list) to play next, in order: right-click adds one.
     queue: Vec<usize>,
+    /// Buttons, sliders and text fields over the glass.
+    ui: Option<ui::Ui>,
 }
+
+/// The list's first row starts this far down (logical pixels), under the toolbar.
+const LIST_TOP: f32 = 64.0;
+
+/// The search field's id (widgets that keep state across frames need one).
+const SEARCH: u64 = 1;
+const VOLUME: u64 = 2;
 
 /// Tab cycles through these.
 const STYLES: [&str; 4] = ["liquid glass", "frosted", "solid", "cover colour"];
@@ -405,38 +416,72 @@ impl App {
     /// Music, Escape gives up.
     fn typed(&mut self, key: &winit::event::KeyEvent) {
         use winit::keyboard::{Key, NamedKey};
+        let Some(ui) = &mut self.ui else { return };
         match &key.logical_key {
             Key::Named(NamedKey::Tab) => {
                 self.style = (self.style + 1) % STYLES.len();
                 self.save_theme();
                 self.title();
             }
-            Key::Named(NamedKey::Enter) if !self.query.is_empty() => {
-                let (q, tx) = (std::mem::take(&mut self.query), self.tx.clone());
-                self.show(&format!("…\n{q}"));
-                self.rt.spawn(async move {
-                    let found = async { rymplayer::api::Api::guest().await?.search(q).await }.await;
-                    let _ = tx.send(Got::Found(found));
-                });
-            }
-            Key::Named(NamedKey::Escape) => {
-                self.query.clear();
-                self.show(PANEL);
-            }
-            Key::Named(NamedKey::Backspace) => {
-                self.query.pop();
-                self.show(&format!("بحث\n{}", self.query));
-            }
+            Key::Named(NamedKey::Enter) => ui.enter = true,
+            Key::Named(NamedKey::Escape) => ui.focus = None,
+            Key::Named(NamedKey::Backspace) => ui.backspace = true,
             _ => match &key.text {
+                // Typing with nothing focused goes to the search field.
                 Some(t) if !t.chars().any(char::is_control) && !self.mods.control_key() => {
-                    self.query.push_str(t);
-                    self.show(&format!("بحث\n{}", self.query));
+                    ui.focus.get_or_insert(SEARCH);
+                    ui.typed.push_str(t);
                 }
                 _ => return,
             },
         }
         if let Some(g) = &self.gpu {
             g.window.request_redraw();
+        }
+    }
+
+    /// Asks YouTube Music for `self.query`; the results come back as `Got::Found`.
+    fn search(&mut self) {
+        let (q, tx) = (self.query.trim().to_string(), self.tx.clone());
+        if q.is_empty() {
+            return;
+        }
+        self.show(&format!("…\n{q}"));
+        self.rt.spawn(async move {
+            let found = async { rymplayer::api::Api::guest().await?.search(q).await }.await;
+            let _ = tx.send(Got::Found(found));
+        });
+    }
+
+    /// The toolbar at the top right: the search field, the style, the volume.
+    fn build_ui(&mut self, sw: f32, k: f32) {
+        let (Some(mut ui), Some(mut fonts)) = (self.ui.take(), self.fonts.take()) else { return };
+        ui.begin(k);
+        let (y, h, gap) = (14.0 * k, 34.0 * k, 10.0 * k);
+        let mut x = sw - 16.0 * k - 140.0 * k;
+        if let Some(a) = &self.audio {
+            let mut v = a.volume();
+            if ui.slider(VOLUME, [x, y, 140.0 * k, h], &mut v) {
+                a.set_volume(v);
+                self.title();
+            }
+        }
+        let label = STYLES[self.style];
+        let bw = ui.measure(&mut fonts, label, 15.0)[0] + 28.0 * k;
+        x -= bw + gap;
+        let restyle = ui.button(&mut fonts, [x, y, bw, h], label);
+        x -= 280.0 * k + gap;
+        let entered = ui.field(&mut fonts, SEARCH, [x, y, 280.0 * k, h], &mut self.query, "ابحث بيوتيوب ميوزك…");
+        ui.consumed();
+        self.ui = Some(ui);
+        self.fonts = Some(fonts);
+        if restyle {
+            self.style = (self.style + 1) % STYLES.len();
+            self.save_theme();
+            self.title();
+        }
+        if entered {
+            self.search();
         }
     }
 
@@ -511,7 +556,7 @@ impl App {
         let [mx, my] = self.mouse;
         let [x, y, w, h] = self.rect;
         let on_panel = mx >= x && my >= y && mx <= x + w && my <= y + h;
-        let row = ((my - 40.0 + self.scroll) / (52.0 * k)).floor();
+        let row = ((my - LIST_TOP * k + self.scroll) / (52.0 * k)).floor();
         (!on_panel && mx >= 60.0 && mx <= 60.0 + 520.0 * k && row >= 0.0 && (row as usize) < self.tracks.len()).then_some(row as usize)
     }
 
@@ -765,6 +810,7 @@ impl ApplicationHandler for App {
         };
         g.fit();
         let window = g.window.clone();
+        self.ui = Some(ui::Ui::new(&g.device, g.config.format));
         self.gpu = Some(g);
         self.start_media(&window);
         self.title();
@@ -798,6 +844,9 @@ impl ApplicationHandler for App {
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse = [position.x as f32, position.y as f32];
+                if let Some(ui) = &mut self.ui {
+                    ui.mouse = self.mouse;
+                }
                 if let Some([dx, dy]) = self.drag {
                     self.rect[0] = self.mouse[0] - dx;
                     self.rect[1] = self.mouse[1] - dy;
@@ -813,6 +862,17 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                if let Some(ui) = &mut self.ui {
+                    let down = state == ElementState::Pressed;
+                    ui.down = down;
+                    ui.pressed |= down;
+                    ui.released |= !down;
+                    g.window.request_redraw();
+                    // A press on a widget is the widget's, not the scene's.
+                    if down && ui.covers(self.mouse) {
+                        return;
+                    }
+                }
                 let Some(g) = &self.gpu else { return };
                 if state == ElementState::Pressed
                     && let Some(b) = self.button_at(g)
@@ -1024,6 +1084,7 @@ impl App {
         if self.list_first != Some(first) {
             self.draw_rows(first);
         }
+        self.build_ui(sw, k);
         let Some(g) = &self.gpu else { return };
         // A place saved for a bigger window: at least 40 px of the panel stays in sight.
         self.rect[0] = self.rect[0].clamp(40.0 - self.rect[2], (sw - 40.0).max(0.0));
@@ -1099,6 +1160,9 @@ impl App {
         pass(&g.targets[0], &g.binds[0], &[(&g.scene, 0, whole)]);
         pass(&g.targets[1], &g.binds[1], &[(&g.copy, 0, whole), (&g.glass, 0, glass0), (&g.bar, 0, on_bar)]);
         pass(&view, &g.binds[2], &[(&g.copy, 0, whole), (&g.glass, 1, glass1), (&g.text, 0, on_panel)]);
+        if let Some(ui) = &mut self.ui {
+            ui.render(&g.device, &g.queue, &mut enc, &view, [sw, sh]);
+        }
         g.queue.submit([enc.finish()]);
         let t1 = Instant::now();
         g.queue.present(frame);
@@ -1192,6 +1256,7 @@ fn main() {
         media_told: None,
         wake: None,
         queue: Vec::new(),
+        ui: None,
     };
     match std::fs::read_to_string(theme_path()) {
         Ok(text) => app.apply_theme(&text),

@@ -66,7 +66,7 @@ fn fs_scene(v: V) -> @location(0) vec4f {
     var col = picture(p);
     // The list, from 60 px in, moving up as it scrolls.
     let size = vec2f(textureDimensions(list));
-    let uv = (p - vec2f(60.0, 40.0 - u.scroll)) / size;
+    let uv = (p - vec2f(60.0, 64.0 * u.k - u.scroll)) / size; // 64: LIST_TOP in main.rs
     if (all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0))) {
         let a = textureSampleLevel(list, samp, uv, 0.0).a;
         col = mix(col, vec3f(1.0), a);
