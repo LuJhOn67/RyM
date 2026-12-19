@@ -228,6 +228,10 @@ struct App {
     due: Option<Instant>,
     /// The song's synced lyrics (empty: none found yet), and the line the panel shows.
     lyrics: Vec<(f32, String)>,
+    /// Romanized Japanese lyrics (same length as `lyrics` when Japanese is detected).
+    romaji: Vec<String>,
+    /// Per-song lyrics timing offset in seconds (loaded/saved via `rymplayer::lyrics_offset`).
+    lyrics_offset: f32,
     line: Option<usize>,
     /// What is being typed for a search (empty: not searching).
     query: String,
@@ -269,6 +273,11 @@ struct App {
     auto_radio: bool,
     /// Last.fm scrobble tracking for the current song: (started_unix_secs, already_scrobbled).
     scrobble_state: (u64, bool),
+    /// Compact always-on-top mini-player widget mode, and saved full window size.
+    mini_mode: bool,
+    saved_full_size: [f32; 2],
+    /// Sleep timer deadline: pauses playback when reached.
+    sleep_until: Option<Instant>,
     /// Songs (rows of the list) to play next, in order: right-click adds one.
     queue: Vec<usize>,
     /// Context menu open at (x, y) for song row index.
@@ -323,11 +332,14 @@ impl Repeat {
             Repeat::One => Repeat::Off,
         }
     }
-    fn label(self) -> &'static str {
-        match self {
-            Repeat::Off => "تكرار: طافي",
-            Repeat::All => "تكرار: الكل",
-            Repeat::One => "تكرار: وحدة",
+    fn label(self, ar: bool) -> &'static str {
+        match (self, ar) {
+            (Repeat::Off, true) => "تكرار: طافي",
+            (Repeat::All, true) => "تكرار: الكل",
+            (Repeat::One, true) => "تكرار: وحدة",
+            (Repeat::Off, false) => "Repeat: Off",
+            (Repeat::All, false) => "Repeat: All",
+            (Repeat::One, false) => "Repeat: One",
         }
     }
 }
@@ -344,11 +356,18 @@ enum Page {
 impl Page {
     const ALL: [Page; 4] = [Page::Songs, Page::Playing, Page::Queue, Page::Settings];
     fn name(self) -> &'static str {
-        match self {
-            Page::Songs => "الأغاني",
-            Page::Playing => "يشتغل هسه",
-            Page::Queue => "الانتظار",
-            Page::Settings => "الإعدادات",
+        self.label(true)
+    }
+    fn label(self, ar: bool) -> &'static str {
+        match (self, ar) {
+            (Page::Songs, true) => "الأغاني",
+            (Page::Playing, true) => "يشتغل هسه",
+            (Page::Queue, true) => "الانتظار",
+            (Page::Settings, true) => "الإعدادات",
+            (Page::Songs, false) => "Songs",
+            (Page::Playing, false) => "Now Playing",
+            (Page::Queue, false) => "Queue",
+            (Page::Settings, false) => "Settings",
         }
     }
 }
@@ -361,17 +380,28 @@ enum Shelf {
     Home,
     Mine,
     Downloads,
+    AiPicks,
 }
 
 impl Shelf {
-    const ALL: [Shelf; 5] = [Shelf::Recent, Shelf::Liked, Shelf::Home, Shelf::Mine, Shelf::Downloads];
+    const ALL: [Shelf; 6] = [Shelf::Recent, Shelf::Liked, Shelf::Home, Shelf::Mine, Shelf::Downloads, Shelf::AiPicks];
     fn name(self) -> &'static str {
-        match self {
-            Shelf::Recent => "آخر ما سمعت",
-            Shelf::Liked => "المعجبة",
-            Shelf::Home => "الرئيسية",
-            Shelf::Mine => "قوائمي",
-            Shelf::Downloads => "التنزيلات",
+        self.label(true)
+    }
+    fn label(self, ar: bool) -> &'static str {
+        match (self, ar) {
+            (Shelf::Recent, true) => "آخر ما سمعت",
+            (Shelf::Liked, true) => "المعجبة",
+            (Shelf::Home, true) => "الرئيسية",
+            (Shelf::Mine, true) => "قوائمي",
+            (Shelf::Downloads, true) => "التنزيلات",
+            (Shelf::AiPicks, true) => "اختيارات AI",
+            (Shelf::Recent, false) => "Recent",
+            (Shelf::Liked, false) => "Liked",
+            (Shelf::Home, false) => "Home",
+            (Shelf::Mine, false) => "Playlists",
+            (Shelf::Downloads, false) => "Downloads",
+            (Shelf::AiPicks, false) => "AI Picks",
         }
     }
 }
@@ -406,6 +436,7 @@ mod icons {
     icon!(HOME, "home-2-bold.svg");
     icon!(MINE, "playlist-minimalistic-3-bold.svg");
     icon!(DOWNLOAD, "download-minimalistic-linear.svg");
+    icon!(AI_PICKS, "headphones-round-linear.svg");
     icon!(REPEAT, "repeat.svg");
     icon!(REPEAT_ONE, "repeat-one-linear.svg");
     icon!(SHUFFLE, "shuffle-linear.svg");
@@ -430,6 +461,7 @@ impl Shelf {
             Shelf::Home => icons::HOME,
             Shelf::Mine => icons::MINE,
             Shelf::Downloads => icons::DOWNLOAD,
+            Shelf::AiPicks => icons::AI_PICKS,
         }
     }
 }
@@ -492,12 +524,14 @@ enum Got {
     Cover(u64, image::RgbaImage, image::RgbaImage),
     /// A song's small cover for the list (`None`: it couldn't be had).
     Thumb(String, Option<Vec<u8>>),
-    Lyrics(u64, Vec<(f32, String)>),
+    Lyrics(u64, Vec<(f32, String)>, Vec<String>),
     Found(anyhow::Result<Vec<Track>>),
     /// Smart radio tracks generated from a seed song.
     Radio(String, anyhow::Result<Vec<Track>>),
     Downloaded(String, anyhow::Result<std::path::PathBuf>),
     SignedIn(anyhow::Result<String>),
+    /// RyM's `config.json` changed on disk: reload audio/EQ/speed live.
+    ConfigChanged,
     /// The theme file changed: its text.
     Theme(String),
     /// A media key, or a button in Windows' media overlay.
@@ -574,16 +608,39 @@ impl App {
             }
         });
         self.lyrics.clear();
+        self.romaji.clear();
+        self.lyrics_offset = rymplayer::lyrics_offset::get(&t.video_id);
         self.show(PANEL);
         let lyrics_tx = tx.clone();
         let lyrics_t = t.clone();
+        let want_romaji = self.config.romaji;
         self.rt.spawn(async move {
             let l = rymplayer::lyrics::for_track(None, lyrics_t).await;
-            let _ = lyrics_tx.send(Got::Lyrics(i, l.map(|l| l.synced).unwrap_or_default()));
+            let synced = l.map(|l| l.synced).unwrap_or_default();
+            let rom = if want_romaji && synced.iter().any(|(_, s)| rymplayer::romaji::has_kana(s)) {
+                let lines: Vec<String> = synced.iter().map(|(_, s)| s.clone()).collect();
+                rymplayer::romaji::romanize(&lines).await
+            } else {
+                Vec::new()
+            };
+            let _ = lyrics_tx.send(Got::Lyrics(i, synced, rom));
         });
         self.rt.spawn(async move {
             let _ = tx.send(Got::Song(i, rymplayer::stream::open_track(t).await));
         });
+    }
+
+    /// Picks Arabic or English string based on `self.config.arabic`.
+    fn tr<'a>(&self, ar: &'a str, en: &'a str) -> &'a str {
+        if self.config.arabic { ar } else { en }
+    }
+
+    /// Toggles Arabic / English UI language and persists it in RyM's `config.json`.
+    fn toggle_language(&mut self) {
+        self.config.arabic = !self.config.arabic;
+        self.config.save();
+        let msg = self.tr("اللغة: عربي", "Language: English").to_string();
+        self.toast(msg);
     }
 
     /// Shows a brief status message toast.
@@ -718,6 +775,87 @@ impl App {
         }
     }
 
+    /// Starts watching `track`'s music video in VLC (if installed) or the default browser.
+    fn watch_video(&mut self, track: Track) {
+        if self.playing {
+            self.toggle();
+        }
+        let title = track.title.clone();
+        let vid = track.video_id.clone();
+        self.toast(format!("جاي يفتح الفيديو: {title}…"));
+        self.rt.spawn(async move {
+            let url = rymplayer::video::watch_url(&vid);
+            if let Some(vlc) = rymplayer::vlc::find()
+                && let Ok((v_url, a_url)) = rymplayer::video::links(&vid).await
+                && rymplayer::video::watch_in_vlc(&vlc, &v_url, a_url.as_deref(), &title).is_ok()
+            {
+                return;
+            }
+            #[cfg(windows)]
+            {
+                let _ = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+            }
+        });
+    }
+
+    /// Downloads `track` as a video file to `Videos/RymPlayer`.
+    fn download_video(&mut self, track: Track) {
+        let title = track.title.clone();
+        let url = rymplayer::video::watch_url(&track.video_id);
+        self.toast(format!("جاي ينزّل الفيديو: {title}…"));
+        self.ask(async move {
+            let res = rymplayer::video::download(&url, true).await;
+            Got::Downloaded(format!("فيديو: {title}"), res)
+        });
+    }
+
+    /// Toggles vocal-removal karaoke mode live on the audio DSP chain.
+    fn toggle_karaoke(&mut self) {
+        self.config.vocals_off = !self.config.vocals_off;
+        rymplayer::fx::set(self.config.fx());
+        self.config.save();
+        self.toast(if self.config.vocals_off { "كاريوكي (إزالة الصوت): شغال 🎤" } else { "كاريوكي: طافي" });
+    }
+
+    /// Toggles compact always-on-top mini-player widget mode (`Ctrl+M`).
+    fn toggle_mini_mode(&mut self) {
+        self.mini_mode = !self.mini_mode;
+        if let Some(g) = &self.gpu {
+            if self.mini_mode {
+                let sz = g.window.inner_size().to_logical::<f32>(g.window.scale_factor());
+                self.saved_full_size = [sz.width.max(400.0), sz.height.max(300.0)];
+                g.window.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
+                let _ = g.window.request_inner_size(winit::dpi::LogicalSize::new(420.0f32, 136.0f32));
+            } else {
+                g.window.set_window_level(winit::window::WindowLevel::Normal);
+                let _ = g.window.request_inner_size(winit::dpi::LogicalSize::new(self.saved_full_size[0], self.saved_full_size[1]));
+            }
+            g.window.request_redraw();
+        }
+    }
+
+    /// Toggles borderless fullscreen (`F11`).
+    fn toggle_fullscreen(&mut self) {
+        if let Some(g) = &self.gpu {
+            let next = if g.window.fullscreen().is_some() {
+                None
+            } else {
+                Some(winit::window::Fullscreen::Borderless(None))
+            };
+            g.window.set_fullscreen(next);
+            g.window.request_redraw();
+        }
+    }
+
+    /// Nudges lyrics timing offset for the current song by `by` seconds and persists it.
+    fn nudge_lyrics(&mut self, by: f32) {
+        if let Some(t) = self.tracks.get(self.song) {
+            self.lyrics_offset = rymplayer::lyrics_offset::shift(&t.video_id, by);
+            self.line = None;
+            self.toast(format!("توقيت الكلمات: {:+.1} ثانية", self.lyrics_offset));
+        }
+    }
+
     /// Starts a smart radio of related songs seeded from `track`.
     fn start_radio(&mut self, track: Track) {
         let title = track.title.clone();
@@ -842,9 +980,10 @@ impl App {
         );
     }
 
-    /// The lyrics line sung at `self.at` and the one after it, when that line changed.
+    /// The lyrics line sung at `self.at` (adjusted by `lyrics_offset`) and the one after it.
     fn follow_lyrics(&mut self) {
-        let Some(i) = self.lyrics.iter().rposition(|(t, _)| *t <= self.at) else { return };
+        let pos = self.at + self.lyrics_offset;
+        let Some(i) = self.lyrics.iter().rposition(|(t, _)| *t <= pos) else { return };
         if self.line == Some(i) {
             return;
         }
@@ -894,10 +1033,18 @@ impl App {
         let shift = self.mods.shift_key();
         let k = self.gpu.as_ref().map_or(1.0, |g| g.window.scale_factor() as f32);
 
-        // Global shortcuts (Ctrl+F focuses search; Ctrl+1..4 switch pages).
+        // Global shortcuts (F11 fullscreen, Ctrl+M mini-player, Ctrl+F search, Ctrl+1..4 pages).
+        if matches!(&key.logical_key, Key::Named(NamedKey::F11)) {
+            self.toggle_fullscreen();
+            return;
+        }
         if ctrl {
             if let Key::Character(c) = &key.logical_key {
                 match c.to_ascii_lowercase().as_str() {
+                    "m" => {
+                        self.toggle_mini_mode();
+                        return;
+                    }
                     "f" => {
                         if let Some(ui) = &mut self.ui {
                             ui.focus = Some(SEARCH);
@@ -1000,12 +1147,17 @@ impl App {
             }
             Key::Character(c) if c.eq_ignore_ascii_case("r") && !ctrl => {
                 self.repeat = self.repeat.next();
-                self.toast(self.repeat.label());
+                let lbl = self.repeat.label(self.config.arabic);
+                self.toast(lbl);
             }
             Key::Character(c) if c.eq_ignore_ascii_case("s") && !ctrl => {
                 self.shuffle = !self.shuffle;
-                self.toast(if self.shuffle { "الخلط: شغال" } else { "الخلط: طافي" });
+                let msg = if self.shuffle { self.tr("الخلط: شغال", "Shuffle: On") } else { self.tr("الخلط: طافي", "Shuffle: Off") }.to_string();
+                self.toast(msg);
             }
+            Key::Character(c) if c.eq_ignore_ascii_case("k") && !ctrl => self.toggle_karaoke(),
+            Key::Character(c) if c == "[" && !ctrl => self.nudge_lyrics(-0.5),
+            Key::Character(c) if c == "]" && !ctrl => self.nudge_lyrics(0.5),
             Key::Named(NamedKey::ArrowDown) if self.page == Page::Songs => {
                 let len = self.list_len();
                 if len > 0 {
@@ -1107,6 +1259,24 @@ impl App {
                 let list = tokio::task::spawn_blocking(|| rymplayer::local::scan(&[rymplayer::stream::music_dir()])).await.unwrap_or_default();
                 Got::List(shelf, Ok(list))
             }),
+            Shelf::AiPicks => {
+                self.toast("جاي يجيب اختيارات الذكاء الاصطناعي…");
+                self.ask(async move {
+                    let res = async {
+                        let api = match signed().await {
+                            Ok(a) => a,
+                            Err(_) => rymplayer::api::Api::guest().await?,
+                        };
+                        let picks = rymplayer::ai::picks(api).await;
+                        if picks.is_empty() {
+                            anyhow::bail!("ماكو اختيارات AI بعد (فعّل RyM AI من إعدادات RyM أو اسمع كم أغنية)")
+                        }
+                        Ok(picks)
+                    }
+                    .await;
+                    Got::List(shelf, res)
+                });
+            }
         }
     }
 
@@ -1123,6 +1293,28 @@ impl App {
         let (mut page_w, mut page_h) = (sw, sh);
         self.content_off = [0.0, 0.0];
         self.page_rect = [0.0, 0.0, sw, sh];
+        if self.mini_mode {
+            let mut expand = false;
+            self.mini_player_ui(&mut ui, fonts, sw, sh, k, &mut act, &mut expand);
+            let atlas_full = ui.atlas_full;
+            ui.consumed();
+            self.ui = Some(ui);
+            self.fonts = Some(font_system);
+            if expand {
+                self.toggle_mini_mode();
+            }
+            match act {
+                Some(0) => self.skip(-1),
+                Some(1) => self.toggle(),
+                Some(2) => self.next(),
+                Some(3) => if let Some(t) = self.tracks.get(self.song).cloned() { self.toggle_like(t); },
+                _ => {}
+            }
+            if atlas_full && let Some(g) = &self.gpu {
+                g.window.request_redraw();
+            }
+            return;
+        }
         if let Some(r) = self.roles() {
             let card = self.expressive_shell(&mut ui, fonts, &r, sw, sh, k, &mut go, &mut shelf, &mut act);
             entered = card.1;
@@ -1137,12 +1329,14 @@ impl App {
         } else {
         // Page tabs, top left.
         let mut x = 16.0 * k;
+        let ar = self.config.arabic;
         for page in Page::ALL {
-            let w = ui.measure(fonts, page.name(), 15.0)[0] + 28.0 * k;
+            let lbl = page.label(ar);
+            let w = ui.measure(fonts, lbl, 15.0)[0] + 28.0 * k;
             if self.page == page {
                 ui.rect([x, y, w, h], self.round(h), self.picked(0.16));
             }
-            if ui.button(fonts, [x, y, w, h], page.name()) && self.page != page {
+            if ui.button(fonts, [x, y, w, h], lbl) && self.page != page {
                 go = Some(page);
             }
             x += w + gap;
@@ -1160,7 +1354,8 @@ impl App {
         }
         let field_w = (x - gap - tabs_end - gap).clamp(120.0 * k, 280.0 * k);
         x -= field_w + gap;
-        entered = ui.field(fonts, SEARCH, [x, y, field_w, h], &mut self.query, "ابحث بيوتيوب ميوزك…");
+        let search_hint = if ar { "ابحث بيوتيوب ميوزك…" } else { "Search YouTube Music…" };
+        entered = ui.field(fonts, SEARCH, [x, y, field_w, h], &mut self.query, search_hint);
         }
 
         // The page, sliding in from the right as it fades in.
@@ -1170,7 +1365,7 @@ impl App {
         ui.fade = (1.0 - self.page_in.x).clamp(0.0, 1.0);
         ui.clip = Some(self.page_rect);
         if self.roles().is_some() && self.page != Page::Playing {
-            ui.text(fonts, self.page.name(), 48.0 * k, 26.0 * k, 40.0, [1.0; 4], page_w - 96.0 * k);
+            ui.text(fonts, self.page.label(self.config.arabic), 48.0 * k, 26.0 * k, 40.0, [1.0; 4], page_w - 96.0 * k);
         }
         match self.page {
             Page::Songs => self.songs_page(&mut ui, fonts, page_h - self.content_off[1], k),
@@ -1201,9 +1396,19 @@ impl App {
         let mut menu_act = None;
         if let Some((pos, row)) = self.menu {
             ui.layer = ui::OVER;
+            let ar = self.config.arabic;
             let liked = self.tracks.get(row).is_some_and(|t| self.likes.contains(&t.video_id));
-            let like_label = if liked { "إلغاء الإعجاب" } else { "إعجاب ♥" };
-            let items = ["تشغيل الآن", "تشغيل تالي (انتظار)", "بدء راديو 📻", like_label, "صفحة الفنان", "صفحة الألبوم", "تنزيل للأوفلاين", "نسخ الاسم"];
+            let like_label = match (liked, ar) {
+                (true, true) => "إلغاء الإعجاب",
+                (false, true) => "إعجاب ♥",
+                (true, false) => "Unlike",
+                (false, false) => "Like ♥",
+            };
+            let items = if ar {
+                ["تشغيل الآن", "تشغيل تالي (انتظار)", "بدء راديو 📻", like_label, "مشاهدة الفيديو 🎬", "تنزيل فيديو 🎬", "صفحة الفنان", "صفحة الألبوم", "تنزيل للأوفلاين", "نسخ الاسم", "نسخ رابط الأغنية"]
+            } else {
+                ["Play now", "Play next (Queue)", "Start Radio 📻", like_label, "Watch Video 🎬", "Download Video 🎬", "Artist page", "Album page", "Download offline", "Copy title", "Copy link"]
+            };
             if let Some(choice) = ui.menu(fonts, pos, [sw, sh], &items) {
                 menu_act = Some((choice, row));
                 self.menu = None;
@@ -1234,10 +1439,20 @@ impl App {
                 }
                 4 => {
                     if let Some(t) = self.tracks.get(row).cloned() {
-                        self.open_artist(t);
+                        self.watch_video(t);
                     }
                 }
                 5 => {
+                    if let Some(t) = self.tracks.get(row).cloned() {
+                        self.download_video(t);
+                    }
+                }
+                6 => {
+                    if let Some(t) = self.tracks.get(row).cloned() {
+                        self.open_artist(t);
+                    }
+                }
+                7 => {
                     if let Some(t) = self.tracks.get(row).cloned() {
                         if let Some(aid) = t.album_id {
                             let label = if t.album.is_empty() { t.title } else { t.album };
@@ -1247,16 +1462,23 @@ impl App {
                         }
                     }
                 }
-                6 => {
+                8 => {
                     if let Some(t) = self.tracks.get(row).cloned() {
                         self.download_track(t);
                     }
                 }
-                7 => {
+                9 => {
                     let names = self.names();
                     if let Some(name) = names.get(row) {
                         ui::copy_text(name);
                         self.toast("اننسخ الاسم");
+                    }
+                }
+                10 => {
+                    if let Some(t) = self.tracks.get(row) {
+                        let url = format!("https://music.youtube.com/watch?v={}", t.video_id);
+                        ui::copy_text(&url);
+                        self.toast("اننسخ رابط الأغنية 🔗");
                     }
                 }
                 _ => {}
@@ -1273,11 +1495,13 @@ impl App {
             }
             Some(4) => {
                 self.shuffle = !self.shuffle;
-                self.toast(if self.shuffle { "الخلط: شغال" } else { "الخلط: طافي" });
+                let msg = if self.shuffle { self.tr("الخلط: شغال", "Shuffle: On") } else { self.tr("الخلط: طافي", "Shuffle: Off") }.to_string();
+                self.toast(msg);
             }
             Some(5) => {
                 self.repeat = self.repeat.next();
-                self.toast(self.repeat.label());
+                let lbl = self.repeat.label(self.config.arabic);
+                self.toast(lbl);
             }
             Some(6) => {
                 if let Some(t) = self.tracks.get(self.song).cloned() {
@@ -1308,26 +1532,79 @@ impl App {
         }
     }
 
+    /// Compact always-on-top mini-player widget UI (`Ctrl+M`).
+    fn mini_player_ui(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sw: f32, sh: f32, k: f32, act: &mut Option<u8>, expand: &mut bool) {
+        ui.layer = ui::OVER;
+        let pad = 10.0 * k;
+        let card = [pad, pad, sw - 2.0 * pad, sh - 2.0 * pad];
+        ui.rect(card, 18.0 * k, [0.09, 0.09, 0.12, 0.88]);
+        ui.border(card, 18.0 * k, 1.0 * k, [1.0, 1.0, 1.0, 0.16]);
+        let pic_s = (card[3] - 28.0 * k).clamp(48.0 * k, 88.0 * k);
+        ui.picture([card[0] + 10.0 * k, card[1] + 10.0 * k, pic_s, pic_s], 12.0 * k, [COVER as f32; 2]);
+        let tx = card[0] + pic_s + 22.0 * k;
+        let tw = (card[0] + card[2] - tx - 44.0 * k).max(60.0 * k);
+        let names = self.names();
+        let now = &names[self.song % names.len()];
+        let (artist, title) = now.split_once(" · ").unwrap_or(("", now));
+        ui.text(fonts, title, tx, card[1] + 12.0 * k, 16.0, [1.0; 4], tw);
+        ui.text(fonts, artist, tx, card[1] + 36.0 * k, 13.0, [1.0, 1.0, 1.0, 0.68], tw);
+        if ui.button(fonts, [card[0] + card[2] - 38.0 * k, card[1] + 8.0 * k, 30.0 * k, 28.0 * k], "↗") {
+            *expand = true;
+        }
+        // Compact controls: Prev, Play/Pause, Next, Like.
+        let liked = self.tracks.get(self.song).is_some_and(|t| self.likes.contains(&t.video_id));
+        let by = card[1] + 62.0 * k;
+        let items = [
+            (0u8, icons::PREVIOUS),
+            (1u8, if self.playing { icons::PAUSE } else { icons::PLAY }),
+            (2u8, icons::NEXT),
+            (3u8, if liked { icons::LIKED } else { icons::HEART_OUTLINE }),
+        ];
+        for (idx, (code, icon)) in items.into_iter().enumerate() {
+            let b = [tx + idx as f32 * 40.0 * k, by, 34.0 * k, 30.0 * k];
+            ui.claim(b);
+            if ui.hovered(b) {
+                ui.rect(b, 10.0 * k, [1.0, 1.0, 1.0, 0.16]);
+            }
+            ui.icon(icon, [b[0] + 8.0 * k, b[1] + 6.0 * k, 18.0 * k, 18.0 * k], [1.0; 4]);
+            if ui.hovered(b) && ui.pressed {
+                *act = Some(code);
+            }
+        }
+        // Seek bar along bottom edge.
+        let bar = [card[0] + 12.0 * k, card[1] + card[3] - 12.0 * k, card[2] - 24.0 * k, 4.0 * k];
+        let hit = [bar[0], bar[1] - 8.0 * k, bar[2], 18.0 * k];
+        ui.claim(hit);
+        if ui.hovered(hit) && ui.down {
+            self.seek_to(((ui.mouse[0] - bar[0]) / bar[2]).clamp(0.0, 1.0));
+        }
+        ui.rect(bar, 2.0 * k, [1.0, 1.0, 1.0, 0.2]);
+        let done = (self.at / self.length()).clamp(0.0, 1.0);
+        ui.rect([bar[0], bar[1], bar[2] * done, bar[3]], 2.0 * k, [1.0; 4]);
+    }
+
     /// The songs, one row each: the one playing lit, the one under the pointer a little.
     fn songs_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sh: f32, k: f32) {
         // The shelves, above the list (in the side list when expressive), or a back header
         // when viewing an artist/album/playlist page.
         let mut x = 48.0 * k;
+        let ar = self.config.arabic;
         if let Some(title) = self.view_title.clone() {
             let back_r = [x, 62.0 * k, 96.0 * k, 32.0 * k];
-            if ui.button(fonts, back_r, "← رجوع") {
+            if ui.button(fonts, back_r, if ar { "← رجوع" } else { "← Back" }) {
                 self.open_shelf(self.shelf);
             }
             ui.text(fonts, &title, x + 110.0 * k, 66.0 * k, 18.0, [1.0, 1.0, 1.0, 0.9], 460.0 * k);
         } else {
             let shelves = if self.style == EXPRESSIVE { &[][..] } else { &Shelf::ALL[..] };
             for &shelf in shelves {
-                let w = ui.measure(fonts, shelf.name(), 15.0)[0] + 24.0 * k;
+                let lbl = shelf.label(ar);
+                let w = ui.measure(fonts, lbl, 15.0)[0] + 24.0 * k;
                 let r = [x, 62.0 * k, w, 32.0 * k];
                 if self.shelf == shelf {
                     ui.rect(r, self.round(r[3]), self.picked(0.16));
                 }
-                if ui.button(fonts, r, shelf.name()) {
+                if ui.button(fonts, r, lbl) {
                     self.open_shelf(shelf);
                 }
                 x += w + 8.0 * k;
@@ -1430,20 +1707,23 @@ impl App {
         centred(ui, fonts, &title, 76.0 * k + top - if top > 0.0 { 48.0 * k } else { 0.0 }, 34.0, 1.0);
         centred(ui, fonts, &artist, 124.0 * k + top - if top > 0.0 { 48.0 * k } else { 0.0 }, 20.0, 0.7);
         // Quick action pills on Now Playing: Like, Shuffle, Repeat, Download, Artist, Album.
+        let ar = self.config.arabic;
         let ctrl_y = 158.0 * k + (top - 48.0 * k).max(0.0);
         let cur_track = self.tracks.get(self.song).cloned();
         let is_liked = cur_track.as_ref().is_some_and(|t| self.likes.contains(&t.video_id));
         let mut btns: Vec<(&str, bool, u8)> = vec![
-            (if is_liked { "معجبة ♥" } else { "إعجاب ♡" }, is_liked, 0),
-            (if self.shuffle { "خلط: شغال" } else { "خلط" }, self.shuffle, 1),
-            (self.repeat.label(), self.repeat != Repeat::Off, 2),
+            (if is_liked { if ar { "معجبة ♥" } else { "Liked ♥" } } else if ar { "إعجاب ♡" } else { "Like ♡" }, is_liked, 0),
+            (if self.shuffle { if ar { "خلط: شغال" } else { "Shuffle: On" } } else if ar { "خلط" } else { "Shuffle" }, self.shuffle, 1),
+            (self.repeat.label(ar), self.repeat != Repeat::Off, 2),
+            (if self.config.vocals_off { if ar { "كاريوكي 🎤" } else { "Karaoke 🎤" } } else if ar { "كاريوكي" } else { "Karaoke" }, self.config.vocals_off, 7),
         ];
         if cur_track.is_some() {
-            btns.push(("راديو 📻", false, 6));
-            btns.push(("تنزيل ⬇", false, 3));
-            btns.push(("الفنان", false, 4));
+            btns.push((if ar { "راديو 📻" } else { "Radio 📻" }, false, 6));
+            btns.push((if ar { "فيديو 🎬" } else { "Video 🎬" }, false, 8));
+            btns.push((if ar { "تنزيل ⬇" } else { "Download ⬇" }, false, 3));
+            btns.push((if ar { "الفنان" } else { "Artist" }, false, 4));
             if cur_track.as_ref().and_then(|t| t.album_id.as_ref()).is_some() {
-                btns.push(("الألبوم", false, 5));
+                btns.push((if ar { "الألبوم" } else { "Album" }, false, 5));
             }
         }
         let widths: Vec<f32> = btns.iter().map(|(l, _, _)| ui.measure(fonts, l, 14.0)[0] + 22.0 * k).collect();
@@ -1463,8 +1743,8 @@ impl App {
         if let Some(code) = clicked_act {
             match code {
                 0 => if let Some(t) = cur_track.clone() { self.toggle_like(t); },
-                1 => { self.shuffle = !self.shuffle; self.toast(if self.shuffle { "الخلط: شغال" } else { "الخلط: طافي" }); }
-                2 => { self.repeat = self.repeat.next(); self.toast(self.repeat.label()); }
+                1 => { self.shuffle = !self.shuffle; let msg = if self.shuffle { self.tr("الخلط: شغال", "Shuffle: On") } else { self.tr("الخلط: طافي", "Shuffle: Off") }.to_string(); self.toast(msg); }
+                2 => { self.repeat = self.repeat.next(); let lbl = self.repeat.label(self.config.arabic); self.toast(lbl); }
                 3 => if let Some(t) = cur_track.clone() { self.download_track(t); },
                 4 => if let Some(t) = cur_track.clone() { self.open_artist(t); },
                 5 => if let Some(t) = cur_track.clone() && let Some(aid) = t.album_id {
@@ -1472,6 +1752,8 @@ impl App {
                     self.open_album(lbl, aid);
                 },
                 6 => if let Some(t) = cur_track.clone() { self.start_radio(t); },
+                7 => self.toggle_karaoke(),
+                8 => if let Some(t) = cur_track.clone() { self.watch_video(t); },
                 _ => {}
             }
         }
@@ -1489,11 +1771,14 @@ impl App {
         ui.text(fonts, &total_s, seek_x + seek_w + 10.0 * k, seek_y + 3.0 * k, 13.0, [1.0, 1.0, 1.0, 0.7], 54.0 * k);
 
         if self.lyrics.is_empty() {
-            centred(ui, fonts, "ماكو كلمات متزامنة لهالأغنية", (sh * 0.56).max(seek_y + 44.0 * k), 22.0, 0.6);
+            let empty_msg = if ar { "ماكو كلمات متزامنة لهالأغنية" } else { "No synced lyrics for this song" };
+            centred(ui, fonts, empty_msg, (sh * 0.56).max(seek_y + 44.0 * k), 22.0, 0.6);
             return;
         }
-        let now = self.lyrics.iter().rposition(|(t, _)| *t <= self.at);
-        let line = 48.0 * k;
+        let pos = self.at + self.lyrics_offset;
+        let now = self.lyrics.iter().rposition(|(t, _)| *t <= pos);
+        let has_rom = self.romaji.len() == self.lyrics.len() && self.config.romaji;
+        let line = if has_rom { 62.0 * k } else { 48.0 * k };
         // The lyrics start under the controls and seek bar.
         let first = seek_y + 38.0 * k;
         let middle = (sh * 0.62).max(first + 2.0 * line);
@@ -1504,15 +1789,31 @@ impl App {
                 continue;
             }
             let lit = Some(i) == now;
+            if lit {
+                let start_t = self.lyrics[i].0;
+                let end_t = self.lyrics.get(i + 1).map_or(self.length(), |(t, _)| *t);
+                let fill = ((pos - start_t) / (end_t - start_t).max(0.2)).clamp(0.0, 1.0);
+                let [tw, th] = ui.measure(fonts, text, 30.0);
+                let bw = (tw + 28.0 * k).min(sw - 32.0 * k);
+                let bx = (sw - bw) / 2.0;
+                let bh = th + 8.0 * k;
+                ui.rect([bx, y - 4.0 * k, bw, bh], bh / 2.0, [1.0, 1.0, 1.0, 0.08]);
+                ui.rect([bx, y - 4.0 * k, bw * fill, bh], bh / 2.0, self.picked(0.22));
+            }
             centred(ui, fonts, text, y, if lit { 30.0 } else { 24.0 }, if lit { 1.0 } else { 0.4 });
+            if has_rom && let Some(rom) = self.romaji.get(i) && !rom.is_empty() {
+                centred(ui, fonts, rom, y + if lit { 34.0 } else { 28.0 } * k, 15.0, if lit { 0.72 } else { 0.28 });
+            }
         }
     }
 
     /// The songs queued to play next; each can be taken out.
     fn queue_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, k: f32) {
         let names = self.names();
+        let ar = self.config.arabic;
         if self.queue.is_empty() {
-            ui.text(fonts, "قائمة الانتظار فاضية: كليك يمين على أغنية يضيفها", 64.0 * k, LIST_TOP * k + 16.0 * k, 20.0, [1.0, 1.0, 1.0, 0.6], f32::MAX);
+            let msg = if ar { "قائمة الانتظار فاضية: كليك يمين على أغنية يضيفها" } else { "Queue is empty: right-click any song to add it" };
+            ui.text(fonts, msg, 64.0 * k, LIST_TOP * k + 16.0 * k, 20.0, [1.0, 1.0, 1.0, 0.6], f32::MAX);
             return;
         }
         let row = 52.0 * k;
@@ -1523,7 +1824,7 @@ impl App {
             let name = format!("{}. {}", j + 1, names[i % names.len()]);
             let th = ui.measure(fonts, &name, 20.0)[1];
             ui.text(fonts, &name, 64.0 * k, top + (row - th) / 2.0, 20.0, [1.0; 4], 460.0 * k);
-            if ui.button(fonts, [560.0 * k, top + 9.0 * k, 76.0 * k, 34.0 * k], "شيل") {
+            if ui.button(fonts, [560.0 * k, top + 9.0 * k, 76.0 * k, 34.0 * k], if ar { "شيل" } else { "Remove" }) {
                 out = Some(j);
             }
         }
@@ -1532,7 +1833,7 @@ impl App {
             self.title();
         }
         let top = LIST_TOP * k + self.queue.len() as f32 * row + 12.0 * k;
-        if ui.button(fonts, [48.0 * k, top, 120.0 * k, 36.0 * k], "فرّغ الكل") {
+        if ui.button(fonts, [48.0 * k, top, 120.0 * k, 36.0 * k], if ar { "فرّغ الكل" } else { "Clear all" }) {
             self.queue.clear();
             self.title();
         }
@@ -1579,17 +1880,18 @@ impl App {
             ui.text(fonts, label, px + 52.0 * k, y + (ph - th) / 2.0, 16.0, ink, pw - 72.0 * k);
             ui.hovered(p) && ui.pressed
         };
+        let ar = self.config.arabic;
         for page in Page::ALL {
-            if pill(ui, fonts, y, page.icon(), page.name(), self.page == page) && self.page != page {
+            if pill(ui, fonts, y, page.icon(), page.label(ar), self.page == page) && self.page != page {
                 *go = Some(page);
             }
             y += ph + 4.0 * k;
         }
         y += 16.0 * k;
-        ui.text(fonts, "المكتبة", px + 20.0 * k, y, 14.0, rgba(r.on_surface_variant, 0.8), f32::MAX);
+        ui.text(fonts, if ar { "المكتبة" } else { "Library" }, px + 20.0 * k, y, 14.0, rgba(r.on_surface_variant, 0.8), f32::MAX);
         y += 30.0 * k;
         for s in Shelf::ALL {
-            if pill(ui, fonts, y, s.icon(), s.name(), self.page == Page::Songs && self.shelf == s) {
+            if pill(ui, fonts, y, s.icon(), s.label(ar), self.page == Page::Songs && self.shelf == s) {
                 *go = (self.page != Page::Songs).then_some(Page::Songs);
                 *shelf = Some(s);
             }
@@ -1597,7 +1899,7 @@ impl App {
         }
         // Search and volume at the foot of the list.
         let foot = side[1] + side[3] - 16.0 * k;
-        let entered = ui.field(fonts, SEARCH, [px, foot - 78.0 * k, pw, 34.0 * k], &mut self.query, "ابحث…");
+        let entered = ui.field(fonts, SEARCH, [px, foot - 78.0 * k, pw, 34.0 * k], &mut self.query, if ar { "ابحث…" } else { "Search…" });
         if let Some(a) = &self.audio {
             let mut v = a.volume();
             if ui.slider(VOLUME, [px, foot - 32.0 * k, pw, 28.0 * k], &mut v) {
@@ -1698,38 +2000,49 @@ impl App {
     /// Full settings: account sign-in, audio speed/EQ/reverb, and glass/style look.
     fn settings_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sh: f32, k: f32) {
         let x = 64.0 * k;
-        let max_s = (920.0 * k - (sh - LIST_TOP * k)).max(0.0);
+        let ar = self.config.arabic;
+        let max_s = (1100.0 * k - (sh - LIST_TOP * k)).max(0.0);
         self.settings_scroll = self.settings_scroll.clamp(0.0, max_s);
         let mut y = LIST_TOP * k + 8.0 * k - self.settings_scroll;
 
+        // 0. Language toggle (Arabic / English, synced with RyM Config).
+        let lang_lbl = if ar { "اللغة: العربية (اضغط للإنكليزية)" } else { "Language: English (click for Arabic)" };
+        let lw = ui.measure(fonts, lang_lbl, 15.0)[0] + 28.0 * k;
+        ui.rect([x, y, lw, 34.0 * k], self.round(34.0 * k), self.picked(0.18));
+        if ui.button(fonts, [x, y, lw, 34.0 * k], lang_lbl) {
+            self.toggle_language();
+        }
+        y += 48.0 * k;
+
         // 1. Account / Sign-in section.
-        ui.text(fonts, "الحساب (YouTube Music)", x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
+        ui.text(fonts, if ar { "الحساب (YouTube Music)" } else { "Account (YouTube Music)" }, x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
         y += 34.0 * k;
         let signed_in = rymplayer::secret::has_cookie();
         let status_txt = if self.signing_in {
-            "جاي يسجّل دخول…"
+            if ar { "جاي يسجّل دخول…" } else { "Signing in…" }
         } else if signed_in {
-            "مسجّل دخول ✓ (الرئيسية وقوائمي والإعجابات شغالة)"
+            if ar { "مسجّل دخول ✓ (الرئيسية وقوائمي والإعجابات شغالة)" } else { "Signed in ✓ (Home, Playlists & Likes active)" }
         } else {
-            "وضع الضيف (سجّل دخول حتى تفتح الرئيسية وقوائمك)"
+            if ar { "وضع الضيف (سجّل دخول حتى تفتح الرئيسية وقوائمك)" } else { "Guest mode (sign in for Home & Playlists)" }
         };
         ui.text(fonts, status_txt, x, y, 15.0, [1.0, 1.0, 1.0, 0.7], f32::MAX);
         y += 30.0 * k;
         if signed_in {
-            if ui.button(fonts, [x, y, 150.0 * k, 34.0 * k], "تسجيل الخروج") {
+            if ui.button(fonts, [x, y, 150.0 * k, 34.0 * k], if ar { "تسجيل الخروج" } else { "Sign out" }) {
                 rymplayer::secret::forget_cookie();
-                self.toast("تم تسجيل الخروج");
+                let msg = self.tr("تم تسجيل الخروج", "Signed out").to_string();
+                self.toast(msg);
             }
-        } else if ui.button(fonts, [x, y, 220.0 * k, 34.0 * k], "تسجيل الدخول بيوتيوب ميوزك") {
+        } else if ui.button(fonts, [x, y, 230.0 * k, 34.0 * k], if ar { "تسجيل الدخول بيوتيوب ميوزك" } else { "Sign in to YouTube Music" }) {
             self.start_sign_in();
         }
         // Discord RPC, Auto-Radio, Desktop Glass toggles + Last.fm status.
         y += 46.0 * k;
         let mut tx = x;
         let toggles = [
-            (if self.config.discord { "Discord RPC: شغال" } else { "Discord RPC: طافي" }, self.config.discord, 0u8),
-            (if self.auto_radio { "راديو تلقائي: شغال" } else { "راديو تلقائي: طافي" }, self.auto_radio, 1u8),
-            (if self.desktop_glass { "زجاج على سطح المكتب: شغال" } else { "زجاج على سطح المكتب: طافي" }, self.desktop_glass, 2u8),
+            (if self.config.discord { if ar { "Discord RPC: شغال" } else { "Discord RPC: On" } } else if ar { "Discord RPC: طافي" } else { "Discord RPC: Off" }, self.config.discord, 0u8),
+            (if self.auto_radio { if ar { "راديو تلقائي: شغال" } else { "Auto-Radio: On" } } else if ar { "راديو تلقائي: طافي" } else { "Auto-Radio: Off" }, self.auto_radio, 1u8),
+            (if self.desktop_glass { if ar { "زجاج على سطح المكتب: شغال" } else { "Desktop Glass: On" } } else if ar { "زجاج على سطح المكتب: طافي" } else { "Desktop Glass: Off" }, self.desktop_glass, 2u8),
         ];
         for (lbl, on, code) in toggles {
             let w = ui.measure(fonts, lbl, 14.0)[0] + 24.0 * k;
@@ -1761,15 +2074,66 @@ impl App {
             }
             tx += w + 8.0 * k;
         }
+        // Row 2 of toggles: Romaji lyrics, Mini-Player widget, and Sleep Timer.
+        y += 42.0 * k;
+        let mut rx = x;
+        let rom_lbl = if self.config.romaji { if ar { "روماجي للياباني: شغال" } else { "Romaji: On" } } else if ar { "روماجي للياباني: طافي" } else { "Romaji: Off" };
+        let rw = ui.measure(fonts, rom_lbl, 14.0)[0] + 24.0 * k;
+        if self.config.romaji {
+            ui.rect([rx, y, rw, 32.0 * k], self.round(32.0 * k), self.picked(0.22));
+        }
+        if ui.button(fonts, [rx, y, rw, 32.0 * k], rom_lbl) {
+            self.config.romaji = !self.config.romaji;
+            self.config.save();
+        }
+        rx += rw + 8.0 * k;
+        let mini_lbl = if ar { "وضع الودجت المصغّر (Ctrl+M)" } else { "Mini-Player (Ctrl+M)" };
+        let mw = ui.measure(fonts, mini_lbl, 14.0)[0] + 24.0 * k;
+        if ui.button(fonts, [rx, y, mw, 32.0 * k], mini_lbl) {
+            self.toggle_mini_mode();
+        }
+        rx += mw + 8.0 * k;
+        let kar_lbl = if self.config.vocals_off { if ar { "كاريوكي (إزالة الصوت): شغال 🎤" } else { "Karaoke (Vocals Off): On 🎤" } } else if ar { "كاريوكي (إزالة الصوت): طافي" } else { "Karaoke: Off" };
+        let kw = ui.measure(fonts, kar_lbl, 14.0)[0] + 24.0 * k;
+        if self.config.vocals_off {
+            ui.rect([rx, y, kw, 32.0 * k], self.round(32.0 * k), self.picked(0.22));
+        }
+        if ui.button(fonts, [rx, y, kw, 32.0 * k], kar_lbl) {
+            self.toggle_karaoke();
+        }
+        y += 42.0 * k;
+        let ai_txt = format!("RyM AI: {}", rymplayer::ai::status());
+        ui.text(fonts, &ai_txt, x, y, 14.0, [1.0, 1.0, 1.0, 0.7], f32::MAX);
+        y += 28.0 * k;
+        let sleep_lbl = match self.sleep_until {
+            Some(until) => {
+                let rem = until.saturating_duration_since(Instant::now()).as_secs();
+                if ar { format!("مؤقت النوم: باقي {}:{:02}", rem / 60, rem % 60) } else { format!("Sleep Timer: {}:{:02} left", rem / 60, rem % 60) }
+            }
+            None => if ar { "مؤقت النوم: طافي".to_string() } else { "Sleep Timer: Off".to_string() },
+        };
+        ui.text(fonts, &sleep_lbl, x, y + 6.0 * k, 15.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
+        let mut sx = x + 190.0 * k;
+        for (lbl, mins) in [(if ar { "طافي" } else { "Off" }, 0u64), (if ar { "15د" } else { "15m" }, 15), (if ar { "30د" } else { "30m" }, 30), (if ar { "60د" } else { "60m" }, 60)] {
+            let w = ui.measure(fonts, lbl, 14.0)[0] + 20.0 * k;
+            if ui.button(fonts, [sx, y, w, 30.0 * k], lbl) {
+                self.sleep_until = (mins > 0).then(|| Instant::now() + std::time::Duration::from_secs(mins * 60));
+                let msg = if mins > 0 {
+                    if ar { format!("مؤقت النوم: {mins} دقيقة") } else { format!("Sleep timer: {mins} min") }
+                } else if ar { "انطفى مؤقت النوم".into() } else { "Sleep timer off".into() };
+                self.toast(msg);
+            }
+            sx += w + 8.0 * k;
+        }
         if !self.config.lastfm_session.is_empty() {
             y += 40.0 * k;
-            let lfm = format!("Last.fm متصل ✓ (@{})", self.config.lastfm_user);
+            let lfm = if ar { format!("Last.fm متصل ✓ (@{})", self.config.lastfm_user) } else { format!("Last.fm connected ✓ (@{})", self.config.lastfm_user) };
             ui.text(fonts, &lfm, x, y, 14.0, [1.0, 1.0, 1.0, 0.7], f32::MAX);
         }
         y += 48.0 * k;
 
         // 2. Audio settings: Speed, Modes, EQ presets, Reverb (synced live with RyM Config).
-        ui.text(fonts, "الصوت والمعادل (EQ)", x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
+        ui.text(fonts, if ar { "الصوت والمعادل (EQ)" } else { "Audio & Equalizer (EQ)" }, x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
         y += 34.0 * k;
         let mut mx = x;
         for (name, spd, pitch, rev) in rymplayer::fx::MODES {
@@ -1791,7 +2155,7 @@ impl App {
             mx += w + 8.0 * k;
         }
         y += 44.0 * k;
-        let speed_lbl = format!("السرعة  {:.2}x", self.config.speed);
+        let speed_lbl = if ar { format!("السرعة  {:.2}x", self.config.speed) } else { format!("Speed  {:.2}x", self.config.speed) };
         ui.text(fonts, &speed_lbl, x, y, 16.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
         let mut sv = ((self.config.speed - 0.5) / 1.5).clamp(0.0, 1.0);
         if ui.slider(SPEED_SLIDER, [x, y + 26.0 * k, 360.0 * k, 26.0 * k], &mut sv) {
@@ -1817,7 +2181,7 @@ impl App {
             ex += w + 8.0 * k;
         }
         y += 44.0 * k;
-        let rev_lbl = format!("الصدى (Reverb)  {:.0}%", self.config.reverb * 100.0);
+        let rev_lbl = if ar { format!("الصدى (Reverb)  {:.0}%", self.config.reverb * 100.0) } else { format!("Reverb  {:.0}%", self.config.reverb * 100.0) };
         ui.text(fonts, &rev_lbl, x, y, 16.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
         let mut rv = self.config.reverb.clamp(0.0, 1.0);
         if ui.slider(REVERB_SLIDER, [x, y + 26.0 * k, 360.0 * k, 26.0 * k], &mut rv) {
@@ -1828,7 +2192,7 @@ impl App {
         y += 68.0 * k;
 
         // 3. Visual style & glass settings.
-        ui.text(fonts, "الستايل والزجاج", x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
+        ui.text(fonts, if ar { "الستايل والزجاج" } else { "Style & Glass" }, x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
         y += 36.0 * k;
         let mut bx = x;
         for (i, name) in STYLES.iter().enumerate() {
@@ -1848,7 +2212,11 @@ impl App {
             bx += w + 10.0 * k;
         }
         y += 56.0 * k;
-        let rows: [(&str, u64, f32, f32); 3] = [("البلر", 10, self.blur, 40.0), ("الانكسار", 11, self.bend, 120.0), ("تشتيت الألوان", 12, self.disp, 0.5)];
+        let rows: [(&str, u64, f32, f32); 3] = [
+            (if ar { "البلر" } else { "Blur" }, 10, self.blur, 40.0),
+            (if ar { "الانكسار" } else { "Refraction" }, 11, self.bend, 120.0),
+            (if ar { "تشتيت الألوان" } else { "Dispersion" }, 12, self.disp, 0.5),
+        ];
         for (label, id, value, max) in rows {
             let shown = if max < 1.0 { format!("{label}  {value:.2}") } else { format!("{label}  {value:.0}") };
             ui.text(fonts, &shown, x, y, 16.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
@@ -1864,7 +2232,8 @@ impl App {
             }
             y += 66.0 * k;
         }
-        ui.text(fonts, "إعدادات الصوت تنحفظ بـ RyM، والزجاج بملف engine-theme.toml", x, y, 14.0, [1.0, 1.0, 1.0, 0.5], f32::MAX);
+        let foot_note = if ar { "إعدادات الصوت تنحفظ بـ RyM، والزجاج بملف engine-theme.toml" } else { "Audio saves to RyM config; glass saves to engine-theme.toml" };
+        ui.text(fonts, foot_note, x, y, 14.0, [1.0, 1.0, 1.0, 0.5], f32::MAX);
     }
 
     /// Takes the theme file's values; unknown keys and bad numbers are left alone.
@@ -2274,11 +2643,13 @@ fn build_a11y_tree(
     }
 }
 
-/// Looks at the theme file once a second and sends its text when it changed (a file's date is
-/// one quick look, so this costs nothing while idle).
+/// Watches `engine-theme.toml` and RyM's `config.json` once a second and sends updates
+/// when either changes on disk (one metadata stat per second = 0% CPU while idle).
 fn watch_theme(tx: mpsc::Sender<Got>, wake: winit::event_loop::EventLoopProxy<UserEvent>) {
     std::thread::spawn(move || {
         let mut seen = None;
+        let cfg_path = rymplayer::data_dir().join("config.json");
+        let mut seen_cfg = std::fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
         loop {
             let at = std::fs::metadata(theme_path()).and_then(|m| m.modified()).ok();
             if at.is_some() && at != seen {
@@ -2287,6 +2658,13 @@ fn watch_theme(tx: mpsc::Sender<Got>, wake: winit::event_loop::EventLoopProxy<Us
                     if tx.send(Got::Theme(text)).is_err() || wake.send_event(UserEvent::Wake).is_err() {
                         return;
                     }
+                }
+            }
+            let cat = std::fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
+            if cat.is_some() && cat != seen_cfg {
+                seen_cfg = cat;
+                if tx.send(Got::ConfigChanged).is_err() || wake.send_event(UserEvent::Wake).is_err() {
+                    return;
                 }
             }
             std::thread::sleep(std::time::Duration::from_secs(1));
@@ -2570,6 +2948,20 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     return;
                 }
+                // Click on the glass player bar's progress line to seek.
+                if state == ElementState::Pressed && self.style != EXPRESSIVE && !self.mini_mode {
+                    let (bar, _, _) = self.bar(g);
+                    let k = g.window.scale_factor() as f32;
+                    let side = bar[3] - 16.0 * k;
+                    let x0 = bar[0] + 18.0 * k + side + 14.0 * k;
+                    let x1 = bar[0] + bar[2] - bar[3] * 0.5;
+                    let y0 = bar[1] + bar[3] - 18.0 * k;
+                    let y1 = bar[1] + bar[3];
+                    if self.mouse[0] >= x0 && self.mouse[0] <= x1 && self.mouse[1] >= y0 && self.mouse[1] <= y1 && x1 > x0 {
+                        self.seek_to((self.mouse[0] - x0) / (x1 - x0));
+                        return;
+                    }
+                }
                 let [x, y, w, h] = self.rect;
                 let [mx, my] = self.mouse;
                 let inside = self.style != EXPRESSIVE && mx >= x && my >= y && mx <= x + w && my <= y + h;
@@ -2630,7 +3022,7 @@ impl ApplicationHandler<UserEvent> for App {
         };
         let settle = self.gpu.as_ref().and_then(|g| g.resize_at.map(|t| t + RESIZE_SETTLE));
         let toast_end = self.status.as_ref().map(|(_, t)| *t + std::time::Duration::from_millis(3600));
-        let soonest = [self.due, tick, settle, toast_end].into_iter().flatten().min();
+        let soonest = [self.due, tick, settle, toast_end, self.sleep_until].into_iter().flatten().min();
         el.set_control_flow(match soonest {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,
@@ -2704,7 +3096,18 @@ impl App {
                         }
                     }
                 }
-                Got::Lyrics(t, l) if t == self.ticket => self.lyrics = l,
+                Got::Lyrics(t, l, rom) if t == self.ticket => {
+                    self.lyrics = l;
+                    self.romaji = rom;
+                }
+                Got::ConfigChanged => {
+                    let fresh = rymplayer::config::Config::load();
+                    rymplayer::fx::set(fresh.fx());
+                    if let Some(a) = &self.audio {
+                        a.set_speed(fresh.speed);
+                    }
+                    self.config = fresh;
+                }
                 Got::Thumb(id, Some(px)) => {
                     if let (Some(ui), Some(g)) = (&mut self.ui, &self.gpu) {
                         // A cover pushed out can be asked for again when its row shows.
@@ -2817,6 +3220,15 @@ impl App {
             }
             _ => {}
         }
+        if let Some(until) = self.sleep_until
+            && Instant::now() >= until
+        {
+            self.sleep_until = None;
+            if self.playing {
+                self.toggle();
+            }
+            self.toast("انتهى مؤقت النوم — تم الإيقاف");
+        }
         self.follow_lyrics();
         self.tell_media();
         if let Some(g) = &mut self.gpu {
@@ -2926,8 +3338,8 @@ impl App {
         if let Some(ui) = &mut self.ui {
             ui.render(&g.device, &g.queue, &mut enc, &g.targets[0], room, ui::CONTENT);
         }
-        // Expressive draws its panels and bar with the UI layer: no glass.
-        let flat = self.style == EXPRESSIVE;
+        // Expressive and mini-player draw their own panels/bars with the UI layer: no glass.
+        let flat = self.style == EXPRESSIVE || self.mini_mode;
         let none = [0.0; 4];
         let (glass0, on_bar, glass1, on_panel) = if flat { (none, none, none, none) } else { (glass0, on_bar, glass1, on_panel) };
         pass(&mut enc, &g.targets[1], &g.binds[1], &[(&g.copy, 0, whole), (&g.glass, 0, glass0), (&g.bar, 0, on_bar)]);
@@ -3054,6 +3466,8 @@ fn main() {
         gap: std::time::Duration::from_secs(1) / 60,
         due: None,
         lyrics: Vec::new(),
+        romaji: Vec::new(),
+        lyrics_offset: 0.0,
         line: None,
         query: String::new(),
         ticket: 0,
@@ -3075,6 +3489,9 @@ fn main() {
         desktop_glass: false,
         auto_radio: true,
         scrobble_state: (0, false),
+        mini_mode: false,
+        saved_full_size: [1100.0, 720.0],
+        sleep_until: None,
         queue: Vec::new(),
         menu: None,
         kb_row: None,
