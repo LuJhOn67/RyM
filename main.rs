@@ -1156,6 +1156,20 @@ impl App {
                 self.toast(msg);
             }
             Key::Character(c) if c.eq_ignore_ascii_case("k") && !ctrl => self.toggle_karaoke(),
+            Key::Character(c) if c.eq_ignore_ascii_case("g") && !ctrl => {
+                self.desktop_glass = !self.desktop_glass;
+                if let Some(tb) = &self.taskbar {
+                    tb.set_backdrop(self.desktop_glass);
+                }
+                self.save_theme();
+                let msg = if self.desktop_glass {
+                    self.tr("زجاج على سطح المكتب: شغال ✨", "Desktop Glass: On ✨")
+                } else {
+                    self.tr("زجاج على سطح المكتب: طافي", "Desktop Glass: Off")
+                }
+                .to_string();
+                self.toast(msg);
+            }
             Key::Character(c) if c == "[" && !ctrl => self.nudge_lyrics(-0.5),
             Key::Character(c) if c == "]" && !ctrl => self.nudge_lyrics(0.5),
             Key::Named(NamedKey::ArrowDown) if self.page == Page::Songs => {
@@ -2731,6 +2745,9 @@ impl ApplicationHandler<UserEvent> for App {
         let make_instance = |backends| {
             let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
             desc.backends = backends;
+            // DirectComposition (`DxgiFromVisual`) enables true PreMultiplied per-pixel alpha
+            // on Windows DX12 so Windows Acrylic/Mica desktop glass shows through the window.
+            desc.backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
             wgpu::Instance::new(desc.with_env())
         };
         let preferred = if cfg!(windows) { wgpu::Backends::DX12 } else { wgpu::Backends::all() };
@@ -2768,6 +2785,7 @@ impl ApplicationHandler<UserEvent> for App {
         } else if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::PostMultiplied) {
             config.alpha_mode = wgpu::CompositeAlphaMode::PostMultiplied;
         }
+        println!("RyM Engine on {:?} ({}) · alpha {:?}", adapter.get_info().backend, adapter.get_info().name, config.alpha_mode);
         // Mailbox: a resize swaps buffers without waiting on vsync, so dragging an edge
         // stalls about half as long as with Fifo (varies run to run).
         if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
@@ -2776,7 +2794,6 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(mhz) = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()) {
             self.gap = std::time::Duration::from_secs(1000) / mhz.max(1);
         }
-        println!("RyM Engine on {:?} ({})", adapter.get_info().backend, adapter.get_info().name);
 
         let tex = |w, h, format, data: &[u8]| texture(&device, &queue, w, h, format, data);
         // One font (Segoe UI has Arabic), not every font on the PC.
@@ -3486,7 +3503,7 @@ fn main() {
         wake: None,
         accesskit: None,
         taskbar: None,
-        desktop_glass: false,
+        desktop_glass: true,
         auto_radio: true,
         scrobble_state: (0, false),
         mini_mode: false,

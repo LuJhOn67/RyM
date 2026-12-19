@@ -15,7 +15,7 @@ mod imp {
 
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
     const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
-    const DWMSBT_AUTO: u32 = 0;
+    const DWMSBT_NONE: u32 = 1;
     const DWMSBT_TRANSIENTWINDOW: u32 = 3; // Acrylic
 
     const TBPF_NOPROGRESS: u32 = 0x0;
@@ -234,14 +234,14 @@ mod imp {
 
         pub fn set_backdrop(&self, desktop_glass: bool) {
             unsafe {
-                let backdrop: u32 = if desktop_glass { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_AUTO };
-                let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop as *const u32 as *const c_void, 4);
                 let m = if desktop_glass {
                     Margins { left: -1, right: -1, top: -1, bottom: -1 }
                 } else {
                     Margins { left: 0, right: 0, top: 0, bottom: 0 }
                 };
                 let _ = DwmExtendFrameIntoClientArea(self.hwnd, &m);
+                let backdrop: u32 = if desktop_glass { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
+                let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop as *const u32 as *const c_void, 4);
             }
         }
 
