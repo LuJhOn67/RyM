@@ -135,6 +135,9 @@ mod a11y {
     pub const PAGE_BASE: u64 = 100;
     pub const SHELF_BASE: u64 = 200;
     pub const SONG_BASE: u64 = 1000;
+    pub const SLIDER_BASE: u64 = 2000;
+    pub const STYLE_BASE: u64 = 2100;
+    pub const QUEUE_BASE: u64 = 3000;
 }
 
 impl Gpu {
@@ -250,6 +253,8 @@ struct App {
     page_in: Spring,
     /// A slider on the settings page moved: the theme is saved when it's let go.
     theme_moved: bool,
+    /// A Speed or Reverb slider moved: RyM's config is saved when the mouse is let go, not every frame.
+    config_moved: bool,
     /// Where the pages start: past the side list and inside the card when expressive.
     content_off: [f32; 2],
     /// The page's room in the window: the card when expressive, else the whole window.
@@ -292,6 +297,9 @@ struct App {
     liked_tracks: Vec<Track>,
     /// Shared RyM audio config (speed, EQ preset, reverb) — applied live and saved.
     config: rymplayer::config::Config,
+    /// What RyM's config.json held when this window last read or wrote it: the fields that differ
+    /// from it are the ones this window changed.
+    config_base: rymplayer::config::Config,
     /// Scroll offset for the settings page.
     settings_scroll: f32,
     /// Header title when viewing an artist, album, or playlist page inside Songs.
@@ -313,6 +321,10 @@ const LIST_TOP: f32 = 108.0;
 const SEARCH: u64 = 1;
 const VOLUME: u64 = 2;
 const SEEK_BAR: u64 = 3;
+/// The glass as it starts, and what "Reset glass" goes back to.
+const BLUR0: f32 = 6.0;
+const BEND0: f32 = 34.0;
+const DISP0: f32 = 0.08;
 const SPEED_SLIDER: u64 = 13;
 const REVERB_SLIDER: u64 = 14;
 
@@ -638,7 +650,7 @@ impl App {
     /// Toggles Arabic / English UI language and persists it in RyM's `config.json`.
     fn toggle_language(&mut self) {
         self.config.arabic = !self.config.arabic;
-        self.config.save();
+        self.save_config();
         let msg = self.tr("اللغة: عربي", "Language: English").to_string();
         self.toast(msg);
     }
@@ -777,6 +789,11 @@ impl App {
 
     /// Starts watching `track`'s music video in VLC (if installed) or the default browser.
     fn watch_video(&mut self, track: Track) {
+        if !has_video(&track) {
+            let msg = self.tr("هاي الأغنية ما بيها فيديو", "This song has no video").to_string();
+            self.toast(msg);
+            return;
+        }
         if self.playing {
             self.toggle();
         }
@@ -791,15 +808,18 @@ impl App {
             {
                 return;
             }
-            #[cfg(windows)]
-            {
-                let _ = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
-            }
+            // RyM's own opener: `cmd /C start` reads a `&` as the end of the command.
+            let _ = rymplayer::updates::open_link(&url);
         });
     }
 
     /// Downloads `track` as a video file to `Videos/RymPlayer`.
     fn download_video(&mut self, track: Track) {
+        if !has_video(&track) {
+            let msg = self.tr("هاي الأغنية ما بيها فيديو", "This song has no video").to_string();
+            self.toast(msg);
+            return;
+        }
         let title = track.title.clone();
         let url = rymplayer::video::watch_url(&track.video_id);
         self.toast(format!("جاي ينزّل الفيديو: {title}…"));
@@ -813,7 +833,7 @@ impl App {
     fn toggle_karaoke(&mut self) {
         self.config.vocals_off = !self.config.vocals_off;
         rymplayer::fx::set(self.config.fx());
-        self.config.save();
+        self.save_config();
         self.toast(if self.config.vocals_off { "كاريوكي (إزالة الصوت): شغال 🎤" } else { "كاريوكي: طافي" });
     }
 
@@ -1535,6 +1555,10 @@ impl App {
             self.page = Page::Songs;
             self.search();
         }
+        if self.config_moved && !self.ui.as_ref().is_some_and(|u| u.down) {
+            self.config_moved = false;
+            self.save_config();
+        }
         if self.theme_moved && !self.ui.as_ref().is_some_and(|u| u.down) {
             self.theme_moved = false;
             self.save_theme();
@@ -1733,7 +1757,9 @@ impl App {
         ];
         if cur_track.is_some() {
             btns.push((if ar { "راديو 📻" } else { "Radio 📻" }, false, 6));
-            btns.push((if ar { "فيديو 🎬" } else { "Video 🎬" }, false, 8));
+            if cur_track.as_ref().is_some_and(has_video) {
+                btns.push((if ar { "فيديو 🎬" } else { "Video 🎬" }, false, 8));
+            }
             btns.push((if ar { "تنزيل ⬇" } else { "Download ⬇" }, false, 3));
             btns.push((if ar { "الفنان" } else { "Artist" }, false, 4));
             if cur_track.as_ref().and_then(|t| t.album_id.as_ref()).is_some() {
@@ -2068,7 +2094,7 @@ impl App {
                 match code {
                     0 => {
                         self.config.discord = !self.config.discord;
-                        self.config.save();
+                        self.save_config();
                         if !self.config.discord {
                             rymplayer::discord::show(&self.config.discord_app_id, rymplayer::discord::Show::Off);
                         } else {
@@ -2098,7 +2124,7 @@ impl App {
         }
         if ui.button(fonts, [rx, y, rw, 32.0 * k], rom_lbl) {
             self.config.romaji = !self.config.romaji;
-            self.config.save();
+            self.save_config();
         }
         rx += rw + 8.0 * k;
         let mini_lbl = if ar { "وضع الودجت المصغّر (Ctrl+M)" } else { "Mini-Player (Ctrl+M)" };
@@ -2164,7 +2190,7 @@ impl App {
                     a.set_speed(spd);
                 }
                 rymplayer::fx::set(self.config.fx());
-                self.config.save();
+                self.save_config();
             }
             mx += w + 8.0 * k;
         }
@@ -2177,7 +2203,7 @@ impl App {
             if let Some(a) = &self.audio {
                 a.set_speed(self.config.speed);
             }
-            self.config.save();
+            self.config_moved = true;
         }
         y += 64.0 * k;
 
@@ -2190,7 +2216,7 @@ impl App {
             if ui.button(fonts, [ex, y, w, 32.0 * k], name) {
                 self.config.eq_preset = i;
                 rymplayer::fx::set(self.config.fx());
-                self.config.save();
+                self.save_config();
             }
             ex += w + 8.0 * k;
         }
@@ -2201,7 +2227,7 @@ impl App {
         if ui.slider(REVERB_SLIDER, [x, y + 26.0 * k, 360.0 * k, 26.0 * k], &mut rv) {
             self.config.reverb = rv;
             rymplayer::fx::set(self.config.fx());
-            self.config.save();
+            self.config_moved = true;
         }
         y += 68.0 * k;
 
@@ -2215,13 +2241,7 @@ impl App {
                 ui.rect([bx, y, w, 34.0 * k], self.round(34.0 * k), self.picked(0.2));
             }
             if ui.button(fonts, [bx, y, w, 34.0 * k], name) {
-                let was_expressive = self.style == EXPRESSIVE;
-                self.style = i;
-                if was_expressive && self.style != EXPRESSIVE {
-                    self.line = None;
-                }
-                self.save_theme();
-                self.title();
+                self.set_style(i);
             }
             bx += w + 10.0 * k;
         }
@@ -2246,6 +2266,14 @@ impl App {
             }
             y += 66.0 * k;
         }
+        let reset_lbl = if ar { "رجّع الزجاج للافتراضي" } else { "Reset glass" };
+        let rw = ui.measure(fonts, reset_lbl, 14.0)[0] + 24.0 * k;
+        if ui.button(fonts, [x, y, rw, 32.0 * k], reset_lbl) {
+            (self.blur, self.bend, self.disp) = (BLUR0, BEND0, DISP0);
+            self.save_theme();
+            self.title();
+        }
+        y += 44.0 * k;
         let foot_note = if ar { "إعدادات الصوت تنحفظ بـ RyM، والزجاج بملف engine-theme.toml" } else { "Audio saves to RyM config; glass saves to engine-theme.toml" };
         ui.text(fonts, foot_note, x, y, 14.0, [1.0, 1.0, 1.0, 0.5], f32::MAX);
     }
@@ -2277,6 +2305,28 @@ impl App {
         }
     }
 
+    /// Saves RyM's config with only the fields this window changed, laid over what is on disk
+    /// now: RyM may have saved something else since this window last read it.
+    fn save_config(&mut self) {
+        use rymplayer::config::Config;
+        let json = |c: &Config| serde_json::to_value(c).unwrap_or_default();
+        let merged = merge_config(&json(&self.config_base), &json(&self.config), json(&Config::load()));
+        let saved = serde_json::from_value::<Config>(merged).unwrap_or_else(|_| self.config.clone());
+        saved.save();
+        self.config_base = saved.clone();
+        self.config = saved;
+    }
+
+    fn set_style(&mut self, i: usize) {
+        let was_expressive = self.style == EXPRESSIVE;
+        self.style = i;
+        if was_expressive && self.style != EXPRESSIVE {
+            self.line = None;
+        }
+        self.save_theme();
+        self.title();
+    }
+
     fn save_theme(&mut self) {
         let text = format!(
             "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\ndesktop_glass = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n# the window's size when it was last closed\nwindow_width = {}\nwindow_height = {}\n",
@@ -2291,7 +2341,7 @@ impl App {
             self.window_size[0],
             self.window_size[1]
         );
-        if let Err(e) = std::fs::write(theme_path(), &text) {
+        if let Err(e) = rymplayer::write_atomic(&theme_path(), &text) {
             eprintln!("theme not saved: {e}");
         }
         self.saved = text;
@@ -2460,7 +2510,46 @@ impl App {
         let lyric = self.line.and_then(|i| self.lyrics.get(i)).map_or("", |(_, l)| l.as_str());
         let now_label = if lyric.is_empty() { now_song.to_string() } else { format!("{now_song} — {lyric}") };
         let search_focused = self.ui.as_ref().is_some_and(|u| u.focus == Some(SEARCH));
-        build_a11y_tree(self.page, self.shelf, self.playing, &self.query, &now_label, &names, search_focused, self.kb_row)
+        let queue: Vec<String> = if names.is_empty() { Vec::new() } else { self.queue.iter().map(|&i| names[i % names.len()].clone()).collect() };
+        build_a11y_tree(self.page, self.shelf, self.playing, &self.query, &now_label, &names, search_focused, self.kb_row, &queue, &self.a11y_sliders(), self.style)
+    }
+
+    /// The Settings sliders a screen reader can set: label, value, smallest, biggest.
+    fn a11y_sliders(&self) -> Vec<(String, f64, f64, f64)> {
+        let l = |ar: &str, en: &str| if self.config.arabic { ar } else { en }.to_string();
+        vec![
+            (l("البلر", "Blur"), self.blur as f64, 0.0, 40.0),
+            (l("الانكسار", "Refraction"), self.bend as f64, 0.0, 120.0),
+            (l("تشتيت الألوان", "Dispersion"), self.disp as f64, 0.0, 0.5),
+            (l("السرعة", "Speed"), self.config.speed as f64, 0.5, 2.0),
+            (l("الصدى", "Reverb"), self.config.reverb as f64, 0.0, 1.0),
+        ]
+    }
+
+    fn set_slider(&mut self, i: usize, v: f64) {
+        let v = v as f32;
+        match i {
+            0 => self.blur = v.clamp(0.0, 40.0),
+            1 => self.bend = v.clamp(0.0, 120.0),
+            2 => self.disp = v.clamp(0.0, 0.5),
+            3 => {
+                self.config.speed = v.clamp(0.5, 2.0);
+                if let Some(a) = &self.audio {
+                    a.set_speed(self.config.speed);
+                }
+                self.save_config();
+            }
+            4 => {
+                self.config.reverb = v.clamp(0.0, 1.0);
+                rymplayer::fx::set(self.config.fx());
+                self.save_config();
+            }
+            _ => return,
+        }
+        if i < 3 {
+            self.save_theme();
+        }
+        self.title();
     }
 
     /// Handles an accessibility action requested by a screen reader.
@@ -2491,7 +2580,15 @@ impl App {
                     let s = Shelf::ALL[(id.0 - a11y::SHELF_BASE) as usize];
                     self.page = Page::Songs;
                     self.open_shelf(s);
-                } else if id.0 >= a11y::SONG_BASE {
+                } else if id.0 >= a11y::QUEUE_BASE {
+                    let row = (id.0 - a11y::QUEUE_BASE) as usize;
+                    if row < self.queue.len() {
+                        self.queue.remove(row);
+                        self.title();
+                    }
+                } else if id.0 >= a11y::STYLE_BASE && id.0 < a11y::STYLE_BASE + STYLES.len() as u64 {
+                    self.set_style((id.0 - a11y::STYLE_BASE) as usize);
+                } else if id.0 >= a11y::SONG_BASE && id.0 < a11y::SLIDER_BASE {
                     let row = (id.0 - a11y::SONG_BASE) as usize;
                     if row < self.list_len() {
                         self.playing = true;
@@ -2506,11 +2603,23 @@ impl App {
                         ui.caret = self.query.len();
                         ui.anchor = self.query.len();
                     }
-                } else if id.0 >= a11y::SONG_BASE {
+                } else if id.0 >= a11y::SONG_BASE && id.0 < a11y::SLIDER_BASE {
                     let row = (id.0 - a11y::SONG_BASE) as usize;
                     if row < self.list_len() {
                         self.kb_row = Some(row);
                     }
+                }
+            }
+            Action::Increment | Action::Decrement if id.0 >= a11y::SLIDER_BASE && id.0 < a11y::STYLE_BASE => {
+                let i = (id.0 - a11y::SLIDER_BASE) as usize;
+                if let Some((_, value, min, max)) = self.a11y_sliders().get(i).cloned() {
+                    let step = (max - min) / 20.0;
+                    self.set_slider(i, if req.action == Action::Increment { value + step } else { value - step });
+                }
+            }
+            Action::SetValue if id.0 >= a11y::SLIDER_BASE && id.0 < a11y::STYLE_BASE => {
+                if let Some(accesskit::ActionData::NumericValue(v)) = req.data {
+                    self.set_slider((id.0 - a11y::SLIDER_BASE) as usize, v);
                 }
             }
             Action::SetValue => {
@@ -2540,6 +2649,24 @@ impl App {
     }
 }
 
+/// Only a YouTube song has a video: a file on this device (its id is `file:` and its path) or a
+/// SoundCloud song has none, and its id must never be put in a link.
+fn has_video(t: &Track) -> bool {
+    rymplayer::is_youtube(&t.video_id)
+}
+
+/// `disk` with every top-level field that `mine` changed from `base`.
+fn merge_config(base: &serde_json::Value, mine: &serde_json::Value, mut disk: serde_json::Value) -> serde_json::Value {
+    if let (Some(base), Some(mine), Some(out)) = (base.as_object(), mine.as_object(), disk.as_object_mut()) {
+        for (key, value) in mine {
+            if base.get(key) != Some(value) {
+                out.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    disk
+}
+
 /// The theme file, next to RyM's own settings.
 fn theme_path() -> std::path::PathBuf {
     rymplayer::data_dir().join("engine-theme.toml")
@@ -2565,6 +2692,9 @@ fn build_a11y_tree(
     songs: &[String],
     search_focused: bool,
     kb_row: Option<usize>,
+    queue: &[String],
+    sliders: &[(String, f64, f64, f64)],
+    style: usize,
 ) -> accesskit::TreeUpdate {
     use accesskit::{Action, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
     let mut nodes = Vec::new();
@@ -2629,6 +2759,46 @@ fn build_a11y_tree(
             item.add_action(Action::Click);
             item.add_action(Action::Focus);
             nodes.push((id, item));
+            root_children.push(id);
+        }
+    }
+
+    // The Queue page: its rows (a click takes one out).
+    if page == Page::Queue {
+        for (j, name) in queue.iter().take(100).enumerate() {
+            let id = NodeId(a11y::QUEUE_BASE + j as u64);
+            let mut item = Node::new(Role::ListItem);
+            item.set_label(name.as_str());
+            item.set_description("اضغط حتى تشيلها من الانتظار");
+            item.add_action(Action::Click);
+            nodes.push((id, item));
+            root_children.push(id);
+        }
+    }
+
+    // The Settings page: the styles and the sliders.
+    if page == Page::Settings {
+        for (i, name) in STYLES.iter().enumerate() {
+            let id = NodeId(a11y::STYLE_BASE + i as u64);
+            let mut btn = Node::new(Role::Button);
+            btn.set_label(*name);
+            btn.set_selected(style == i);
+            btn.add_action(Action::Click);
+            nodes.push((id, btn));
+            root_children.push(id);
+        }
+        for (i, (label, value, min, max)) in sliders.iter().enumerate() {
+            let id = NodeId(a11y::SLIDER_BASE + i as u64);
+            let mut s = Node::new(Role::Slider);
+            s.set_label(label.as_str());
+            s.set_numeric_value(*value);
+            s.set_min_numeric_value(*min);
+            s.set_max_numeric_value(*max);
+            s.set_numeric_value_step((max - min) / 20.0);
+            s.add_action(Action::SetValue);
+            s.add_action(Action::Increment);
+            s.add_action(Action::Decrement);
+            nodes.push((id, s));
             root_children.push(id);
         }
     }
@@ -3123,6 +3293,7 @@ impl App {
                     if let Some(a) = &self.audio {
                         a.set_speed(fresh.speed);
                     }
+                    self.config_base = fresh.clone();
                     self.config = fresh;
                 }
                 Got::Thumb(id, Some(px)) => {
@@ -3470,8 +3641,8 @@ fn main() {
         rect: [420.0, 140.0, 640.0, 220.0],
         mouse: [0.0; 2],
         drag: None,
-        blur: 6.0,
-        bend: 34.0,
+        blur: BLUR0,
+        bend: BEND0,
         scroll: 0.0,
         mods: ModifiersState::empty(),
         hover: [Spring::default(); BUTTONS],
@@ -3489,11 +3660,12 @@ fn main() {
         query: String::new(),
         ticket: 0,
         style: 0,
-        disp: 0.08,
+        disp: DISP0,
         saved: String::new(),
         page: Page::Songs,
         page_in: Spring::default(),
         theme_moved: false,
+        config_moved: false,
         content_off: [0.0, 0.0],
         page_rect: [0.0; 4],
         thumbs_asked: Default::default(),
@@ -3516,6 +3688,7 @@ fn main() {
         shuffle: false,
         likes,
         liked_tracks,
+        config_base: config.clone(),
         config,
         settings_scroll: 0.0,
         view_title: None,
@@ -3581,11 +3754,47 @@ mod tests {
     #[test]
     fn a11y_tree_builds_valid_nodes() {
         let songs = vec!["فيروز · نسم علينا الهوى".to_string(), "كاظم الساهر · زيديني عشقاً".to_string()];
-        let tree = super::build_a11y_tree(super::Page::Songs, super::Shelf::Recent, true, "فيروز", "فيروز · نسم علينا الهوى", &songs, false, Some(1));
+        let tree = super::build_a11y_tree(super::Page::Songs, super::Shelf::Recent, true, "فيروز", "فيروز · نسم علينا الهوى", &songs, false, Some(1), &[], &[], 0);
         assert_eq!(tree.focus, accesskit::NodeId(super::a11y::SONG_BASE + 1));
         assert!(tree.nodes.iter().any(|(id, n)| *id == super::a11y::ROOT && n.label() == Some("RyM Engine")));
         assert!(tree.nodes.iter().any(|(id, n)| *id == super::a11y::PLAY && n.label() == Some("إيقاف مؤقت")));
         assert!(tree.nodes.iter().any(|(id, n)| *id == super::a11y::SEARCH && n.value() == Some("فيروز")));
+    }
+
+    #[test]
+    fn a11y_tree_has_the_queue_and_the_settings() {
+        let songs = vec!["a".to_string(), "b".to_string()];
+        let queue = vec!["b".to_string()];
+        let sliders = vec![("Blur".to_string(), 6.0, 0.0, 40.0)];
+        let build = |page| super::build_a11y_tree(page, super::Shelf::Recent, false, "", "", &songs, false, None, &queue, &sliders, 1);
+        let has = |t: &accesskit::TreeUpdate, id: u64| t.nodes.iter().any(|(n, _)| *n == accesskit::NodeId(id));
+
+        let q = build(super::Page::Queue);
+        assert!(has(&q, super::a11y::QUEUE_BASE) && !has(&q, super::a11y::SONG_BASE) && !has(&q, super::a11y::SLIDER_BASE));
+
+        let s = build(super::Page::Settings);
+        let blur = s.nodes.iter().find(|(n, _)| *n == accesskit::NodeId(super::a11y::SLIDER_BASE)).map(|(_, n)| n).unwrap();
+        assert_eq!((blur.numeric_value(), blur.max_numeric_value()), (Some(6.0), Some(40.0)));
+        assert!(has(&s, super::a11y::STYLE_BASE + 4) && !has(&s, super::a11y::QUEUE_BASE) && !has(&s, super::a11y::SONG_BASE));
+
+        let songs_page = build(super::Page::Songs);
+        assert!(has(&songs_page, super::a11y::SONG_BASE + 1) && !has(&songs_page, super::a11y::SLIDER_BASE));
+    }
+
+    #[test]
+    fn saving_the_config_keeps_what_the_other_app_changed() {
+        let j = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        // This window changed `b`; RyM changed `a` and `c` since it was read.
+        let merged = super::merge_config(&j(r#"{"a":1,"b":2,"c":3}"#), &j(r#"{"a":1,"b":9,"c":3}"#), j(r#"{"a":7,"b":2,"c":8}"#));
+        assert_eq!(merged, j(r#"{"a":7,"b":9,"c":8}"#));
+    }
+
+    #[test]
+    fn local_songs_have_no_video() {
+        // A file name with `&` must never reach a command line as a video link.
+        let song = |id: &str| rymplayer::api::Track { video_id: id.into(), title: String::new(), artist: String::new(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None };
+        assert!(!super::has_video(&song("file:C:\\Music\\x&calc&.mp3")));
+        assert!(super::has_video(&song("lYBUbBu4W08")));
     }
 
     #[test]
