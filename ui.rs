@@ -329,6 +329,7 @@ impl Ui {
     }
 
     /// `text` with its top-left at (x, y) in physical pixels. Letters past `max_w` are left out.
+    #[allow(clippy::too_many_arguments)]
     pub fn text(&mut self, fonts: &mut FontSystem, text: &str, x: f32, y: f32, size: f32, color: [f32; 4], max_w: f32) {
         let mut pens = Vec::new();
         for run in self.layout(fonts, text, size).layout_runs() {
@@ -358,8 +359,8 @@ impl Ui {
         // Colour letters (emoji) come as RGBA: their alpha is kept as the mask.
         let mask: Vec<u8> = match img.content {
             SwashContent::Mask => img.data,
-            SwashContent::Color => img.data.chunks_exact(4).map(|p| p[3]).collect(),
-            SwashContent::SubpixelMask => img.data.chunks_exact(4).map(|p| p[1]).collect(),
+            SwashContent::Color => img.data.as_chunks::<4>().0.iter().map(|p| p[3]).collect(),
+            SwashContent::SubpixelMask => img.data.as_chunks::<4>().0.iter().map(|p| p[1]).collect(),
         };
         let g = (w > 0 && h > 0).then(|| Glyph { uv: self.place(w, h, mask), left: img.placement.left as f32, top: img.placement.top as f32, w: w as f32, h: h as f32 });
         self.glyphs.insert(key, g);
@@ -852,7 +853,7 @@ fn rasterize(svg: &str, px: u32) -> Option<Vec<u8>> {
     let mut pixmap = resvg::tiny_skia::Pixmap::new(px, px)?;
     let s = px as f32 / tree.size().width().max(tree.size().height());
     resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(s, s), &mut pixmap.as_mut());
-    Some(pixmap.data().chunks_exact(4).map(|p| p[3]).collect())
+    Some(pixmap.data().as_chunks::<4>().0.iter().map(|p| p[3]).collect())
 }
 
 fn quad_buffer(device: &wgpu::Device, quads: usize) -> wgpu::Buffer {

@@ -1058,8 +1058,8 @@ impl App {
             self.toggle_fullscreen();
             return;
         }
-        if ctrl {
-            if let Key::Character(c) = &key.logical_key {
+        if ctrl
+            && let Key::Character(c) = &key.logical_key {
                 match c.to_ascii_lowercase().as_str() {
                     "m" => {
                         self.toggle_mini_mode();
@@ -1091,7 +1091,6 @@ impl App {
                     _ => {}
                 }
             }
-        }
 
         let focused = self.ui.as_ref().is_some_and(|u| u.focus.is_some());
         if focused {
@@ -1571,6 +1570,7 @@ impl App {
     }
 
     /// Compact always-on-top mini-player widget UI (`Ctrl+M`).
+    #[allow(clippy::too_many_arguments)]
     fn mini_player_ui(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sw: f32, sh: f32, k: f32, act: &mut Option<u8>, expand: &mut bool) {
         ui.layer = ui::OVER;
         let pad = 10.0 * k;
@@ -1683,7 +1683,7 @@ impl App {
         let names = self.names();
         let first = (self.scroll / row).floor().max(0.0) as usize;
         let hover = self.row_at(k);
-        for i in first..names.len() {
+        for (i, name) in names.iter().enumerate().skip(first) {
             let top = LIST_TOP * k + i as f32 * row - self.scroll;
             if top + row < LIST_TOP * k {
                 continue;
@@ -1711,8 +1711,8 @@ impl App {
                 }
                 tx = 112.0 * k;
             }
-            let th = ui.measure(fonts, &names[i], 22.0)[1];
-            ui.text(fonts, &names[i], tx, top + (row - th) / 2.0, 22.0, [1.0; 4], 520.0 * k - (tx - 64.0 * k));
+            let th = ui.measure(fonts, name, 22.0)[1];
+            ui.text(fonts, name, tx, top + (row - th) / 2.0, 22.0, [1.0; 4], 520.0 * k - (tx - 64.0 * k));
             if let Some(n) = self.queue.iter().position(|&q| q == i) {
                 let tag = format!("{}", n + 1);
                 ui.rect([r[0] + r[2] - 40.0 * k, top + 14.0 * k, 28.0 * k, 24.0 * k], 12.0 * k, [1.0, 1.0, 1.0, 0.25]);
@@ -2838,11 +2838,10 @@ fn watch_theme(tx: mpsc::Sender<Got>, wake: winit::event_loop::EventLoopProxy<Us
             let at = std::fs::metadata(theme_path()).and_then(|m| m.modified()).ok();
             if at.is_some() && at != seen {
                 seen = at;
-                if let Ok(text) = std::fs::read_to_string(theme_path()) {
-                    if tx.send(Got::Theme(text)).is_err() || wake.send_event(UserEvent::Wake).is_err() {
+                if let Ok(text) = std::fs::read_to_string(theme_path())
+                    && (tx.send(Got::Theme(text)).is_err() || wake.send_event(UserEvent::Wake).is_err()) {
                         return;
                     }
-                }
             }
             let cat = std::fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
             if cat.is_some() && cat != seen_cfg {
@@ -3252,7 +3251,7 @@ impl App {
                 Got::Song(t, song) if t == self.ticket => {
                     let i = self.song;
                     self.loading = false;
-                    let known = Some(self.length()).filter(|_| self.tracks[i].duration.contains(':'));
+                    let known = self.tracks[i].duration.contains(':').then(|| self.length());
                     match (song, &mut self.audio) {
                         (Ok(p), Some(a)) => {
                             if let Err(e) = a.play(&p, known) {
