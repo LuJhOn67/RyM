@@ -16,7 +16,7 @@ mod imp {
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
     const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
     const DWMSBT_NONE: u32 = 1;
-    const DWMSBT_TRANSIENTWINDOW: u32 = 3; // Acrylic
+    const DWMSBT_TRANSIENTWINDOW: u32 = 3; // Windows 11 Acrylic
 
     const TBPF_NOPROGRESS: u32 = 0x0;
     const TBPF_NORMAL: u32 = 0x2;
@@ -199,6 +199,10 @@ mod imp {
         icons: [Hicon; 4], // prev, play, pause, next
         added: bool,
         last_playing: Option<bool>,
+        /// What `set_backdrop` was last given, so `set_acrylic` can apply it again.
+        glass: std::cell::Cell<bool>,
+        /// Whether the desktop glass frosts what is behind (Acrylic). Off while the engine bends the live screen itself.
+        acrylic: std::cell::Cell<bool>,
     }
 
     impl Taskbar {
@@ -228,19 +232,38 @@ mod imp {
                     make_button(BTN_NEXT, icons[3], "التالي"),
                 ];
                 let added = ((*(*list).vtbl).thumb_bar_add_buttons)(list, hwnd, 3, btns.as_ptr()) >= 0;
-                Some(Taskbar { hwnd, list, icons, added, last_playing: None })
+                Some(Taskbar { hwnd, list, icons, added, last_playing: None, glass: std::cell::Cell::new(false), acrylic: std::cell::Cell::new(true) })
             }
         }
 
+        /// Enables or disables Windows 11 Acrylic backdrop (`DWMSBT_TRANSIENTWINDOW`) with
+        /// dark immersive mode. Combined with our deep dark smoked-glass tint in `glass.wgsl`,
+        /// whatever is behind the window shines through softly like RustyFiles without ever
+        /// washing out white text.
         pub fn set_backdrop(&self, desktop_glass: bool) {
+            self.glass.set(desktop_glass);
+            self.apply_backdrop();
+        }
+
+        /// Acrylic frosts and darkens what is behind the window; off, the window is clear glass.
+        pub fn set_acrylic(&self, on: bool) {
+            self.acrylic.set(on);
+            self.apply_backdrop();
+        }
+
+        fn apply_backdrop(&self) {
+            let (desktop_glass, acrylic) = (self.glass.get(), self.acrylic.get());
             unsafe {
-                let m = if desktop_glass {
+                let dark: u32 = 1;
+                let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const u32 as *const c_void, 4);
+                // The glass frame covers the window only with Acrylic behind it; without, Windows would fill it white.
+                let m = if desktop_glass && acrylic {
                     Margins { left: -1, right: -1, top: -1, bottom: -1 }
                 } else {
                     Margins { left: 0, right: 0, top: 0, bottom: 0 }
                 };
                 let _ = DwmExtendFrameIntoClientArea(self.hwnd, &m);
-                let backdrop: u32 = if desktop_glass { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
+                let backdrop: u32 = if desktop_glass && acrylic { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
                 let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop as *const u32 as *const c_void, 4);
             }
         }
@@ -291,6 +314,7 @@ mod imp {
             None
         }
         pub fn set_backdrop(&self, _desktop_glass: bool) {}
+        pub fn set_acrylic(&self, _on: bool) {}
         pub fn update(&mut self, _playing: bool, _frac: f32) {}
     }
 }

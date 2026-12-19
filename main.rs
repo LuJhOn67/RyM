@@ -8,6 +8,10 @@
 //! blur, Shift + wheel the bend, Alt + wheel the volume. `rym-engine [picture]` (a Windows wallpaper by default).
 //! DirectX 12 on Windows; `WGPU_BACKEND=vulkan` picks Vulkan.
 
+#[cfg(windows)]
+mod capture;
+mod home;
+mod pill;
 mod ui;
 mod win;
 
@@ -64,10 +68,15 @@ struct Gpu {
     /// The song on the bar (views[4]), drawn again when the song changes.
     now: wgpu::Texture,
     bg_size: [f32; 2],
+    /// The screen behind the window, one texture per place of the capture ring (see capture.rs).
+    desk_tex: Vec<wgpu::Texture>,
+    desk_idx: Option<usize>,
+    desk_view: wgpu::TextureView,
+    desk_dummy: wgpu::TextureView,
 }
 
-fn make_bind(g: (&wgpu::Device, &wgpu::BindGroupLayout, &wgpu::Buffer, &wgpu::Sampler, &[wgpu::TextureView; 5]), under: &wgpu::TextureView) -> wgpu::BindGroup {
-    let (device, layout, uniforms, sampler, views) = g;
+fn make_bind(g: (&wgpu::Device, &wgpu::BindGroupLayout, &wgpu::Buffer, &wgpu::Sampler, &[wgpu::TextureView; 5], &wgpu::TextureView), under: &wgpu::TextureView) -> wgpu::BindGroup {
+    let (device, layout, uniforms, sampler, views, desk) = g;
     let view = |binding, v| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) };
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
@@ -80,6 +89,7 @@ fn make_bind(g: (&wgpu::Device, &wgpu::BindGroupLayout, &wgpu::Buffer, &wgpu::Sa
             view(4, &views[2]),
             view(5, under),
             view(6, &views[4]),
+            view(7, desk),
         ],
     })
 }
@@ -138,6 +148,7 @@ mod a11y {
     pub const SLIDER_BASE: u64 = 2000;
     pub const STYLE_BASE: u64 = 2100;
     pub const QUEUE_BASE: u64 = 3000;
+    pub const HOME_BASE: u64 = 4000;
 }
 
 impl Gpu {
@@ -170,7 +181,22 @@ impl Gpu {
                 .create_view(&Default::default())
         };
         self.targets = [target(), target()];
-        let parts = (&self.device, &self.layout, &self.uniforms, &self.sampler, &self.views);
+        self.rebind();
+    }
+
+    /// The glass reads the newest picture of the screen behind the window (or a 1x1 stand-in).
+    fn set_desk(&mut self, idx: Option<usize>) {
+        self.desk_idx = idx;
+        self.desk_view = match idx.and_then(|i| self.desk_tex.get(i)) {
+            Some(t) => t.create_view(&Default::default()),
+            None => self.desk_dummy.clone(),
+        };
+        self.rebind();
+    }
+
+    fn rebind(&mut self) {
+        let parts = (&self.device, &self.layout, &self.uniforms, &self.sampler, &self.views, &self.desk_view);
+        self.binds[0] = make_bind(parts, &self.views[3]);
         self.binds[1] = make_bind(parts, &self.targets[0]);
         self.binds[2] = make_bind(parts, &self.targets[1]);
     }
@@ -259,6 +285,8 @@ struct App {
     content_off: [f32; 2],
     /// The page's room in the window: the card when expressive, else the whole window.
     page_rect: [f32; 4],
+    /// Over the live screen (capture), the dark glass card the page sits on; none elsewhere.
+    page_card: Option<[f32; 4]>,
     /// Songs whose small cover was asked for (once each).
     thumbs_asked: std::collections::HashSet<String>,
     /// The window's size when it was last closed (logical pixels).
@@ -274,10 +302,69 @@ struct App {
     taskbar: Option<win::Taskbar>,
     /// Translucent desktop glass backdrop (Acrylic on Windows).
     desktop_glass: bool,
+    /// The glass bends the live screen behind the window (opt in, Windows: see capture.rs).
+    desktop_capture: bool,
+    /// Switched on by `RYM_ENGINE_CAPTURE` for a test run: never written to the theme file.
+    capture_forced: bool,
+    #[cfg(windows)]
+    capture: Option<capture::Capture>,
+    /// The capture did not start or fell over: not tried again until the switch is turned off and on.
+    capture_failed: bool,
+    /// Show song lists as horizontal square cards (Grid) instead of vertical rows (List).
+    grid_view: bool,
+    /// Expanded Now-Playing + Algorithm Suggestions split view (opened from bottom pill cover).
+    now_expanded: bool,
     /// Automatically start a related radio when the list ends (with Repeat::Off).
     auto_radio: bool,
+    /// SponsorBlock non-music segments for the current song.
+    skip_segments: rymplayer::sponsorblock::Segments,
     /// Last.fm scrobble tracking for the current song: (started_unix_secs, already_scrobbled).
     scrobble_state: (u64, bool),
+    /// When the listening time was last written to RyM's stats file.
+    last_flush: Instant,
+    /// The song now chosen was already counted as a play (pause and resume while it loads must not count it again).
+    counted: bool,
+    /// Liquid glass's capsules, in pixels: the top one, the bottom one, the sliding tab.
+    pills: [[f32; 4]; 3],
+    /// Where the tab is, in pages (it springs to the shown page).
+    tab_x: Spring,
+    /// Spring bounce for the Like heart icon on the bottom pill.
+    like_pop: Spring,
+    /// Spring bounce for Play/Pause toggle on the bottom pill.
+    play_pop: Spring,
+    /// Smooth spring (0..1) for expanding/collapsing the Now-Playing split view.
+    expand_anim: Spring,
+    /// The volume slider above the bottom capsule was opened by a press.
+    vol_open: bool,
+    /// How wide the song's progress line is (for how often to wake), and the lyric line shown.
+    pill_progress_w: f32,
+    lyric_line: Option<usize>,
+    /// Where the lyrics are scrolled to, in lines: a spring, so the next line glides in.
+    lyric_pos: Spring,
+    /// Other sources' lyrics for this song (the source button cycles them), and the one shown.
+    lyric_alts: Vec<rymplayer::lyrics::Lyrics>,
+    lyric_alt: usize,
+    lyric_asked: bool,
+    /// When the Home page's data was read last.
+    home_at: Option<Instant>,
+    /// "Up to date" or "new version", for Settings.
+    update_note: String,
+    /// The song that just ended finished by itself (not skipped).
+    ended_naturally: bool,
+    /// Seconds to jump to once the restored song has loaded.
+    resume_at: f32,
+    /// A song was opened in this run: only then is the session written, so opening the window
+    /// and closing it again can't replace the queue RyM saved with a shelf's list.
+    played_any: bool,
+    /// When the session (queue, position, volume) was saved last.
+    session_at: Instant,
+    /// What the Home page shows, once read.
+    home: Option<home::HomeData>,
+    /// How far the Home page is scrolled, and how tall its content was last drawn.
+    home_scroll: f32,
+    home_h: f32,
+    /// The Home cards drawn last (row, card, what a screen reader says), for a screen reader's clicks.
+    home_cards: Vec<(usize, usize, String)>,
     /// Compact always-on-top mini-player widget mode, and saved full window size.
     mini_mode: bool,
     saved_full_size: [f32; 2],
@@ -327,6 +414,7 @@ const BEND0: f32 = 34.0;
 const DISP0: f32 = 0.08;
 const SPEED_SLIDER: u64 = 13;
 const REVERB_SLIDER: u64 = 14;
+const EQ_SLIDER_BASE: u64 = 20;
 
 /// Repeat mode for playback.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -359,6 +447,7 @@ impl Repeat {
 /// The pages, in the tabs' order.
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    Home,
     Songs,
     Playing,
     Queue,
@@ -367,11 +456,30 @@ enum Page {
 
 impl Page {
     const ALL: [Page; 4] = [Page::Songs, Page::Playing, Page::Queue, Page::Settings];
-    fn name(self) -> &'static str {
-        self.label(true)
+    /// The tabs expressive shows: the Home page first.
+    const WITH_HOME: [Page; 5] = [Page::Home, Page::Songs, Page::Playing, Page::Queue, Page::Settings];
+    /// The capsule's tabs (liquid glass): suggestions, lyrics, the library, settings. The queue is
+    /// reached from the player capsule.
+    const WITH_PILLS: [Page; 4] = [Page::Home, Page::Playing, Page::Songs, Page::Settings];
+    /// What a screen reader lists in liquid glass: the capsule's tabs and the queue, which the
+    /// player capsule's button opens.
+    const A11Y_PILLS: [Page; 5] = [Page::Home, Page::Playing, Page::Songs, Page::Queue, Page::Settings];
+    /// The pages a screen reader can go to in style `style`.
+    fn a11y_pages(style: usize) -> &'static [Page] {
+        if style == 0 { &Self::A11Y_PILLS } else { Self::pages(style) }
+    }
+    /// The tabs for style `style`.
+    fn pages(style: usize) -> &'static [Page] {
+        match style {
+            EXPRESSIVE => &Self::WITH_HOME,
+            0 => &Self::WITH_PILLS,
+            _ => &Self::ALL,
+        }
     }
     fn label(self, ar: bool) -> &'static str {
         match (self, ar) {
+            (Page::Home, true) => "الرئيسية",
+            (Page::Home, false) => "Home",
             (Page::Songs, true) => "الأغاني",
             (Page::Playing, true) => "يشتغل هسه",
             (Page::Queue, true) => "الانتظار",
@@ -382,6 +490,23 @@ impl Page {
             (Page::Settings, false) => "Settings",
         }
     }
+}
+
+/// The page to show after the style changed: Home exists in expressive and liquid glass only.
+/// Where `page`'s tab is among the style's tabs.
+/// Whether the little capsule is still sliding to `page`'s tab. A page that is not a tab (the
+/// queue, in liquid glass) leaves it where it is.
+fn tab_moving(style: usize, page: Page, tab_x: &Spring) -> bool {
+    Page::pages(style).iter().position(|p| *p == page).is_some_and(|i| tab_x.moving(i as f32))
+}
+
+fn page_for_style(page: Page, style: usize) -> Page {
+    if page == Page::Home && style != EXPRESSIVE && style != 0 { Page::Songs } else { page }
+}
+
+/// The page behind Ctrl+`n` (1 is the first tab) for `style`, if there is one.
+fn page_by_number(style: usize, n: usize) -> Option<Page> {
+    Page::pages(style).get(n.wrapping_sub(1)).copied()
 }
 
 /// Where the songs page's list comes from.
@@ -404,13 +529,13 @@ impl Shelf {
         match (self, ar) {
             (Shelf::Recent, true) => "آخر ما سمعت",
             (Shelf::Liked, true) => "المعجبة",
-            (Shelf::Home, true) => "الرئيسية",
+            (Shelf::Home, true) => "من يوتيوب",
             (Shelf::Mine, true) => "قوائمي",
             (Shelf::Downloads, true) => "التنزيلات",
             (Shelf::AiPicks, true) => "اختيارات AI",
             (Shelf::Recent, false) => "Recent",
             (Shelf::Liked, false) => "Liked",
-            (Shelf::Home, false) => "Home",
+            (Shelf::Home, false) => "YouTube",
             (Shelf::Mine, false) => "Playlists",
             (Shelf::Downloads, false) => "Downloads",
             (Shelf::AiPicks, false) => "AI Picks",
@@ -440,6 +565,7 @@ mod icons {
     icon!(NEXT, "next.svg");
     icon!(SONGS, "music-note-2-bold.svg");
     icon!(NOW, "nav-play.svg");
+    icon!(LIBRARY, "nav-library.svg");
     icon!(QUEUE, "playlist.svg");
     icon!(SETTINGS, "settings-bold.svg");
     icon!(RECENT, "history-linear.svg");
@@ -448,15 +574,22 @@ mod icons {
     icon!(HOME, "home-2-bold.svg");
     icon!(MINE, "playlist-minimalistic-3-bold.svg");
     icon!(DOWNLOAD, "download-minimalistic-linear.svg");
+    icon!(SEARCH_ICON, "magnifer-linear.svg");
     icon!(AI_PICKS, "headphones-round-linear.svg");
     icon!(REPEAT, "repeat.svg");
     icon!(REPEAT_ONE, "repeat-one-linear.svg");
     icon!(SHUFFLE, "shuffle-linear.svg");
+    icon!(LYRICS, "text-square-bold.svg");
+    icon!(MORE, "menu-dots-bold.svg");
+    icon!(USER, "user.svg");
+    icon!(VOLUME, "volume-loud-bold.svg");
+    icon!(MUTE, "volume-cross-bold.svg");
 }
 
 impl Page {
     fn icon(self) -> &'static str {
         match self {
+            Page::Home => icons::HOME,
             Page::Songs => icons::SONGS,
             Page::Playing => icons::NOW,
             Page::Queue => icons::QUEUE,
@@ -526,6 +659,9 @@ fn text_picture(fonts: &mut FontSystem, text: &str, width: f32, size: f32, line:
 
 /// Results from `rt`, each tagged with the `ticket` of the opening it belongs to.
 enum Got {
+    Sources(u64, Vec<rymplayer::lyrics::Lyrics>),
+    /// None: couldn't check; Some(None): up to date; Some(Some(v)): version v is out.
+    Update(Option<Option<String>>),
     Song(u64, anyhow::Result<rymplayer::stream::Playable>),
     /// A shelf's or a playlist's songs: they replace the list, the song playing stays.
     /// Tagged with the shelf that asked, so a late answer for another shelf is dropped.
@@ -537,6 +673,8 @@ enum Got {
     /// A song's small cover for the list (`None`: it couldn't be had).
     Thumb(String, Option<Vec<u8>>),
     Lyrics(u64, Vec<(f32, String)>, Vec<String>),
+    /// SponsorBlock non-music segments for the current song.
+    Segments(u64, rymplayer::sponsorblock::Segments),
     Found(anyhow::Result<Vec<Track>>),
     /// Smart radio tracks generated from a seed song.
     Radio(String, anyhow::Result<Vec<Track>>),
@@ -546,26 +684,96 @@ enum Got {
     ConfigChanged,
     /// The theme file changed: its text.
     Theme(String),
+    /// The Home page's numbers and lists, read from RyM's files.
+    Home(home::HomeData),
     /// A media key, or a button in Windows' media overlay.
     Media(souvlaki::MediaControlEvent),
 }
 
-/// Song `i`'s cover, as big as the scene's picture (the stream's thumbnail service sends 544 px).
+/// Disk cache folder for song thumbnails and full covers so reopening the app shows covers instantly.
+fn cover_cache_dir() -> std::path::PathBuf {
+    rymplayer::data_dir().join("engine-cache")
+}
+
+fn cache_key(id: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in id.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+fn read_cached_thumb(key: &str) -> Option<Vec<u8>> {
+    let expected = (ui::THUMB * ui::THUMB * 4) as usize;
+    let p = cover_cache_dir().join(format!("thumb_{}.rgba", cache_key(key)));
+    std::fs::read(&p).ok().filter(|raw| raw.len() == expected)
+}
+
+/// Keeps at most `keep` newest files in `engine-cache/` so disk usage stays bounded.
+fn prune_cover_cache(keep: usize) {
+    let Ok(entries) = std::fs::read_dir(cover_cache_dir()) else { return };
+    let mut files: Vec<_> = entries
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    if files.len() <= keep {
+        return;
+    }
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    for (_, p) in files.into_iter().skip(keep) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// Loads a cached full cover from disk (if downloaded previously).
+fn load_cached_cover(video_id: &str) -> Option<image::RgbaImage> {
+    let p = cover_cache_dir().join(format!("cover_{}.jpg", cache_key(video_id)));
+    match image::open(&p) {
+        Ok(i) => Some(i.to_rgba8()),
+        Err(_) => {
+            if p.exists() {
+                let _ = std::fs::remove_file(&p);
+            }
+            None
+        }
+    }
+}
+
+/// Song `i`'s cover, cached atomically on disk so reopening the app shows it immediately.
 async fn cover(t: &Track, size: (u32, u32)) -> Option<(image::RgbaImage, image::RgbaImage)> {
-    let url = rymplayer::api::thumb_sized(t.thumb.as_deref()?, 544);
-    let bytes = reqwest::get(url).await.ok()?.bytes().await.ok()?;
-    let img = image::load_from_memory(&bytes).ok()?;
+    let cache_p = cover_cache_dir().join(format!("cover_{}.jpg", cache_key(&t.video_id)));
+    let img = if let Ok(i) = image::open(&cache_p) {
+        i
+    } else {
+        let url = rymplayer::api::thumb_sized(t.thumb.as_deref()?, 544);
+        let bytes = reqwest::get(url).await.ok()?.bytes().await.ok()?;
+        let _ = std::fs::create_dir_all(cover_cache_dir());
+        let _ = rymplayer::write_atomic(&cache_p, &bytes);
+        image::load_from_memory(&bytes).ok()?
+    };
     // Cropped to the picture's shape, not squashed into it; and whole, square, for the UI.
     let wide = img.resize_to_fill(size.0, size.1, image::imageops::FilterType::Triangle).to_rgba8();
     Some((wide, img.resize_to_fill(COVER, COVER, image::imageops::FilterType::Triangle).to_rgba8()))
 }
 
-/// Song `t`'s small cover for the list: `ui::THUMB` square, RGBA. None if it can't be had.
+/// Song `t`'s small cover for the list: `ui::THUMB` square, RGBA, cached atomically on disk.
 async fn small_cover(t: &Track) -> Option<Vec<u8>> {
+    small_cover_keyed(&t.video_id, t).await
+}
+
+async fn small_cover_keyed(key: &str, t: &Track) -> Option<Vec<u8>> {
+    if let Some(raw) = read_cached_thumb(key) {
+        return Some(raw);
+    }
+    let cache_p = cover_cache_dir().join(format!("thumb_{}.rgba", cache_key(key)));
     let url = rymplayer::api::thumb_sized(t.thumb.as_deref()?, 120);
     let bytes = reqwest::get(url).await.ok()?.bytes().await.ok()?;
     let img = image::load_from_memory(&bytes).ok()?;
-    Some(img.resize_to_fill(ui::THUMB, ui::THUMB, image::imageops::FilterType::Triangle).to_rgba8().into_raw())
+    let raw = img.resize_to_fill(ui::THUMB, ui::THUMB, image::imageops::FilterType::Triangle).to_rgba8().into_raw();
+    let _ = std::fs::create_dir_all(cover_cache_dir());
+    let _ = rymplayer::write_atomic(&cache_p, &raw);
+    Some(raw)
 }
 
 /// The square cover's side, in pixels (YouTube's thumbnails come 544 px).
@@ -604,11 +812,19 @@ impl App {
     /// Opens song `self.song` and its cover on `rt`; `draw` plays them when they come back.
     fn open(&mut self) {
         let Some(t) = self.tracks.get(self.song).cloned() else { return };
+        self.played_any = true;
+        // RyM's "listen again" and play counts: the same call RyM makes when a song starts.
+        if !self.counted {
+            self.counted = true;
+            let started = t.clone();
+            self.rt.spawn_blocking(move || rymplayer::recent::played(&started));
+        }
         self.ticket += 1;
         let (i, tx) = (self.ticket, self.tx.clone());
         let size = self.gpu.as_ref().map_or((544, 544), |g| (g.bg_size[0] as u32, g.bg_size[1] as u32));
         self.loading = true;
-        if let Some(a) = &mut self.audio {
+        let keep_playing_for_mix = self.ended_naturally && (self.config.automix || self.config.crossfade > 0 || self.config.gapless);
+        if !keep_playing_for_mix && let Some(a) = &mut self.audio {
             a.stop();
         }
         // The cover comes in while the song still opens (a stream can take seconds).
@@ -621,7 +837,30 @@ impl App {
         });
         self.lyrics.clear();
         self.romaji.clear();
+        self.lyric_alts.clear();
+        self.lyric_asked = false;
+        self.skip_segments = Default::default();
         self.lyrics_offset = rymplayer::lyrics_offset::get(&t.video_id);
+        // Apply per-song saved volume override if present, and restore Talk Place for long tracks.
+        if let Some(sv) = rymplayer::song_volume::get(&t.video_id)
+            && let Some(a) = &self.audio
+        {
+            a.set_volume(sv.min(self.vol_max()));
+        }
+        if self.resume_at <= 0.0 {
+            let dur = rymplayer::parse_duration(&t.duration).unwrap_or(0.0);
+            if let Some(pos) = rymplayer::talk_place::place(&t.video_id, dur) {
+                self.resume_at = pos;
+            }
+        }
+        if self.config.sponsorblock && rymplayer::is_youtube(&t.video_id) {
+            let sb_tx = tx.clone();
+            let sb_vid = t.video_id.clone();
+            self.rt.spawn(async move {
+                let segs = rymplayer::sponsorblock::segments(&sb_vid).await;
+                let _ = sb_tx.send(Got::Segments(i, segs));
+            });
+        }
         self.show(PANEL);
         let lyrics_tx = tx.clone();
         let lyrics_t = t.clone();
@@ -688,7 +927,7 @@ impl App {
             self.liked_tracks.retain(|t| t.video_id != track.video_id);
         }
         rymplayer::likes::save(&self.liked_tracks, &self.likes);
-        self.toast(if liked { format!("انضاف للمعجبة ♥ {}", track.title) } else { format!("انشال من المعجبة: {}", track.title) });
+        self.toast(match (liked, self.config.arabic) { (true, true) => format!("انضاف للمعجبة ♥ {}", track.title), (false, true) => format!("انشال من المعجبة: {}", track.title), (true, false) => format!("Added to liked ♥ {}", track.title), (false, false) => format!("Removed from liked: {}", track.title) });
         if rymplayer::is_youtube(&track.video_id) && rymplayer::secret::has_cookie() {
             let vid = track.video_id;
             self.rt.spawn(async move {
@@ -702,19 +941,24 @@ impl App {
     /// Downloads `track` to `Music/RymPlayer` for offline playback.
     fn download_track(&mut self, track: Track) {
         let title = track.title.clone();
-        self.toast(format!("جاي ينزّل: {title}…"));
+        self.toast(if self.config.arabic { format!("جاي ينزّل: {title}…") } else { format!("Downloading: {title}…") });
         self.ask(async move {
             let res = rymplayer::stream::save_to_music(&track.video_id, &track.artist, &track.title).await;
             Got::Downloaded(title, res)
         });
     }
 
-    /// Opens an artist's full catalogue page.
+    /// Opens an artist's full catalogue page (falls back to searching their tracks if they
+    /// don't have a dedicated YouTube Music artist channel).
     fn open_artist(&mut self, track: Track) {
         let name = track.artist.clone();
         let id = track.artist_id.clone();
+        let ar = self.config.arabic;
+        self.now_expanded = false;
         self.page = Page::Songs;
-        self.toast(format!("جاي يفتح صفحة الفنان: {name}…"));
+        self.view_title = Some(if ar { format!("الفنان: {name}…") } else { format!("Artist: {name}…") });
+        self.toast(if ar { format!("جاي يفتح صفحة الفنان: {name}…") } else { format!("Opening artist: {name}…") });
+        let header = if ar { format!("الفنان: {name}") } else { format!("Artist: {name}") };
         self.ask(async move {
             let res = async {
                 let api = match signed().await {
@@ -722,20 +966,31 @@ impl App {
                     Err(_) => rymplayer::api::Api::guest().await?,
                 };
                 let cid = match id {
-                    Some(c) => c,
-                    None => api.clone().artist_id_for(name.clone()).await?.ok_or_else(|| anyhow::anyhow!("ما لقينا صفحة الفنان"))?,
+                    Some(c) if !c.is_empty() => Some(c),
+                    _ => api.clone().artist_id_for(name.clone()).await.ok().flatten(),
                 };
-                api.artist_page(cid).await
+                if let Some(c) = cid
+                    && let Ok(list) = api.clone().artist_page(c).await
+                    && !list.is_empty()
+                {
+                    return Ok(list);
+                }
+                // Fallback for channels without a YT Music artist page: search their songs.
+                let found = api.search(name).await?;
+                if found.is_empty() {
+                    anyhow::bail!("No songs found for this artist");
+                }
+                Ok(found)
             }
             .await;
-            Got::Page(format!("الفنان: {name}"), res)
+            Got::Page(header, res)
         });
     }
 
     /// Opens an album's tracks page.
     fn open_album(&mut self, title: String, album_id: String) {
         self.page = Page::Songs;
-        self.toast(format!("جاي يفتح الألبوم: {title}…"));
+        self.toast(if self.config.arabic { format!("جاي يفتح الألبوم: {title}…") } else { format!("Opening album: {title}…") });
         self.ask(async move {
             let res = async {
                 let api = match signed().await {
@@ -756,7 +1011,7 @@ impl App {
             Link::Album(id) => self.open_album(title, id),
             Link::Playlist(id) => {
                 self.page = Page::Songs;
-                self.toast(format!("جاي يفتح القائمة: {title}…"));
+                self.toast(if self.config.arabic { format!("جاي يفتح القائمة: {title}…") } else { format!("Opening playlist: {title}…") });
                 self.ask(async move {
                     let res = async {
                         let api = match signed().await {
@@ -771,7 +1026,7 @@ impl App {
             }
             Link::Mix(id) => {
                 self.page = Page::Songs;
-                self.toast(format!("جاي يفتح المكس: {title}…"));
+                self.toast(if self.config.arabic { format!("جاي يفتح المكس: {title}…") } else { format!("Opening mix: {title}…") });
                 self.ask(async move {
                     let res = async {
                         let api = match signed().await {
@@ -799,7 +1054,7 @@ impl App {
         }
         let title = track.title.clone();
         let vid = track.video_id.clone();
-        self.toast(format!("جاي يفتح الفيديو: {title}…"));
+        self.toast(if self.config.arabic { format!("جاي يفتح الفيديو: {title}…") } else { format!("Opening video: {title}…") });
         self.rt.spawn(async move {
             let url = rymplayer::video::watch_url(&vid);
             if let Some(vlc) = rymplayer::vlc::find()
@@ -822,7 +1077,7 @@ impl App {
         }
         let title = track.title.clone();
         let url = rymplayer::video::watch_url(&track.video_id);
-        self.toast(format!("جاي ينزّل الفيديو: {title}…"));
+        self.toast(if self.config.arabic { format!("جاي ينزّل الفيديو: {title}…") } else { format!("Downloading video: {title}…") });
         self.ask(async move {
             let res = rymplayer::video::download(&url, true).await;
             Got::Downloaded(format!("فيديو: {title}"), res)
@@ -834,7 +1089,7 @@ impl App {
         self.config.vocals_off = !self.config.vocals_off;
         rymplayer::fx::set(self.config.fx());
         self.save_config();
-        self.toast(if self.config.vocals_off { "كاريوكي (إزالة الصوت): شغال 🎤" } else { "كاريوكي: طافي" });
+        self.toast(match (self.config.vocals_off, self.config.arabic) { (true, true) => "كاريوكي (إزالة الصوت): شغال 🎤", (false, true) => "كاريوكي: طافي", (true, false) => "Karaoke (vocal removal): on 🎤", (false, false) => "Karaoke: off" });
     }
 
     /// Toggles compact always-on-top mini-player widget mode (`Ctrl+M`).
@@ -872,14 +1127,14 @@ impl App {
         if let Some(t) = self.tracks.get(self.song) {
             self.lyrics_offset = rymplayer::lyrics_offset::shift(&t.video_id, by);
             self.line = None;
-            self.toast(format!("توقيت الكلمات: {:+.1} ثانية", self.lyrics_offset));
+            self.toast(if self.config.arabic { format!("توقيت الكلمات: {:+.1} ثانية", self.lyrics_offset) } else { format!("Lyrics timing: {:+.1} s", self.lyrics_offset) });
         }
     }
 
     /// Starts a smart radio of related songs seeded from `track`.
     fn start_radio(&mut self, track: Track) {
         let title = track.title.clone();
-        self.toast(format!("جاي يجهّز راديو من: {title}…"));
+        self.toast(if self.config.arabic { format!("جاي يجهّز راديو من: {title}…") } else { format!("Starting radio from: {title}…") });
         self.ask(async move {
             let res = async {
                 let api = match signed().await {
@@ -899,7 +1154,7 @@ impl App {
             return;
         }
         self.signing_in = true;
-        self.toast("انفتحت نافذة تسجيل الدخول…");
+        self.toast(if self.config.arabic { "انفتحت نافذة تسجيل الدخول…" } else { "The sign-in window opened…" });
         self.ask(async move { Got::SignedIn(rymplayer::login::sign_in().await) });
     }
 
@@ -930,6 +1185,7 @@ impl App {
 
     /// Called when the current song finishes naturally: respects Repeat::One / Off / All & Shuffle.
     fn advance_on_end(&mut self) {
+        self.ended_naturally = true;
         if self.repeat == Repeat::One {
             self.skip(0);
             return;
@@ -946,9 +1202,11 @@ impl App {
                 if self.auto_radio
                     && let Some(t) = self.tracks.get(self.song).cloned()
                 {
+                    self.ended_naturally = false;
                     self.start_radio(t);
                     return;
                 }
+                self.ended_naturally = false;
                 self.playing = false;
                 if let Some(a) = &mut self.audio {
                     a.stop();
@@ -959,11 +1217,30 @@ impl App {
 
     /// Back or forward `by` songs: the bar shows it, from its start.
     fn skip(&mut self, by: isize) {
+        if let Some(t) = self.tracks.get(self.song)
+            && self.at > 5.0
+        {
+            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
+        }
         let names = self.names();
+        // The song being left: how much of it was heard (all of it when it ended by itself).
+        let length = self.length();
+        let left = if self.counted { self.tracks.get(self.song).cloned() } else { None };
+        let left = left.map(|t| (t, if self.ended_naturally { length } else { self.at }, length));
+        let manual = !std::mem::take(&mut self.ended_naturally);
         self.song = (self.song as isize + by).rem_euclid(names.len() as isize) as usize;
-        self.title();
+        self.counted = false;
         self.ticket += 1;
         self.at = 0.0;
+        self.resume_at = 0.0;
+        if self.playing
+            && let Some(next) = self.tracks.get(self.song).cloned()
+        {
+            // RyM's points: the song left counts as heard or skipped, the new one as played.
+            rymplayer::ram_points::moved_on(left, next, manual);
+        }
+        self.title();
+        self.save_session();
         let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         self.scrobble_state = (now_unix, false);
         if self.playing {
@@ -1026,17 +1303,28 @@ impl App {
         }
     }
 
-    /// Maximum scroll offset for the songs list based on the visible page height.
+    /// Maximum scroll offset for the songs list or grid based on the visible page height.
     fn max_scroll(&self, k: f32) -> f32 {
         let visible = (self.page_rect[3] - LIST_TOP * k).max(52.0 * k);
-        (self.list_len() as f32 * 52.0 * k - visible).max(0.0)
+        let total = if self.grid_view && self.playlists.is_empty() {
+            let (cols, _, cell_h, gap, _) = grid_metrics(self.page_rect[2], k);
+            let rows = self.list_len().div_ceil(cols);
+            rows as f32 * (cell_h + gap) + 84.0 * k
+        } else {
+            self.list_len() as f32 * 52.0 * k + 84.0 * k
+        };
+        (total - visible).max(0.0)
     }
 
-    /// Scrolls the songs list just enough to keep `row` inside the visible area.
+    /// Scrolls the songs list or grid just enough to keep `row` inside the visible area.
     fn scroll_to_row(&mut self, row: usize, k: f32) {
-        let row_h = 52.0 * k;
+        let (top, row_h) = if self.grid_view && self.playlists.is_empty() {
+            let (cols, _, cell_h, gap, _) = grid_metrics(self.page_rect[2], k);
+            ((row / cols) as f32 * (cell_h + gap), cell_h + gap)
+        } else {
+            (row as f32 * 52.0 * k, 52.0 * k)
+        };
         let visible = (self.page_rect[3] - LIST_TOP * k).max(row_h);
-        let top = row as f32 * row_h;
         let bot = top + row_h;
         if top < self.scroll {
             self.scroll = top;
@@ -1066,6 +1354,9 @@ impl App {
                         return;
                     }
                     "f" => {
+                        if self.pill_mode() && self.page != Page::Songs {
+                            self.set_page(Page::Songs);
+                        }
                         if let Some(ui) = &mut self.ui {
                             ui.focus = Some(SEARCH);
                             ui.anchor = 0;
@@ -1076,12 +1367,11 @@ impl App {
                         }
                         return;
                     }
-                    "1" | "2" | "3" | "4" => {
-                        let idx = (c.as_bytes()[0] - b'1') as usize;
-                        let target = Page::ALL[idx];
-                        if self.page != target {
-                            self.page = target;
-                            self.page_in = Spring { x: 1.0, v: 0.0 };
+                    "1" | "2" | "3" | "4" | "5" => {
+                        if let Some(target) = page_by_number(self.style, (c.as_bytes()[0] - b'0') as usize)
+                            && self.page != target
+                        {
+                            self.set_page(target);
                         }
                         if let Some(g) = &self.gpu {
                             g.window.request_redraw();
@@ -1135,7 +1425,9 @@ impl App {
         // Unfocused keyboard navigation & shortcuts.
         match &key.logical_key {
             Key::Named(NamedKey::Escape) => {
-                if self.menu.take().is_none() {
+                if self.now_expanded {
+                    self.now_expanded = false;
+                } else if self.menu.take().is_none() {
                     self.kb_row = None;
                 }
             }
@@ -1153,11 +1445,11 @@ impl App {
             }
             Key::Named(NamedKey::ArrowLeft) => {
                 let len = self.length();
-                self.seek_to((self.at - 5.0) / len);
+                self.seek_to((self.at - self.config.seek_step.max(1) as f32) / len);
             }
             Key::Named(NamedKey::ArrowRight) => {
                 let len = self.length();
-                self.seek_to((self.at + 5.0) / len);
+                self.seek_to((self.at + self.config.seek_step.max(1) as f32) / len);
             }
             Key::Character(c) if c.eq_ignore_ascii_case("l") && !ctrl => {
                 if let Some(t) = self.tracks.get(self.song).cloned() {
@@ -1175,6 +1467,11 @@ impl App {
                 self.toast(msg);
             }
             Key::Character(c) if c.eq_ignore_ascii_case("k") && !ctrl => self.toggle_karaoke(),
+            // The queue is not a tab in liquid glass: Q opens it, and Q again goes back.
+            Key::Character(c) if c.eq_ignore_ascii_case("q") && !ctrl => {
+                let back = if self.pill_mode() { Page::Home } else { Page::Songs };
+                self.set_page(if self.page == Page::Queue { back } else { Page::Queue });
+            }
             Key::Character(c) if c.eq_ignore_ascii_case("g") && !ctrl => {
                 self.desktop_glass = !self.desktop_glass;
                 if let Some(tb) = &self.taskbar {
@@ -1242,6 +1539,9 @@ impl App {
             _ => match &key.text {
                 // Typing with nothing focused goes to the search field.
                 Some(t) if !t.chars().any(char::is_control) && !ctrl => {
+                    if self.pill_mode() && self.page != Page::Songs {
+                        self.set_page(Page::Songs);
+                    }
                     if let Some(ui) = &mut self.ui {
                         ui.focus = Some(SEARCH);
                         ui.caret = self.query.len();
@@ -1257,11 +1557,72 @@ impl App {
         }
     }
 
-    /// Asks YouTube Music for `self.query`; the results come back as `Got::Found`.
+    /// Searches YouTube Music — or opens Spotify, SoundCloud, YouTube song/album/playlist/artist links directly.
     fn search(&mut self) {
         let q = self.query.trim().to_string();
         if q.is_empty() {
             return;
+        }
+        if let Some(target) = rymplayer::links::parse(&q) {
+            use rymplayer::links::Target;
+            match target {
+                Target::Album(id) => {
+                    self.open_album("Album".into(), id);
+                    return;
+                }
+                Target::Playlist(id) => {
+                    self.open_link("Playlist".into(), rymplayer::api::Link::Playlist(id));
+                    return;
+                }
+                Target::Mix(id) => {
+                    self.open_link("Mix".into(), rymplayer::api::Link::Mix(id));
+                    return;
+                }
+                Target::Artist(cid) => {
+                    let ar = self.config.arabic;
+                    self.page = Page::Songs;
+                    self.toast(if ar { "جاي يفتح صفحة الفنان…" } else { "Opening artist…" });
+                    self.ask(async move {
+                        let res = async {
+                            let api = match signed().await {
+                                Ok(a) => a,
+                                Err(_) => rymplayer::api::Api::guest().await?,
+                            };
+                            api.artist_page(cid).await
+                        }
+                        .await;
+                        Got::Page(if ar { "الفنان".into() } else { "Artist".into() }, res)
+                    });
+                    return;
+                }
+                Target::Spotify { link, .. } => {
+                    self.toast(if self.config.arabic { "جاي يستورد رابط سبوتيفاي…" } else { "Importing Spotify link…" });
+                    self.ask(async move {
+                        let res = async {
+                            let api = match signed().await {
+                                Ok(a) => a,
+                                Err(_) => rymplayer::api::Api::guest().await?,
+                            };
+                            rymplayer::spotify::import(api, link).await
+                        }
+                        .await;
+                        Got::Found(res)
+                    });
+                    return;
+                }
+                Target::SoundCloud { link, .. } => {
+                    self.toast(if self.config.arabic { "جاي يفتح رابط ساوندكلاود…" } else { "Opening SoundCloud link…" });
+                    self.ask(async move { Got::Found(rymplayer::soundcloud::open_link(link).await) });
+                    return;
+                }
+                Target::Song(vid) => {
+                    self.toast(if self.config.arabic { "جاي يفتح رابط الأغنية…" } else { "Opening song link…" });
+                    self.ask(async move {
+                        Got::Found(async { rymplayer::api::Api::guest().await?.search(vid).await }.await)
+                    });
+                    return;
+                }
+            }
         }
         self.show(&format!("…\n{q}"));
         self.ask(async move { Got::Found(async { rymplayer::api::Api::guest().await?.search(q).await }.await) });
@@ -1278,6 +1639,24 @@ impl App {
         });
     }
 
+    /// Shows `page`; the Home page's numbers are read again each time it opens.
+    fn set_page(&mut self, page: Page) {
+        self.page = page;
+        self.page_in = Spring { x: 1.0, v: 0.0 };
+        if page == Page::Home {
+            self.home_scroll = 0.0;
+            // Back and forth between the lyrics and Home shouldn't read the files each time.
+            if self.home_at.is_none_or(|t| t.elapsed().as_secs() > 30) {
+                self.request_home();
+            }
+        }
+    }
+
+    /// Reads the Home page's data off the window's thread.
+    fn request_home(&mut self) {
+        self.ask(async { Got::Home(tokio::task::spawn_blocking(home::load).await.unwrap_or_default()) });
+    }
+
     /// Fills the songs list from `shelf`.
     fn open_shelf(&mut self, shelf: Shelf) {
         self.shelf = shelf;
@@ -1288,12 +1667,20 @@ impl App {
             Shelf::Liked => self.ask(async move { Got::List(shelf, Ok(rymplayer::likes::load().0)) }),
             Shelf::Home => self.ask(async move { Got::List(shelf, async { signed().await?.home().await }.await) }),
             Shelf::Mine => self.ask(async move { Got::Playlists(shelf, async { signed().await?.library_playlists().await }.await) }),
-            Shelf::Downloads => self.ask(async move {
-                let list = tokio::task::spawn_blocking(|| rymplayer::local::scan(&[rymplayer::stream::music_dir()])).await.unwrap_or_default();
-                Got::List(shelf, Ok(list))
-            }),
+            Shelf::Downloads => {
+                // RyM's folders: Music, the ones from the settings, and where RyM saves.
+                let mut dirs = rymplayer::local::folders(&self.config.local_folders);
+                let saved = rymplayer::stream::music_dir();
+                if !dirs.contains(&saved) {
+                    dirs.push(saved);
+                }
+                self.ask(async move {
+                    let list = tokio::task::spawn_blocking(move || rymplayer::local::scan(&dirs)).await.unwrap_or_default();
+                    Got::List(shelf, Ok(list))
+                })
+            }
             Shelf::AiPicks => {
-                self.toast("جاي يجيب اختيارات الذكاء الاصطناعي…");
+                self.toast(if self.config.arabic { "جاي يجيب اختيارات الذكاء الاصطناعي…" } else { "Getting AI picks…" });
                 self.ask(async move {
                     let res = async {
                         let api = match signed().await {
@@ -1316,8 +1703,12 @@ impl App {
     /// The UI for this frame: the toolbar and page tabs over everything, and the page's
     /// content under the glass.
     fn build_ui(&mut self, sw: f32, sh: f32, k: f32, dt: f32) {
+        // Home exists in expressive and liquid glass only: leaving it (Tab, the theme file, Settings) lands on Songs.
+        self.page = page_for_style(self.page, self.style);
         let (Some(mut ui), Some(mut font_system)) = (self.ui.take(), self.fonts.take()) else { return };
         ui.begin(k);
+        // A menu opened by this frame's click (the ••• button) must not be closed by that same click.
+        let menu_before = self.menu.is_some();
         let fonts = &mut font_system;
         let (y, h, gap) = (14.0 * k, 34.0 * k, 10.0 * k);
         let mut go = None;
@@ -1326,6 +1717,7 @@ impl App {
         let (mut page_w, mut page_h) = (sw, sh);
         self.content_off = [0.0, 0.0];
         self.page_rect = [0.0, 0.0, sw, sh];
+        self.page_card = None;
         if self.mini_mode {
             let mut expand = false;
             self.mini_player_ui(&mut ui, fonts, sw, sh, k, &mut act, &mut expand);
@@ -1359,6 +1751,25 @@ impl App {
             self.page_rect = c;
             (page_w, page_h) = (c[2], c[1] + c[3]);
             ui.layer = ui::OVER;
+        } else if self.pill_mode() {
+            let room = self.pill_shell(&mut ui, fonts, sw, sh, k, dt, &mut go, &mut act);
+            entered = false;
+            // The pages sit in the middle, centred; lyrics, Home, Expanded Now-Playing, and Grid view use the whole width.
+            let x = if self.now_expanded || matches!(self.page, Page::Playing | Page::Home) || (self.page == Page::Songs && self.grid_view && self.playlists.is_empty()) {
+                0.0
+            } else {
+                ((sw - 680.0 * k) / 2.0).max(0.0)
+            };
+            self.content_off = [x, room[1]];
+            self.page_rect = room;
+            // Over the live screen the window is clear, so the page sits on a dark glass card and
+            // its white text stays readable. The lyrics keep the whole clear window.
+            self.page_card = (self.capture_live() && !self.now_expanded && self.page != Page::Playing).then(|| {
+                let (cx, cw) = if x > 0.0 { ((x - 20.0 * k).max(8.0 * k), (720.0 * k).min(sw - 16.0 * k)) } else { (16.0 * k, sw - 32.0 * k) };
+                [cx, room[1], cw, room[3]]
+            });
+            (page_w, page_h) = (room[2], room[1] + room[3]);
+            ui.layer = ui::OVER;
         } else {
         // Page tabs, top left.
         let mut x = 16.0 * k;
@@ -1378,10 +1789,11 @@ impl App {
 
         // Search and volume, top right.
         let mut x = sw - 16.0 * k - 140.0 * k;
+        let vmax = self.vol_max();
         if let Some(a) = &self.audio {
-            let mut v = a.volume();
+            let mut v = a.volume() / vmax;
             if ui.slider(VOLUME, [x, y, 140.0 * k, h], &mut v) {
-                a.set_volume(v);
+                a.set_volume(v * vmax);
                 self.title();
             }
         }
@@ -1397,14 +1809,26 @@ impl App {
         ui.shift = [self.content_off[0] + self.page_in.x * 80.0 * k, self.content_off[1]];
         ui.fade = (1.0 - self.page_in.x).clamp(0.0, 1.0);
         ui.clip = Some(self.page_rect);
-        if self.roles().is_some() && self.page != Page::Playing {
+        if self.roles().is_some() && !matches!(self.page, Page::Playing | Page::Home) {
             ui.text(fonts, self.page.label(self.config.arabic), 48.0 * k, 26.0 * k, 40.0, [1.0; 4], page_w - 96.0 * k);
         }
-        match self.page {
-            Page::Songs => self.songs_page(&mut ui, fonts, page_h - self.content_off[1], k),
-            Page::Playing => self.playing_page(&mut ui, fonts, page_w, page_h - self.content_off[1], k),
-            Page::Queue => self.queue_page(&mut ui, fonts, k),
-            Page::Settings => self.settings_page(&mut ui, fonts, page_h - self.content_off[1], k),
+        // Smooth spring expand/collapse for the Now-Playing split view.
+        let exp_target = if self.pill_mode() && self.now_expanded { 1.0 } else { 0.0 };
+        self.expand_anim.step(exp_target, dt);
+        let show_expanded = self.pill_mode() && (self.now_expanded || self.expand_anim.x > 0.02);
+        if show_expanded {
+            ui.shift = [0.0, self.content_off[1] + (1.0 - self.expand_anim.x) * 44.0 * k];
+            ui.fade = self.expand_anim.x.clamp(0.0, 1.0);
+            self.pill_now_expanded(&mut ui, fonts, page_w, page_h - self.content_off[1], k);
+        } else {
+            match self.page {
+                Page::Home => self.home_page(&mut ui, fonts, k),
+                Page::Songs => self.songs_page(&mut ui, fonts, page_h - self.content_off[1], k),
+                Page::Playing if self.pill_mode() => self.pill_lyrics(&mut ui, fonts, page_w, page_h - self.content_off[1], k, dt),
+                Page::Playing => self.playing_page(&mut ui, fonts, page_w, page_h - self.content_off[1], k),
+                Page::Queue => self.queue_page(&mut ui, fonts, k),
+                Page::Settings => self.settings_page(&mut ui, fonts, page_h - self.content_off[1], k),
+            }
         }
         (ui.shift, ui.clip) = ([0.0, 0.0], None);
 
@@ -1438,11 +1862,14 @@ impl App {
                 (false, false) => "Like ♥",
             };
             let items = if ar {
-                ["تشغيل الآن", "تشغيل تالي (انتظار)", "بدء راديو 📻", like_label, "مشاهدة الفيديو 🎬", "تنزيل فيديو 🎬", "صفحة الفنان", "صفحة الألبوم", "تنزيل للأوفلاين", "نسخ الاسم", "نسخ رابط الأغنية"]
+                ["تشغيل الآن", "تشغيل تالي (انتظار)", "بدء راديو 📻", like_label, "مشاهدة الفيديو 🎬", "تنزيل فيديو 🎬", "صفحة الفنان", "صفحة الألبوم", "تنزيل للأوفلاين", "نسخ الاسم", "نسخ رابط الأغنية", "اقترح أكثر 👍", "لا تقترح 👎"]
             } else {
-                ["Play now", "Play next (Queue)", "Start Radio 📻", like_label, "Watch Video 🎬", "Download Video 🎬", "Artist page", "Album page", "Download offline", "Copy title", "Copy link"]
+                ["Play now", "Play next (Queue)", "Start Radio 📻", like_label, "Watch Video 🎬", "Download Video 🎬", "Artist page", "Album page", "Download offline", "Copy title", "Copy link", "Recommend more 👍", "Don't recommend 👎"]
             };
-            if let Some(choice) = ui.menu(fonts, pos, [sw, sh], &items) {
+            let picked = ui.menu(fonts, pos, [sw, sh], &items);
+            if !menu_before {
+                // Just opened: it stays until a later click or Escape.
+            } else if let Some(choice) = picked {
                 menu_act = Some((choice, row));
                 self.menu = None;
             } else if ui.pressed {
@@ -1491,7 +1918,7 @@ impl App {
                             let label = if t.album.is_empty() { t.title } else { t.album };
                             self.open_album(label, aid);
                         } else {
-                            self.toast("ماكو معرّف ألبوم لهالأغنية");
+                            self.toast(if self.config.arabic { "ماكو معرّف ألبوم لهالأغنية" } else { "This song has no album id" });
                         }
                     }
                 }
@@ -1501,17 +1928,35 @@ impl App {
                     }
                 }
                 9 => {
-                    let names = self.names();
+                    if let Some(t) = self.tracks.get(self.song)
+            && self.at > 5.0
+        {
+            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
+        }
+        let names = self.names();
                     if let Some(name) = names.get(row) {
                         ui::copy_text(name);
-                        self.toast("اننسخ الاسم");
+                        self.toast(if self.config.arabic { "اننسخ الاسم" } else { "Title copied" });
                     }
                 }
                 10 => {
                     if let Some(t) = self.tracks.get(row) {
                         let url = format!("https://music.youtube.com/watch?v={}", t.video_id);
                         ui::copy_text(&url);
-                        self.toast("اننسخ رابط الأغنية 🔗");
+                        self.toast(if self.config.arabic { "اننسخ رابط الأغنية 🔗" } else { "Link copied 🔗" });
+                    }
+                }
+                11 | 12 => {
+                    if let Some(t) = self.tracks.get(row).cloned() {
+                        if choice == 11 {
+                            self.rt.spawn_blocking(move || rymplayer::ram_points::recommend_more(&t));
+                            let msg = self.tr("راح نقترح أكثر مثلها", "Will recommend more like it").to_string();
+                            self.toast(msg);
+                        } else {
+                            self.rt.spawn_blocking(move || rymplayer::ram_points::dont_recommend(&t));
+                            let msg = self.tr("ما راح نقترحها", "Won't recommend it").to_string();
+                            self.toast(msg);
+                        }
                     }
                 }
                 _ => {}
@@ -1541,14 +1986,14 @@ impl App {
                     self.download_track(t);
                 }
             }
+            Some(7) => self.toggle_karaoke(),
             _ => {}
         }
         if let Some(s) = shelf {
             self.open_shelf(s);
         }
         if let Some(page) = go {
-            self.page = page;
-            self.page_in = Spring { x: 1.0, v: 0.0 };
+            self.set_page(page);
         }
         if entered {
             self.page = Page::Songs;
@@ -1562,7 +2007,8 @@ impl App {
             self.theme_moved = false;
             self.save_theme();
         }
-        if (self.page_in.moving(0.0) || atlas_full)
+        let animating = self.pill_mode() && (tab_moving(self.style, self.page, &self.tab_x) || (self.page == Page::Playing && self.lyric_pos.moving(self.lyric_line.map_or(0.0, |l| l as f32))));
+        if (self.page_in.moving(0.0) || atlas_full || animating)
             && let Some(g) = &self.gpu
         {
             g.window.request_redraw();
@@ -1581,6 +2027,11 @@ impl App {
         ui.picture([card[0] + 10.0 * k, card[1] + 10.0 * k, pic_s, pic_s], 12.0 * k, [COVER as f32; 2]);
         let tx = card[0] + pic_s + 22.0 * k;
         let tw = (card[0] + card[2] - tx - 44.0 * k).max(60.0 * k);
+        if let Some(t) = self.tracks.get(self.song)
+            && self.at > 5.0
+        {
+            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
+        }
         let names = self.names();
         let now = &names[self.song % names.len()];
         let (artist, title) = now.split_once(" · ").unwrap_or(("", now));
@@ -1622,17 +2073,241 @@ impl App {
     }
 
     /// The songs, one row each: the one playing lit, the one under the pointer a little.
+    /// Plays song `i` of `row`, which becomes the list: the page's other cards are what comes next.
+    fn play_from(&mut self, row: Vec<Track>, i: usize) {
+        if i >= row.len() {
+            return;
+        }
+        self.tracks = row;
+        self.queue.clear();
+        self.view_title = None;
+        self.playlists.clear();
+        self.scroll = 0.0;
+        self.song = i;
+        self.playing = true;
+        self.skip(0);
+    }
+
+    /// The Home page (expressive): the week's listening, then rows of cards, as RyM keeps them.
+    fn home_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, k: f32) {
+        // Expressive uses the cover's Material colours; liquid glass draws white on clear glass.
+        let glass = self.style != EXPRESSIVE;
+        let mut r = self.roles().unwrap_or_else(|| rymplayer::material::scheme(u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]), true));
+        if glass {
+            (r.on_surface, r.on_surface_variant, r.primary, r.on_secondary_container) = (0xFFFFFF, 0xB9BDC6, 0xFFFFFF, 0xFFFFFF);
+            (r.surface_container_high, r.secondary_container) = (0xFFFFFF, 0xFFFFFF);
+        }
+        let (wa, ya, ba) = if glass { (0.10, 0.16, 0.26) } else { (1.0, 1.0, 1.0) };
+        let ar = self.config.arabic;
+        let pr = self.page_rect;
+        let (m, gap, card) = (48.0 * k, 12.0 * k, 140.0 * k);
+        let cw = (pr[2] - 2.0 * m).max(card);
+        self.home_scroll = self.home_scroll.min((self.home_h - pr[3]).max(0.0));
+        let (ink, dim) = (rgba(r.on_surface, 1.0), rgba(r.on_surface_variant, 1.0));
+        let mut y = 26.0 * k - self.home_scroll;
+        ui.text(fonts, home::greeting(home::local_hour(), ar), m, y, 40.0, ink, cw);
+        y += 76.0 * k;
+
+        let rows = self.home_rows().0;
+        let (week, plays, year) = self.home.as_ref().map(|h| (h.week.clone(), h.plays, h.year.clone())).unwrap_or_default();
+
+        // This week, and this year.
+        let (wcard_w, card_h) = (((cw - gap) * 0.68).floor(), 160.0 * k);
+        let wcard = [m, y, wcard_w, card_h];
+        let ycard = [m + wcard_w + gap, y, cw - wcard_w - gap, card_h];
+        ui.rect(wcard, 28.0 * k, rgba(r.surface_container_high, wa));
+        ui.rect(ycard, 28.0 * k, rgba(r.secondary_container, ya));
+        if self.home.is_some() {
+            let (px, py) = (wcard[0] + 24.0 * k, wcard[1] + 18.0 * k);
+            ui.text(fonts, if ar { "هذا الأسبوع" } else { "This week" }, px, py, 14.0, dim, 200.0 * k);
+            let week_ms: u64 = week.iter().map(|d| d.1).sum();
+            if week_ms == 0 {
+                ui.text(fonts, if ar { "ابدي استمع وتبين هنا" } else { "Start listening and it shows here" }, px, py + 40.0 * k, 20.0, ink, wcard_w - 48.0 * k);
+            } else {
+                let (hh, mm) = home::hours_minutes(week_ms);
+                let big = if ar { format!("{hh} س {mm} د") } else { format!("{hh}h {mm}m") };
+                ui.text(fonts, &big, px, py + 26.0 * k, 32.0, rgba(r.primary, 1.0), 200.0 * k);
+                // The plays are RyM's whole count, not only this week's.
+                let total = if ar { format!("{plays} تشغيلة بالمجموع") } else { format!("{plays} plays in total") };
+                ui.text(fonts, &total, px, py + 76.0 * k, 14.0, dim, 200.0 * k);
+                // The seven days as slim vertical bars, the last one (today) in the main colour.
+                let bars = home::week_bars(&week);
+                let area = [wcard[0] + 230.0 * k, wcard[1] + 24.0 * k, (wcard_w - 254.0 * k).max(70.0 * k), 112.0 * k];
+                let bw = ((area[2] / 7.0) - 10.0 * k).clamp(6.0 * k, 20.0 * k);
+                let step = (bw + 14.0 * k).min(area[2] / 7.0);
+                let chart_w = step * 6.0 + bw;
+                let bx0 = area[0] + (area[2] - chart_w).max(0.0);
+                for (i, b) in bars.iter().enumerate() {
+                    let bx = bx0 + i as f32 * step;
+                    // Subtle full-height track behind each day's bar.
+                    ui.rect([bx, area[1], bw, area[3]], bw / 2.0, rgba(r.on_surface, 0.08));
+                    let bh = (area[3] * b).clamp(8.0 * k, area[3]);
+                    let (col, a) = if i + 1 == bars.len() { (r.primary, 1.0) } else { (r.secondary_container, ba) };
+                    ui.rect([bx, area[1] + area[3] - bh, bw, bh], bw / 2.0, rgba(col, a));
+                }
+            }
+            let on = r.on_secondary_container;
+            let (qx, qy) = (ycard[0] + 22.0 * k, ycard[1] + 18.0 * k);
+            ui.text(fonts, if ar { "هذي السنة" } else { "This year" }, qx, qy, 14.0, rgba(on, 0.8), ycard[2] - 40.0 * k);
+            let hours = if ar { format!("{:.0} س", year.hours) } else { format!("{:.0}h", year.hours) };
+            ui.text(fonts, &hours, qx, qy + 26.0 * k, 32.0, rgba(on, 1.0), ycard[2] - 40.0 * k);
+            if let Some((month, h)) = &year.busiest_month {
+                let best = if ar { format!("أكثر شهر: {month} · {h:.0} س") } else { format!("Busiest: {month} · {h:.0}h") };
+                ui.text(fonts, &best, qx, qy + 76.0 * k, 14.0, rgba(on, 0.8), ycard[2] - 40.0 * k);
+            }
+        }
+        y += card_h + 32.0 * k;
+
+        // The rows of cards, as many as fit across.
+        let fits = home::cards_that_fit(cw, card, gap);
+        let in_page = self.mouse[1] >= pr[1] && self.mouse[1] <= pr[1] + pr[3];
+        let mut hit = None;
+        self.home_cards.clear();
+        for (ri, row) in rows.iter().enumerate() {
+            ui.text(fonts, &row.title, m, y, 22.0, ink, cw);
+            y += 42.0 * k;
+            let cell_h = card + 62.0 * k;
+            for (ci, c) in row.cards.iter().take(fits).enumerate() {
+                let x = m + ci as f32 * (card + gap);
+                self.home_cards.push((ri, ci, if c.sub.is_empty() { c.label.clone() } else { format!("{} · {}", c.label, c.sub) }));
+                if y + cell_h < 0.0 || y > pr[3] {
+                    continue;
+                }
+                let cell = [x, y, card, cell_h];
+                ui.claim(cell);
+                let hot = in_page && ui.hovered(cell);
+                if hot {
+                    ui.rect([x - 6.0 * k, y - 6.0 * k, card + 12.0 * k, cell_h + 12.0 * k], 20.0 * k, rgba(r.on_surface, 0.08));
+                }
+                let pic = [x, y, card, card];
+                // A song's own cover or an artist's real photo when loaded; else a tinted tile with initial.
+                let thumb_key = match &c.track {
+                    Some(t) => t.video_id.clone(),
+                    None => format!("artist:{}", c.label),
+                };
+                let radius = if c.track.is_some() { 16.0 * k } else { card / 2.0 };
+                if ui.has_thumb(&thumb_key) {
+                    ui.thumb(pic, radius, &thumb_key);
+                } else {
+                    let hash = c.label.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+                    let (bg, fg) = match hash % 3 {
+                        0 => (r.primary_container, r.on_primary_container),
+                        1 => (r.secondary_container, r.on_secondary_container),
+                        _ => (r.tertiary_container, r.on_tertiary_container),
+                    };
+                    ui.rect(pic, radius, rgba(bg, 1.0));
+                    let letter = home::artist_initial(&c.label).to_uppercase().to_string();
+                    let [tw, th] = ui.measure(fonts, &letter, 44.0);
+                    ui.text(fonts, &letter, x + (card - tw) / 2.0, y + (card - th) / 2.0, 44.0, rgba(fg, 1.0), f32::MAX);
+                    if self.thumbs_asked.insert(thumb_key.clone()) {
+                        if let Some(t) = &c.track {
+                            if t.thumb.is_some() {
+                                let t = t.clone();
+                                self.ask(async move { Got::Thumb(thumb_key, small_cover(&t).await) });
+                            }
+                        } else {
+                            // Artist card: use a cached track cover by this artist first, else look up on YouTube Music.
+                            let artist_name = c.label.clone();
+                            let known = self
+                                .tracks
+                                .iter()
+                                .find(|t| t.thumb.is_some() && t.artist.to_lowercase().contains(&artist_name.to_lowercase()))
+                                .cloned();
+                            self.ask(async move {
+                                let px = if let Some(raw) = read_cached_thumb(&thumb_key) {
+                                    Some(raw)
+                                } else if let Some(t) = known {
+                                    small_cover_keyed(&thumb_key, &t).await
+                                } else {
+                                    async {
+                                        let api = rymplayer::api::Api::guest().await.ok()?;
+                                        let found = api.search(artist_name).await.ok()?;
+                                        let first = found.into_iter().find(|t| t.thumb.is_some())?;
+                                        small_cover_keyed(&thumb_key, &first).await
+                                    }
+                                    .await
+                                };
+                                Got::Thumb(thumb_key, px)
+                            });
+                        }
+                    }
+                }
+                if c.track.is_none() {
+                    let lw = ui.measure(fonts, &c.label, 15.0)[0].min(card);
+                    ui.text(fonts, &c.label, x + (card - lw) / 2.0, y + card + 10.0 * k, 15.0, ink, card);
+                    if !c.sub.is_empty() {
+                        let sw2 = ui.measure(fonts, &c.sub, 13.0)[0].min(card);
+                        ui.text(fonts, &c.sub, x + (card - sw2) / 2.0, y + card + 32.0 * k, 13.0, dim, card);
+                    }
+                } else {
+                    ui.text(fonts, &c.label, x, y + card + 8.0 * k, 15.0, ink, card);
+                    ui.text(fonts, &c.sub, x, y + card + 32.0 * k, 13.0, dim, card);
+                }
+                if hot && ui.pressed {
+                    hit = Some((ri, ci));
+                }
+            }
+            y += cell_h + 28.0 * k;
+        }
+        self.home_h = y + self.home_scroll + 40.0 * k;
+
+        if let Some((ri, ci)) = hit {
+            self.home_click(ri, ci);
+        }
+    }
+
+    /// The Home page's rows, and which positions of the open list its up-next row shows.
+    fn home_rows(&self) -> (Vec<home::Row>, Vec<usize>) {
+        let shown = home::up_next_indices(&self.queue, self.tracks.len(), self.song);
+        let up: Vec<Track> = shown.iter().map(|&i| self.tracks[i].clone()).collect();
+        // shortcut: the rows are rebuilt each frame (about a hundred small clones); cache them if this page gets heavy.
+        (self.home.as_ref().map(|h| home::rows(h, &up, self.config.arabic)).unwrap_or_default(), shown)
+    }
+
+    /// Card `ci` of row `ri` was pressed (by the mouse or by a screen reader).
+    fn home_click(&mut self, ri: usize, ci: usize) {
+        let (rows, shown) = self.home_rows();
+        let Some(row) = rows.get(ri) else { return };
+        match row.kind {
+            // The first card is the song playing: it pauses or resumes; the others play from the open list.
+            home::Kind::UpNext if ci == 0 => self.toggle(),
+            home::Kind::UpNext => {
+                if let Some(&i) = shown.get(ci) {
+                    self.queue.retain(|&q| q != i);
+                    self.activate_row(i);
+                }
+            }
+            home::Kind::Songs => self.play_from(row.cards.iter().filter_map(|c| c.track.clone()).collect(), ci),
+            home::Kind::Artists => {
+                if let Some(c) = row.cards.get(ci) {
+                    self.query = c.label.clone();
+                    self.set_page(Page::Songs);
+                    self.search();
+                }
+            }
+        }
+    }
+
     fn songs_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sh: f32, k: f32) {
         // The shelves, above the list (in the side list when expressive), or a back header
         // when viewing an artist/album/playlist page.
-        let mut x = 48.0 * k;
+        let grid = self.grid_view && self.playlists.is_empty();
+        let (_, _, _, _, gx0) = grid_metrics(self.page_rect[2], k);
+        let base_x = if grid { gx0 } else { 48.0 * k };
+        let mut x = base_x;
         let ar = self.config.arabic;
+        let search_w = if grid { (self.page_rect[2] - 2.0 * gx0).min(544.0 * k) } else { 544.0 * k };
+        if self.pill_mode() && ui.field(fonts, SEARCH, [x, 12.0 * k, search_w, 34.0 * k], &mut self.query, if ar { "ابحث بيوتيوب ميوزك…" } else { "Search YouTube Music…" }) {
+            self.page = Page::Songs;
+            self.search();
+        }
         if let Some(title) = self.view_title.clone() {
             let back_r = [x, 62.0 * k, 96.0 * k, 32.0 * k];
             if ui.button(fonts, back_r, if ar { "← رجوع" } else { "← Back" }) {
                 self.open_shelf(self.shelf);
             }
-            ui.text(fonts, &title, x + 110.0 * k, 66.0 * k, 18.0, [1.0, 1.0, 1.0, 0.9], 460.0 * k);
+            ui.text(fonts, &title, x + 110.0 * k, 66.0 * k, 18.0, [1.0, 1.0, 1.0, 0.9], 420.0 * k);
+            x += 540.0 * k;
         } else {
             let shelves = if self.style == EXPRESSIVE { &[][..] } else { &Shelf::ALL[..] };
             for &shelf in shelves {
@@ -1648,11 +2323,31 @@ impl App {
                 x += w + 8.0 * k;
             }
         }
+        // Grid / List view toggle button (persisted in engine-theme.toml).
+        if self.playlists.is_empty() {
+            let toggle_lbl = if self.grid_view {
+                if ar { "قائمة ☰" } else { "List ☰" }
+            } else if ar {
+                "مربعات ⊞"
+            } else {
+                "Grid ⊞"
+            };
+            let tw = ui.measure(fonts, toggle_lbl, 14.0)[0] + 22.0 * k;
+            let tr = [x, 62.0 * k, tw, 32.0 * k];
+            ui.rect(tr, self.round(tr[3]), self.picked(0.14));
+            if ui.button(fonts, tr, toggle_lbl) {
+                self.grid_view = !self.grid_view;
+                self.scroll = 0.0;
+                self.save_theme();
+            }
+        }
         let row = 52.0 * k;
-        // The rows scroll under the shelves and the card's edge, cut there, not popping out.
+        // In liquid glass pill mode, let content extend behind the bottom pill so the glass
+        // visibly bends and refracts the scrolling song cards!
         let pr = self.page_rect;
         let top_y = pr[1] + (LIST_TOP - 6.0) * k;
-        ui.clip = Some([pr[0], top_y, pr[2], pr[1] + pr[3] - top_y]);
+        let clip_h = if self.pill_mode() { pr[1] + pr[3] + 120.0 * k - top_y } else { pr[1] + pr[3] - top_y };
+        ui.clip = Some([pr[0], top_y, pr[2], clip_h]);
         if !self.playlists.is_empty() {
             let mut open = None;
             for (i, p) in self.playlists.iter().enumerate() {
@@ -1680,15 +2375,80 @@ impl App {
             }
             return;
         }
+        if let Some(t) = self.tracks.get(self.song)
+            && self.at > 5.0
+        {
+            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
+        }
         let names = self.names();
-        let first = (self.scroll / row).floor().max(0.0) as usize;
         let hover = self.row_at(k);
+        if self.grid_view {
+            let (cols, card_w, cell_h, gap, x0) = grid_metrics(self.page_rect[2], k);
+            let step_y = cell_h + gap;
+            let first_row = (self.scroll / step_y).floor().max(0.0) as usize;
+            let first = first_row * cols;
+            let draw_bottom = if self.pill_mode() { sh + 120.0 * k } else { sh };
+            for (i, name) in names.iter().enumerate().skip(first) {
+                let r_idx = i / cols;
+                let c_idx = i % cols;
+                let top = LIST_TOP * k + r_idx as f32 * step_y - self.scroll;
+                if top + cell_h < LIST_TOP * k - 12.0 * k {
+                    continue;
+                }
+                if top > draw_bottom {
+                    break;
+                }
+                let cx = x0 + c_idx as f32 * (card_w + gap);
+                let playing_here = i == self.song && !self.tracks.is_empty();
+                if hover == Some(i) {
+                    ui.rect([cx - 6.0 * k, top - 6.0 * k, card_w + 12.0 * k, cell_h + 12.0 * k], 18.0 * k, [1.0, 1.0, 1.0, 0.09]);
+                }
+                let art_s = card_w;
+                let art = [cx, top, art_s, art_s];
+                if let Some(t) = self.tracks.get(i) {
+                    if ui.has_thumb(&t.video_id) {
+                        ui.thumb(art, 14.0 * k, &t.video_id);
+                    } else {
+                        ui.rect(art, 14.0 * k, [1.0, 1.0, 1.0, 0.08]);
+                        let ic = 28.0 * k;
+                        ui.icon(icons::SONGS, [art[0] + (art_s - ic) / 2.0, art[1] + (art_s - ic) / 2.0, ic, ic], [1.0, 1.0, 1.0, 0.35]);
+                        if t.thumb.is_some() && self.thumbs_asked.insert(t.video_id.clone()) {
+                            let t = t.clone();
+                            self.ask(async move { Got::Thumb(t.video_id.clone(), small_cover(&t).await) });
+                        }
+                    }
+                } else {
+                    ui.rect(art, 14.0 * k, [1.0, 1.0, 1.0, 0.08]);
+                    let ic = 28.0 * k;
+                    ui.icon(icons::SONGS, [art[0] + (art_s - ic) / 2.0, art[1] + (art_s - ic) / 2.0, ic, ic], [1.0, 1.0, 1.0, 0.35]);
+                }
+                if playing_here || self.kb_row == Some(i) {
+                    ui.border(art, 14.0 * k, 2.0 * k, [1.0, 1.0, 1.0, if playing_here { 0.85 } else { 0.5 }]);
+                }
+                let (artist, title) = name.split_once(" · ").unwrap_or(("", name.as_str()));
+                let ty = art[1] + art_s + 8.0 * k;
+                ui.text(fonts, title, cx, ty, 14.0, [1.0; 4], art_s);
+                if !artist.is_empty() {
+                    ui.text(fonts, artist, cx, ty + 20.0 * k, 12.0, [1.0, 1.0, 1.0, 0.65], art_s);
+                }
+                if let Some(n) = self.queue.iter().position(|&q| q == i) {
+                    let tag = format!("{}", n + 1);
+                    let badge = [art[0] + art_s - 28.0 * k, art[1] + 6.0 * k, 22.0 * k, 22.0 * k];
+                    ui.rect(badge, 11.0 * k, [0.0, 0.0, 0.0, 0.72]);
+                    let [tw, tth] = ui.measure(fonts, &tag, 12.0);
+                    ui.text(fonts, &tag, badge[0] + (badge[2] - tw) / 2.0, badge[1] + (badge[3] - tth) / 2.0, 12.0, [1.0; 4], f32::MAX);
+                }
+            }
+            return;
+        }
+        let first = (self.scroll / row).floor().max(0.0) as usize;
+        let draw_bottom = if self.pill_mode() { sh + 120.0 * k } else { sh };
         for (i, name) in names.iter().enumerate().skip(first) {
             let top = LIST_TOP * k + i as f32 * row - self.scroll;
             if top + row < LIST_TOP * k {
                 continue;
             }
-            if top > sh {
+            if top > draw_bottom {
                 break;
             }
             let r = [48.0 * k, top + 2.0 * k, 544.0 * k, row - 4.0 * k];
@@ -1724,6 +2484,11 @@ impl App {
 
     /// The song's name big, and its lyrics around the line sung now.
     fn playing_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sw: f32, sh: f32, k: f32) {
+        if let Some(t) = self.tracks.get(self.song)
+            && self.at > 5.0
+        {
+            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
+        }
         let names = self.names();
         let (title, artist) = match names[self.song % names.len()].split_once(" · ") {
             Some((a, t)) => (t.to_string(), a.to_string()),
@@ -1849,6 +2614,11 @@ impl App {
 
     /// The songs queued to play next; each can be taken out.
     fn queue_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, k: f32) {
+        if let Some(t) = self.tracks.get(self.song)
+            && self.at > 5.0
+        {
+            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
+        }
         let names = self.names();
         let ar = self.config.arabic;
         if self.queue.is_empty() {
@@ -1921,7 +2691,7 @@ impl App {
             ui.hovered(p) && ui.pressed
         };
         let ar = self.config.arabic;
-        for page in Page::ALL {
+        for &page in Page::pages(self.style) {
             if pill(ui, fonts, y, page.icon(), page.label(ar), self.page == page) && self.page != page {
                 *go = Some(page);
             }
@@ -1940,10 +2710,11 @@ impl App {
         // Search and volume at the foot of the list.
         let foot = side[1] + side[3] - 16.0 * k;
         let entered = ui.field(fonts, SEARCH, [px, foot - 78.0 * k, pw, 34.0 * k], &mut self.query, if ar { "ابحث…" } else { "Search…" });
+        let vmax = self.vol_max();
         if let Some(a) = &self.audio {
-            let mut v = a.volume();
+            let mut v = a.volume() / vmax;
             if ui.slider(VOLUME, [px, foot - 32.0 * k, pw, 28.0 * k], &mut v) {
-                a.set_volume(v);
+                a.set_volume(v * vmax);
             }
         }
 
@@ -1951,6 +2722,11 @@ impl App {
         let bar = [gap, sh - bar_h - gap, sw - 2.0 * gap, bar_h];
         ui.rect(bar, 28.0 * k, rgba(r.surface_container_high, 1.0));
         ui.claim(bar);
+        if let Some(t) = self.tracks.get(self.song)
+            && self.at > 5.0
+        {
+            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
+        }
         let names = self.names();
         let now = &names[self.song % names.len()];
         let (artist, title) = now.split_once(" · ").unwrap_or(("", now));
@@ -2022,6 +2798,11 @@ impl App {
     }
 
     /// Material 3 colours from the cover, while the style is expressive.
+    /// The loudest the volume goes (1 = 100%), RyM's "Volume up to".
+    fn vol_max(&self) -> f32 {
+        self.config.volume_max.clamp(1.0, 3.0)
+    }
+
     fn roles(&self) -> Option<rymplayer::material::Roles> {
         (self.style == EXPRESSIVE).then(|| rymplayer::material::scheme(u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]), true))
     }
@@ -2041,7 +2822,7 @@ impl App {
     fn settings_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sh: f32, k: f32) {
         let x = 64.0 * k;
         let ar = self.config.arabic;
-        let max_s = (1100.0 * k - (sh - LIST_TOP * k)).max(0.0);
+        let max_s = (1760.0 * k - (sh - LIST_TOP * k)).max(0.0);
         self.settings_scroll = self.settings_scroll.clamp(0.0, max_s);
         let mut y = LIST_TOP * k + 8.0 * k - self.settings_scroll;
 
@@ -2083,6 +2864,7 @@ impl App {
             (if self.config.discord { if ar { "Discord RPC: شغال" } else { "Discord RPC: On" } } else if ar { "Discord RPC: طافي" } else { "Discord RPC: Off" }, self.config.discord, 0u8),
             (if self.auto_radio { if ar { "راديو تلقائي: شغال" } else { "Auto-Radio: On" } } else if ar { "راديو تلقائي: طافي" } else { "Auto-Radio: Off" }, self.auto_radio, 1u8),
             (if self.desktop_glass { if ar { "زجاج على سطح المكتب: شغال" } else { "Desktop Glass: On" } } else if ar { "زجاج على سطح المكتب: طافي" } else { "Desktop Glass: Off" }, self.desktop_glass, 2u8),
+            (if self.desktop_capture { if ar { "انكسار سطح المكتب: شغال" } else { "Desktop Refraction: On" } } else if ar { "انكسار سطح المكتب: طافي" } else { "Desktop Refraction: Off" }, self.desktop_capture, 3u8),
         ];
         for (lbl, on, code) in toggles {
             let w = ui.measure(fonts, lbl, 14.0)[0] + 24.0 * k;
@@ -2106,6 +2888,15 @@ impl App {
                         self.desktop_glass = !self.desktop_glass;
                         if let Some(tb) = &self.taskbar {
                             tb.set_backdrop(self.desktop_glass);
+                        }
+                        self.save_theme();
+                    }
+                    3 => {
+                        self.desktop_capture = !self.desktop_capture;
+                        if self.desktop_capture {
+                            // The window has to be left out of the picture it looks at.
+                            let msg = if ar { "ملاحظة: النافذة تختفي من لقطات الشاشة وOBS والمشاركة وهذا الخيار شغال" } else { "Note: the window is hidden from screenshots, OBS and screen sharing while this is on" };
+                            self.status = Some((msg.to_string(), Instant::now()));
                         }
                         self.save_theme();
                     }
@@ -2208,7 +2999,7 @@ impl App {
         y += 64.0 * k;
 
         let mut ex = x;
-        for (i, (name, _)) in rymplayer::fx::PRESETS.iter().take(5).enumerate() {
+        for (i, (name, _)) in rymplayer::fx::PRESETS.iter().enumerate() {
             let w = ui.measure(fonts, name, 14.0)[0] + 24.0 * k;
             if self.config.eq_preset == i {
                 ui.rect([ex, y, w, 32.0 * k], self.round(32.0 * k), self.picked(0.2));
@@ -2221,6 +3012,22 @@ impl App {
             ex += w + 8.0 * k;
         }
         y += 44.0 * k;
+        if self.config.eq_preset == 5 {
+            for (bi, &hz) in rymplayer::fx::BANDS.iter().enumerate() {
+                let hz_lbl = if hz >= 1000.0 { format!("{:.1}kHz", hz / 1000.0) } else { format!("{hz:.0}Hz") };
+                let db = self.config.eq_custom[bi];
+                let lbl = format!("EQ {hz_lbl}  {db:+.1} dB");
+                ui.text(fonts, &lbl, x, y, 14.0, [1.0, 1.0, 1.0, 0.78], 180.0 * k);
+                let mut v = ((db + 12.0) / 24.0).clamp(0.0, 1.0);
+                if ui.slider(EQ_SLIDER_BASE + bi as u64, [x + 184.0 * k, y, 220.0 * k, 24.0 * k], &mut v) {
+                    self.config.eq_custom[bi] = v * 24.0 - 12.0;
+                    rymplayer::fx::set(self.config.fx());
+                    self.save_config();
+                }
+                y += 32.0 * k;
+            }
+            y += 10.0 * k;
+        }
         let rev_lbl = if ar { format!("الصدى (Reverb)  {:.0}%", self.config.reverb * 100.0) } else { format!("Reverb  {:.0}%", self.config.reverb * 100.0) };
         ui.text(fonts, &rev_lbl, x, y, 16.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
         let mut rv = self.config.reverb.clamp(0.0, 1.0);
@@ -2231,7 +3038,70 @@ impl App {
         }
         y += 68.0 * k;
 
-        // 3. Visual style & glass settings.
+        // 3. Playback and downloads: the switches of RyM's Settings that the engine honours.
+        ui.text(fonts, if ar { "التشغيل والتنزيل" } else { "Playback & downloads" }, x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
+        y += 36.0 * k;
+        let on_off = |on: bool| match (ar, on) {
+            (true, true) => "شغال",
+            (true, false) => "طافي",
+            (false, true) => "On",
+            (false, false) => "Off",
+        };
+        let rows = [
+            (if ar { "صوت متساوي (Even loudness)" } else { "Even loudness" }, on_off(self.config.normalize).to_string(), self.config.normalize),
+            (if ar { "تخطي الصمت" } else { "Skip silence" }, on_off(self.config.skip_silence).to_string(), self.config.skip_silence),
+            (if ar { "تفضيل FLAC (lossless)" } else { "Prefer lossless (FLAC)" }, on_off(self.config.prefer_lossless).to_string(), self.config.prefer_lossless),
+            (if ar { "تنزيل بأفضل جودة (yt-dlp)" } else { "Best download quality (yt-dlp)" }, on_off(self.config.download_best).to_string(), self.config.download_best),
+            (if ar { "الأسهم تقفز" } else { "Arrow keys skip" }, format!("{} {}", self.config.seek_step, if ar { "ث" } else { "s" }), false),
+            (if ar { "الصوت لحد" } else { "Volume up to" }, format!("{}%", (self.vol_max() * 100.0).round()), self.vol_max() > 1.0),
+        ];
+        for (i, (label, value, on)) in rows.iter().enumerate() {
+            ui.text(fonts, label, x, y + 6.0 * k, 15.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
+            let r = [x + 320.0 * k, y, (ui.measure(fonts, value, 14.0)[0] + 28.0 * k).max(90.0 * k), 32.0 * k];
+            if *on {
+                ui.rect(r, self.round(r[3]), self.picked(0.22));
+            }
+            if ui.button(fonts, r, value) {
+                self.change_playback_setting(i);
+            }
+            y += 42.0 * k;
+        }
+        y += 24.0 * k;
+
+        // Extra core RyM toggles: Smart Automix, Crossfade, SponsorBlock, Liquid Aurora.
+        let mut ax = x;
+        let cf_lbl = if self.config.crossfade == 0 {
+            if ar { "Crossfade: طافي".to_string() } else { "Crossfade: Off".to_string() }
+        } else {
+            format!("Crossfade: {}s", self.config.crossfade)
+        };
+        let extra_toggles: [(&str, bool, u8); 4] = [
+            (if self.config.automix { if ar { "Automix DJ: شغال" } else { "Automix DJ: On" } } else if ar { "Automix DJ: طافي" } else { "Automix DJ: Off" }, self.config.automix, 0),
+            (&cf_lbl, self.config.crossfade > 0, 1),
+            (if self.config.sponsorblock { if ar { "SponsorBlock: شغال" } else { "SponsorBlock: On" } } else if ar { "SponsorBlock: طافي" } else { "SponsorBlock: Off" }, self.config.sponsorblock, 2),
+            (if self.config.aurora { if ar { "Liquid Aurora: شغال ✨" } else { "Liquid Aurora: On ✨" } } else if ar { "Liquid Aurora: طافي" } else { "Liquid Aurora: Off" }, self.config.aurora, 3),
+        ];
+        for (lbl, on, code) in extra_toggles {
+            let w = ui.measure(fonts, lbl, 14.0)[0] + 22.0 * k;
+            let r = [ax, y, w, 32.0 * k];
+            if on {
+                ui.rect(r, self.round(r[3]), self.picked(0.22));
+            }
+            if ui.button(fonts, r, lbl) {
+                match code {
+                    0 => self.config.automix = !self.config.automix,
+                    1 => self.config.crossfade = next_choice(self.config.crossfade as f32, &[0.0, 3.0, 6.0, 9.0]) as u8,
+                    2 => self.config.sponsorblock = !self.config.sponsorblock,
+                    3 => self.config.aurora = !self.config.aurora,
+                    _ => {}
+                }
+                self.save_config();
+            }
+            ax += w + 8.0 * k;
+        }
+        y += 46.0 * k;
+
+        // 4. Visual style & glass settings.
         ui.text(fonts, if ar { "الستايل والزجاج" } else { "Style & Glass" }, x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
         y += 36.0 * k;
         let mut bx = x;
@@ -2276,6 +3146,9 @@ impl App {
         y += 44.0 * k;
         let foot_note = if ar { "إعدادات الصوت تنحفظ بـ RyM، والزجاج بملف engine-theme.toml" } else { "Audio saves to RyM config; glass saves to engine-theme.toml" };
         ui.text(fonts, foot_note, x, y, 14.0, [1.0, 1.0, 1.0, 0.5], f32::MAX);
+        y += 26.0 * k;
+        let version = if self.update_note.is_empty() { format!("RyM {}", rymplayer::VERSION) } else { format!("RyM {} · {}", rymplayer::VERSION, self.update_note) };
+        ui.text(fonts, &version, x, y, 12.0, [1.0, 1.0, 1.0, 0.32], f32::MAX);
     }
 
     /// Takes the theme file's values; unknown keys and bad numbers are left alone.
@@ -2297,6 +3170,8 @@ impl App {
                         tb.set_backdrop(self.desktop_glass);
                     }
                 }
+                ("desktop_capture", _) if !self.capture_forced => self.desktop_capture = value == "true",
+                ("grid_view", _) => self.grid_view = value == "true",
                 _ => {}
             }
         }
@@ -2307,6 +3182,32 @@ impl App {
 
     /// Saves RyM's config with only the fields this window changed, laid over what is on disk
     /// now: RyM may have saved something else since this window last read it.
+    /// Row `i` of the "Playback & downloads" list was pressed: a switch flips, a choice goes to the next value.
+    fn change_playback_setting(&mut self, i: usize) {
+        match i {
+            0 => self.config.normalize = !self.config.normalize,
+            1 => self.config.skip_silence = !self.config.skip_silence,
+            2 => {
+                self.config.prefer_lossless = !self.config.prefer_lossless;
+                rymplayer::stream::prefer_lossless(self.config.prefer_lossless);
+            }
+            3 => {
+                self.config.download_best = !self.config.download_best;
+                rymplayer::stream::download_best(self.config.download_best);
+            }
+            4 => self.config.seek_step = next_choice(self.config.seek_step as f32, &[5.0, 10.0, 15.0, 30.0]) as u32,
+            _ => {
+                self.config.volume_max = next_choice(self.vol_max(), &[1.0, 1.5, 2.0, 3.0]);
+                let vmax = self.vol_max();
+                if let Some(a) = &self.audio {
+                    a.set_volume(a.volume().min(vmax));
+                }
+            }
+        }
+        rymplayer::fx::set(self.config.fx());
+        self.save_config();
+    }
+
     fn save_config(&mut self) {
         use rymplayer::config::Config;
         let json = |c: &Config| serde_json::to_value(c).unwrap_or_default();
@@ -2320,6 +3221,9 @@ impl App {
     fn set_style(&mut self, i: usize) {
         let was_expressive = self.style == EXPRESSIVE;
         self.style = i;
+        if let Some(tb) = &self.taskbar {
+            tb.set_backdrop(self.desktop_glass);
+        }
         if was_expressive && self.style != EXPRESSIVE {
             self.line = None;
         }
@@ -2329,13 +3233,15 @@ impl App {
 
     fn save_theme(&mut self) {
         let text = format!(
-            "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\ndesktop_glass = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n# the window's size when it was last closed\nwindow_width = {}\nwindow_height = {}\n",
+            "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\ndesktop_glass = {}\ndesktop_capture = {}\ngrid_view = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n# the window's size when it was last closed\nwindow_width = {}\nwindow_height = {}\n",
             STYLES.join(", "),
             STYLES[self.style],
             self.blur,
             self.bend,
             self.disp,
             self.desktop_glass,
+            self.desktop_capture && !self.capture_forced,
+            self.grid_view,
             self.rect[0],
             self.rect[1],
             self.window_size[0],
@@ -2347,23 +3253,92 @@ impl App {
         self.saved = text;
     }
 
-    /// The song row under the pointer (rows as `songs_page` lays them out), not under the panel.
+    /// The song row or grid card under the pointer (matching `songs_page`), not under the panel.
     fn row_at(&self, k: f32) -> Option<usize> {
-        if self.page != Page::Songs || !self.playlists.is_empty() {
+        if self.now_expanded || self.page != Page::Songs || !self.playlists.is_empty() {
             return None;
         }
         let [x, y, w, h] = self.rect;
-        let on_panel = self.style != EXPRESSIVE && self.mouse[0] >= x && self.mouse[1] >= y && self.mouse[0] <= x + w && self.mouse[1] <= y + h;
+        let on_panel = self.style != EXPRESSIVE && !self.pill_mode() && self.mouse[0] >= x && self.mouse[1] >= y && self.mouse[0] <= x + w && self.mouse[1] <= y + h;
         let [mx, my] = [self.mouse[0] - self.content_off[0], self.mouse[1] - self.content_off[1]];
         let in_clip = my >= (LIST_TOP - 6.0) * k && self.mouse[1] <= self.page_rect[1] + self.page_rect[3];
-        let row = ((my - LIST_TOP * k + self.scroll) / (52.0 * k)).floor();
+        if on_panel || !in_clip {
+            return None;
+        }
         let count = self.list_len();
-        (!on_panel && in_clip && mx >= 48.0 * k && mx <= (48.0 + 544.0) * k && row >= 0.0 && (row as usize) < count).then_some(row as usize)
+        if self.grid_view {
+            let (cols, card_w, cell_h, gap, x0) = grid_metrics(self.page_rect[2], k);
+            let rel_x = mx - x0;
+            let rel_y = my - LIST_TOP * k + self.scroll;
+            if rel_x < 0.0 || rel_y < 0.0 {
+                return None;
+            }
+            let step_x = card_w + gap;
+            let step_y = cell_h + gap;
+            let col = (rel_x / step_x).floor() as usize;
+            let row = (rel_y / step_y).floor() as usize;
+            if col >= cols || (rel_x - col as f32 * step_x) > card_w || (rel_y - row as f32 * step_y) > cell_h {
+                return None;
+            }
+            let idx = row * cols + col;
+            return (idx < count).then_some(idx);
+        }
+        let row = ((my - LIST_TOP * k + self.scroll) / (52.0 * k)).floor();
+        (mx >= 48.0 * k && mx <= (48.0 + 544.0) * k && row >= 0.0 && (row as usize) < count).then_some(row as usize)
     }
 
     /// Play or pause.
+    /// The queue, the song and where it was, as RyM keeps them (its Session): picked up next time.
+    fn session_now(&self) -> Option<rymplayer::session::Session> {
+        if self.tracks.is_empty() || !self.played_any {
+            return None;
+        }
+        let queue = rymplayer::queue::Queue { songs: self.tracks.clone(), current: Some(self.song), added: 0 };
+        let volume = self.audio.as_ref().map_or(0.8, |a| a.volume());
+        Some(rymplayer::session::Session::new(&queue, self.at, volume))
+    }
+
+    /// Saved off the window's thread; the close saves its own, in place.
+    fn save_session(&mut self) {
+        self.session_at = Instant::now();
+        if let Some(s) = self.session_now() {
+            self.rt.spawn_blocking(move || rymplayer::session::save(&s));
+        }
+    }
+
+    /// The lyrics source button: the first press asks every source, then each press shows the next.
+    fn cycle_lyric_source(&mut self) {
+        let Some(t) = self.tracks.get(self.song).cloned() else { return };
+        if self.lyric_alts.is_empty() {
+            if !std::mem::replace(&mut self.lyric_asked, true) {
+                let (i, tx) = (self.ticket, self.tx.clone());
+                self.rt.spawn(async move {
+                    let all = rymplayer::lyrics::sources(None, t, None).await;
+                    let _ = tx.send(Got::Sources(i, all));
+                });
+            }
+            return;
+        }
+        self.lyric_alt = (self.lyric_alt + 1) % self.lyric_alts.len();
+        self.apply_lyric_alt();
+    }
+
+    /// Shows the lyrics of `lyric_alts[lyric_alt]`, and remembers the choice for this song.
+    fn apply_lyric_alt(&mut self) {
+        let Some(l) = self.lyric_alts.get(self.lyric_alt).cloned() else { return };
+        self.lyrics = l.synced.clone();
+        self.romaji.clear();
+        if let Some(t) = self.tracks.get(self.song) {
+            rymplayer::lyrics::choose(&t.video_id, &l);
+        }
+        let msg = format!("{}: {}", self.tr("مصدر الكلمات", "Lyrics source"), l.source);
+        self.toast(msg);
+    }
+
     fn toggle(&mut self) {
         self.playing = !self.playing;
+        self.play_pop = Spring { x: 1.0, v: 5.0 };
+        self.title();
         match &self.audio {
             Some(a) if a.is_loaded() => a.toggle(),
             _ if self.playing => self.open(),
@@ -2474,10 +3449,16 @@ impl App {
     }
 
     fn title(&self) {
-        if let Some(g) = &self.gpu {
+        let Some(g) = &self.gpu else { return };
+        if std::env::var_os("RYM_ENGINE_TRACE").is_some_and(|v| v == "1") {
             let volume = self.audio.as_ref().map_or(0.0, |a| a.volume() * 100.0);
             let queued = if self.queue.is_empty() { String::new() } else { format!(" · {} queued", self.queue.len()) };
             g.window.set_title(&format!("RyM Engine · {} (Tab) · blur {:.0}px · bend {:.0}px · volume {volume:.0}%{queued}", STYLES[self.style], self.blur, self.bend));
+            return;
+        }
+        match self.tracks.get(self.song) {
+            Some(t) if self.playing => g.window.set_title(&format!("{} — {} · RyM", t.title, t.artist)),
+            _ => g.window.set_title("RyM"),
         }
     }
 
@@ -2498,6 +3479,8 @@ impl App {
             let gap = 12.0 * k;
             let tw = (sw - 2.0 * gap) * 0.3;
             (560.0 * k).min(sw - 2.0 * tw - 4.0 * gap).max(1.0)
+        } else if self.pill_mode() {
+            self.pill_progress_w.max(1.0)
         } else {
             self.bar(g).0[2].max(1.0)
         }
@@ -2505,13 +3488,19 @@ impl App {
 
     /// Builds the AccessKit accessibility tree for screen readers (called only when active).
     fn a11y_tree(&self) -> accesskit::TreeUpdate {
+        if let Some(t) = self.tracks.get(self.song)
+            && self.at > 5.0
+        {
+            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
+        }
         let names = self.names();
         let now_song = names.get(self.song % names.len().max(1)).map_or("", String::as_str);
         let lyric = self.line.and_then(|i| self.lyrics.get(i)).map_or("", |(_, l)| l.as_str());
         let now_label = if lyric.is_empty() { now_song.to_string() } else { format!("{now_song} — {lyric}") };
         let search_focused = self.ui.as_ref().is_some_and(|u| u.focus == Some(SEARCH));
         let queue: Vec<String> = if names.is_empty() { Vec::new() } else { self.queue.iter().map(|&i| names[i % names.len()].clone()).collect() };
-        build_a11y_tree(self.page, self.shelf, self.playing, &self.query, &now_label, &names, search_focused, self.kb_row, &queue, &self.a11y_sliders(), self.style)
+        let cards: Vec<String> = self.home_cards.iter().map(|c| c.2.clone()).collect();
+        build_a11y_tree(self.page, self.shelf, self.playing, &self.query, &now_label, &names, search_focused, self.kb_row, &queue, &self.a11y_sliders(), &cards, self.style, self.config.arabic)
     }
 
     /// The Settings sliders a screen reader can set: label, value, smallest, biggest.
@@ -2570,16 +3559,21 @@ impl App {
                         ui.caret = self.query.len();
                         ui.anchor = self.query.len();
                     }
-                } else if id.0 >= a11y::PAGE_BASE && id.0 < a11y::PAGE_BASE + Page::ALL.len() as u64 {
-                    let target = Page::ALL[(id.0 - a11y::PAGE_BASE) as usize];
+                } else if id.0 >= a11y::PAGE_BASE && id.0 < a11y::PAGE_BASE + Page::a11y_pages(self.style).len() as u64 {
+                    let target = Page::a11y_pages(self.style)[(id.0 - a11y::PAGE_BASE) as usize];
                     if self.page != target {
-                        self.page = target;
-                        self.page_in = Spring { x: 1.0, v: 0.0 };
+                        self.set_page(target);
                     }
                 } else if id.0 >= a11y::SHELF_BASE && id.0 < a11y::SHELF_BASE + Shelf::ALL.len() as u64 {
                     let s = Shelf::ALL[(id.0 - a11y::SHELF_BASE) as usize];
                     self.page = Page::Songs;
                     self.open_shelf(s);
+                } else if id.0 >= a11y::HOME_BASE {
+                    if self.page == Page::Home
+                        && let Some(&(ri, ci, _)) = self.home_cards.get((id.0 - a11y::HOME_BASE) as usize)
+                    {
+                        self.home_click(ri, ci);
+                    }
                 } else if id.0 >= a11y::QUEUE_BASE {
                     let row = (id.0 - a11y::QUEUE_BASE) as usize;
                     if row < self.queue.len() {
@@ -2641,7 +3635,7 @@ impl App {
     }
 
     fn button_at(&self, g: &Gpu) -> Option<usize> {
-        if self.style == EXPRESSIVE {
+        if self.style == EXPRESSIVE || self.pill_mode() {
             return None;
         }
         let (_, centres, size) = self.bar(g);
@@ -2656,6 +3650,11 @@ fn has_video(t: &Track) -> bool {
 }
 
 /// `disk` with every top-level field that `mine` changed from `base`.
+/// The value after `now` in `list` (which goes up), or the first when `now` is the last or past it.
+fn next_choice(now: f32, list: &[f32]) -> f32 {
+    list.iter().copied().find(|v| *v > now + 0.001).unwrap_or(list[0])
+}
+
 fn merge_config(base: &serde_json::Value, mine: &serde_json::Value, mut disk: serde_json::Value) -> serde_json::Value {
     if let (Some(base), Some(mine), Some(out)) = (base.as_object(), mine.as_object(), disk.as_object_mut()) {
         for (key, value) in mine {
@@ -2694,17 +3693,20 @@ fn build_a11y_tree(
     kb_row: Option<usize>,
     queue: &[String],
     sliders: &[(String, f64, f64, f64)],
+    home_cards: &[String],
     style: usize,
+    ar: bool,
 ) -> accesskit::TreeUpdate {
     use accesskit::{Action, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
     let mut nodes = Vec::new();
     let mut root_children = Vec::new();
 
     // Page tabs.
-    for (i, p) in Page::ALL.iter().enumerate() {
+    for (i, p) in Page::a11y_pages(style).iter().enumerate() {
         let id = NodeId(a11y::PAGE_BASE + i as u64);
         let mut n = Node::new(Role::Tab);
-        n.set_label(p.name());
+        // The name drawn on the tab, so "click Lyrics" finds it.
+        n.set_label(if style == 0 { pill::tab(*p, ar).1 } else { p.label(ar) });
         n.set_selected(page == *p);
         n.add_action(Action::Click);
         nodes.push((id, n));
@@ -2759,6 +3761,18 @@ fn build_a11y_tree(
             item.add_action(Action::Click);
             item.add_action(Action::Focus);
             nodes.push((id, item));
+            root_children.push(id);
+        }
+    }
+
+    // The Home page: its cards, in the order they're drawn (a click plays or opens one).
+    if page == Page::Home {
+        for (i, name) in home_cards.iter().enumerate() {
+            let id = NodeId(a11y::HOME_BASE + i as u64);
+            let mut card = Node::new(Role::Button);
+            card.set_label(name.as_str());
+            card.add_action(Action::Click);
+            nodes.push((id, card));
             root_children.push(id);
         }
     }
@@ -2892,7 +3906,8 @@ impl ApplicationHandler<UserEvent> for App {
         let window = Arc::new(
             el.create_window(
                 Window::default_attributes()
-                    .with_title("RyM Engine")
+                    .with_title("RyM")
+                    .with_window_icon(window_icon())
                     .with_visible(false)
                     .with_transparent(true)
                     .with_inner_size(winit::dpi::LogicalSize::new(self.window_size[0], self.window_size[1])),
@@ -2957,7 +3972,7 @@ impl ApplicationHandler<UserEvent> for App {
         println!("RyM Engine on {:?} ({}) · alpha {:?}", adapter.get_info().backend, adapter.get_info().name, config.alpha_mode);
         // Mailbox: a resize swaps buffers without waiting on vsync, so dragging an edge
         // stalls about half as long as with Fifo (varies run to run).
-        if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+        if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) && std::env::var_os("RYM_ENGINE_FIFO").is_none() {
             config.present_mode = wgpu::PresentMode::Mailbox;
         }
         if let Some(mhz) = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()) {
@@ -2965,14 +3980,18 @@ impl ApplicationHandler<UserEvent> for App {
         }
 
         let tex = |w, h, format, data: &[u8]| texture(&device, &queue, w, h, format, data);
-        // One font (Segoe UI has Arabic), not every font on the PC.
+        // Load full system fonts so Arabic, Latin, CJK, Korean, Emoji, and fancy Unicode
+        // mathematical/symbol artist names never render as missing-glyph tofu boxes (□□□).
         let mut db = cosmic_text::fontdb::Database::new();
-        if db.load_font_file(r"C:\Windows\Fonts\segoeui.ttf").is_err() {
-            db.load_system_fonts();
-        }
+        db.load_system_fonts();
         let mut fonts = FontSystem::new_with_locale_and_db("ar".into(), db);
         let (pw, ph) = self.picture.dimensions();
         let (txt, tw, th) = text_picture(&mut fonts, PANEL, self.rect[2] - 56.0, 26.0 * scale, 38.0 * scale, None, true);
+        if let Some(t) = self.tracks.get(self.song)
+            && self.at > 5.0
+        {
+            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
+        }
         let names = self.names();
         let (now, nw, nh) = now_playing(&mut fonts, &names, self.song, scale);
         let views = [
@@ -2991,7 +4010,7 @@ impl ApplicationHandler<UserEvent> for App {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 320, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 336, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
         let texture = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -3004,6 +4023,7 @@ impl ApplicationHandler<UserEvent> for App {
                 entry(4, texture),
                 entry(5, texture),
                 entry(6, texture),
+                entry(7, texture),
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("glass.wgsl").into()) });
@@ -3030,7 +4050,8 @@ impl ApplicationHandler<UserEvent> for App {
         let (scene, copy, glass, text) = (pipeline("fs_scene", None), pipeline("fs_copy", None), pipeline("fs_glass", over), pipeline("fs_text", over));
         let bar = pipeline("fs_bar", over);
         // Until `resize` makes the in-between textures, every pass reads the stand-in.
-        let stand_in = make_bind((&device, &layout, &uniforms, &sampler, &views), &views[3]);
+        let desk_dummy = crate::texture(&device, &queue, 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0, 0, 0, 0]);
+        let stand_in = make_bind((&device, &layout, &uniforms, &sampler, &views, &desk_dummy), &views[3]);
         let now_tex = views[4].texture().clone();
         let mut g = Gpu {
             binds: [stand_in.clone(), stand_in.clone(), stand_in],
@@ -3055,6 +4076,10 @@ impl ApplicationHandler<UserEvent> for App {
             bar,
             now: now_tex,
             bg_size: [pw as f32, ph as f32],
+            desk_tex: Vec::new(),
+            desk_idx: None,
+            desk_view: desk_dummy.clone(),
+            desk_dummy,
         };
         g.fit();
         let window = g.window.clone();
@@ -3084,6 +4109,10 @@ impl ApplicationHandler<UserEvent> for App {
                     self.window_size = [size.width, size.height];
                 }
                 self.save_theme();
+                rymplayer::stats::flush();
+                if let Some(s) = self.session_now() {
+                    rymplayer::session::save(&s);
+                }
                 el.exit();
             }
             WindowEvent::Resized(s) => {
@@ -3091,6 +4120,7 @@ impl ApplicationHandler<UserEvent> for App {
                 g.resize_at = Some(Instant::now());
                 g.window.request_redraw();
             }
+            WindowEvent::Moved(_) if self.desktop_capture => g.window.request_redraw(),
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse = [position.x as f32, position.y as f32];
@@ -3135,7 +4165,7 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 }
                 // Click on the glass player bar's progress line to seek.
-                if state == ElementState::Pressed && self.style != EXPRESSIVE && !self.mini_mode {
+                if state == ElementState::Pressed && self.style != EXPRESSIVE && !self.mini_mode && !self.pill_mode() {
                     let (bar, _, _) = self.bar(g);
                     let k = g.window.scale_factor() as f32;
                     let side = bar[3] - 16.0 * k;
@@ -3150,7 +4180,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 let [x, y, w, h] = self.rect;
                 let [mx, my] = self.mouse;
-                let inside = self.style != EXPRESSIVE && mx >= x && my >= y && mx <= x + w && my <= y + h;
+                let inside = self.style != EXPRESSIVE && !self.pill_mode() && mx >= x && my >= y && mx <= x + w && my <= y + h;
                 // A click on a song in the list plays it (or opens its album/playlist/mix link).
                 let k = g.window.scale_factor() as f32;
                 let row = self.row_at(k);
@@ -3170,8 +4200,9 @@ impl ApplicationHandler<UserEvent> for App {
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
                 };
                 if self.mods.alt_key() {
+                    let vmax = self.vol_max();
                     if let Some(a) = &self.audio {
-                        a.set_volume((a.volume() + step * 0.05).clamp(0.0, 1.0));
+                        a.set_volume((a.volume() + step * 0.05 * vmax).clamp(0.0, vmax));
                     }
                 } else if self.mods.shift_key() {
                     self.bend = (self.bend + step * 4.0).clamp(0.0, 120.0);
@@ -3183,6 +4214,8 @@ impl ApplicationHandler<UserEvent> for App {
                     self.scroll = (self.scroll - step * 60.0).clamp(0.0, end);
                 } else if self.page == Page::Settings {
                     self.settings_scroll = (self.settings_scroll - step * 60.0).max(0.0);
+                } else if self.page == Page::Home {
+                    self.home_scroll = (self.home_scroll - step * 60.0).max(0.0);
                 }
                 if let Some(g) = &self.gpu {
                     g.window.request_redraw();
@@ -3233,6 +4266,103 @@ impl App {
         std::time::Duration::try_from_secs_f32(pixel.min(line).clamp(0.05, 1.0)).unwrap_or(std::time::Duration::from_secs(1))
     }
 
+    /// Starts, keeps and stops the look at the screen behind the window (see capture.rs): on only
+    /// while it is wanted (the switch, desktop glass, the liquid glass style, a visible window).
+    #[cfg(windows)]
+    fn sync_capture(&mut self) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let ar = self.config.arabic;
+        let Some(g) = &mut self.gpu else { return };
+        let hwnd = match g.window.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get()),
+            _ => None,
+        };
+        if !self.desktop_capture {
+            self.capture_failed = false;
+        }
+        let want = self.desktop_capture && self.desktop_glass && self.style == 0 && g.window.is_minimized() != Some(true) && !self.capture_failed;
+        let pos = g.window.inner_position().unwrap_or_default();
+        let size = g.window.inner_size();
+        let centre = (pos.x + size.width as i32 / 2, pos.y + size.height as i32 / 2);
+        // On another monitor now: look at that one.
+        let moved_away = self.capture.as_ref().is_some_and(|c| {
+            c.stopped() || !(centre.0 >= c.origin[0] && centre.0 < c.origin[0] + c.size[0] as i32 && centre.1 >= c.origin[1] && centre.1 < c.origin[1] + c.size[1] as i32)
+        });
+        if (!want || moved_away) && self.capture.is_some() {
+            trace(format_args!("capture stop: want {want}, moved_away {moved_away}, switch {}, failed {}, minimized {:?}, style {}, desktop_glass {}", self.desktop_capture, self.capture_failed, g.window.is_minimized(), self.style, self.desktop_glass));
+            self.capture = None;
+            if let (Some(h), false) = (hwnd, want) {
+                let _ = capture::hide_from_capture(h, false);
+            }
+            g.desk_tex.clear();
+            g.set_desk(None);
+            if let Some(tb) = &self.taskbar {
+                tb.set_acrylic(true);
+            }
+        }
+        if !want {
+            return;
+        }
+        if self.capture.is_none() {
+            let started = capture::adapter_luid(&g.device)
+                .ok_or_else(|| "not a Direct3D 12 device".to_string())
+                .and_then(|luid| {
+                    let wake = self.wake.clone();
+                    capture::Capture::start(luid, centre, move || {
+                        if let Some(w) = &wake {
+                            let _ = w.send_event(UserEvent::Wake);
+                        }
+                    })
+                })
+                .and_then(|c| c.import(&g.device).map(|t| (c, t)));
+            // Left out of its own picture (and of screenshots and recordings, see the toast); if
+            // that fails the glass would see itself, so the capture is not used.
+            let started = started.and_then(|(c, tex)| match hwnd.map_or(Err("no window handle".to_string()), |h| capture::hide_from_capture(h, true)) {
+                Ok(()) => Ok((c, tex)),
+                Err(e) => Err(e),
+            });
+            match started {
+                Ok((c, tex)) => {
+                    trace(format_args!("capture on: monitor {}x{} at {:?}", c.size[0], c.size[1], c.origin));
+                    g.desk_tex = tex;
+                    self.capture = Some(c);
+                    // The glass bends the real screen now: no Acrylic frosting under it.
+                    if let Some(tb) = &self.taskbar {
+                        tb.set_acrylic(false);
+                    }
+                }
+                Err(e) => {
+                    trace(format_args!("capture failed: {e}"));
+                    self.capture_failed = true;
+                    // A restart (other monitor) keeps the old hiding on; no capture, so show the window again.
+                    if let Some(h) = hwnd {
+                        let _ = capture::hide_from_capture(h, false);
+                    }
+                    let msg = if ar { format!("ما اشتغل التقاط سطح المكتب: {e}") } else { format!("Desktop capture did not start: {e}") };
+                    self.status = Some((msg, Instant::now()));
+                    return;
+                }
+            }
+        }
+        if let Some(c) = &self.capture {
+            c.set_window(pos.x, pos.y, size.width as i32, size.height as i32);
+            if c.total() > 0 && g.desk_idx != Some(c.published()) {
+                g.set_desk(Some(c.published()));
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn sync_capture(&mut self) {}
+
+    /// The glass is bending a real picture of the screen right now.
+    fn capture_live(&self) -> bool {
+        #[cfg(windows)]
+        return self.capture.as_ref().is_some_and(|c| c.total() > 0);
+        #[cfg(not(windows))]
+        false
+    }
+
     fn draw(&mut self) {
         let t0 = Instant::now();
         // At most one draw per screen refresh, but never hold back a resize or settle.
@@ -3254,8 +4384,26 @@ impl App {
                     let known = self.tracks[i].duration.contains(':').then(|| self.length());
                     match (song, &mut self.audio) {
                         (Ok(p), Some(a)) => {
-                            if let Err(e) = a.play(&p, known) {
+                            let res = if self.ended_naturally && a.is_loaded() {
+                                if self.config.automix && self.config.crossfade > 0 {
+                                    a.automix_to(&p, known, rymplayer::automix::mix_secs(self.config.crossfade))
+                                } else if self.config.crossfade > 0 && !self.config.gapless {
+                                    a.crossfade_to(&p, known, self.config.crossfade as f32)
+                                } else if self.config.gapless {
+                                    a.gapless_to(&p, known)
+                                } else {
+                                    a.play(&p, known)
+                                }
+                            } else {
+                                a.play(&p, known)
+                            };
+                            if let Err(e) = res {
                                 eprintln!("{}: {e}", self.tracks[i].title);
+                            }
+                            if self.resume_at > 1.0 {
+                                a.seek(self.resume_at);
+                                self.at = self.resume_at;
+                                self.resume_at = 0.0;
                             }
                             if !self.playing {
                                 a.pause();
@@ -3286,6 +4434,9 @@ impl App {
                     self.lyrics = l;
                     self.romaji = rom;
                 }
+                Got::Segments(t, segs) if t == self.ticket => {
+                    self.skip_segments = segs;
+                }
                 Got::ConfigChanged => {
                     let fresh = rymplayer::config::Config::load();
                     rymplayer::fx::set(fresh.fx());
@@ -3302,6 +4453,27 @@ impl App {
                             self.thumbs_asked.remove(&gone);
                         }
                     }
+                }
+                Got::Home(data) => {
+                    self.home = Some(data);
+                    self.home_at = Some(Instant::now());
+                }
+                Got::Sources(t, all) if t == self.ticket => {
+                    self.lyric_alts = all.into_iter().filter(|l| !l.synced.is_empty()).collect();
+                    self.lyric_alt = 0;
+                    if self.lyric_alts.is_empty() {
+                        let msg = self.tr("ماكو مصدر ثاني للكلمات", "No other lyrics source").to_string();
+                        self.toast(msg);
+                    } else {
+                        self.apply_lyric_alt();
+                    }
+                }
+                Got::Update(found) => {
+                    self.update_note = match found {
+                        None => String::new(),
+                        Some(None) => self.tr("محدّث", "up to date").to_string(),
+                        Some(Some(v)) => format!("{} {v}", self.tr("إصدار جديد:", "new version:")),
+                    };
                 }
                 Got::Media(key) => {
                     use souvlaki::MediaControlEvent as K;
@@ -3349,7 +4521,7 @@ impl App {
                     self.song = keep_playing(&mut self.tracks, self.song, list);
                 }
                 Got::Page(_, r) => {
-                    let why = r.err().map_or("فاضية".to_string(), |e| e.to_string());
+                    let why = r.err().map_or((if self.config.arabic { "فاضية" } else { "Empty" }).to_string(), |e| e.to_string());
                     self.toast(why);
                 }
                 Got::Radio(title, Ok(list)) if !list.is_empty() => {
@@ -3361,28 +4533,28 @@ impl App {
                     self.tracks = list;
                     self.playing = true;
                     self.skip(-(self.song as isize));
-                    self.toast(format!("اشتغل الراديو 📻 ({} أغنية)", self.tracks.len()));
+                    self.toast(if self.config.arabic { format!("اشتغل الراديو 📻 ({} أغنية)", self.tracks.len()) } else { format!("Radio started 📻 ({} songs)", self.tracks.len()) });
                 }
                 Got::Radio(_, r) => {
                     let why = r.err().map_or("ما لقينا أغاني مشابهة".to_string(), |e| e.to_string());
                     self.toast(why);
                 }
-                Got::Downloaded(title, Ok(_)) => self.toast(format!("انحفظت بالأوفلاين ✓ {title}")),
-                Got::Downloaded(title, Err(e)) => self.toast(format!("فشل تنزيل {title}: {e}")),
+                Got::Downloaded(title, Ok(_)) => self.toast(if self.config.arabic { format!("انحفظت بالأوفلاين ✓ {title}") } else { format!("Saved offline ✓ {title}") }),
+                Got::Downloaded(title, Err(e)) => self.toast(if self.config.arabic { format!("فشل تنزيل {title}: {e}") } else { format!("Download failed {title}: {e}") }),
                 Got::SignedIn(Ok(_)) => {
                     self.signing_in = false;
-                    self.toast("تم تسجيل الدخول ✓");
+                    self.toast(if self.config.arabic { "تم تسجيل الدخول ✓" } else { "Signed in ✓" });
                 }
                 Got::SignedIn(Err(e)) => {
                     self.signing_in = false;
-                    self.toast(format!("ما كمل تسجيل الدخول: {e}"));
+                    self.toast(if self.config.arabic { format!("ما كمل تسجيل الدخول: {e}") } else { format!("Sign-in didn't finish: {e}") });
                 }
                 Got::Playlists(_, Ok(p)) if !p.is_empty() => {
                     self.playlists = p;
                     self.scroll = 0.0;
                 }
-                Got::List(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or("فاضية".to_string(), |e| e.to_string()))),
-                Got::Playlists(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or("ماكو قوائم".to_string(), |e| e.to_string()))),
+                Got::List(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "فاضية" } else { "Empty" }).to_string(), |e| e.to_string()))),
+                Got::Playlists(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "ماكو قوائم" } else { "No playlists" }).to_string(), |e| e.to_string()))),
                 Got::Found(r) => {
                     let why = r.err().map_or("ماكو نتائج".to_string(), |e| e.to_string());
                     self.show(&format!("{why}\n{PANEL}"));
@@ -3395,8 +4567,24 @@ impl App {
             Some(a) if a.is_loaded() => {
                 a.tick();
                 self.at = a.position();
+                if self.playing
+                    && self.config.sponsorblock
+                    && let Some(to) = rymplayer::sponsorblock::skip_to(&self.skip_segments, self.at)
+                {
+                    a.seek(to);
+                    self.at = to;
+                    self.line = None;
+                    let msg = if self.config.arabic { "تخطّى مقطع غير موسيقي (SponsorBlock)" } else { "Skipped non-music segment (SponsorBlock)" };
+                    self.status = Some((msg.to_string(), Instant::now()));
+                }
+                // The time heard, added to RyM's stats (at most a second per frame, none while paused).
+                if let Some(t) = self.tracks.get(self.song) {
+                    rymplayer::stats::listened(t, home::listened_ms(real, self.playing));
+                }
                 if a.finished() {
                     self.advance_on_end();
+                } else if self.playing && self.session_at.elapsed().as_secs() >= 20 {
+                    self.save_session();
                 }
             }
             _ if self.playing && self.tracks.is_empty() => {
@@ -3407,6 +4595,10 @@ impl App {
             }
             _ => {}
         }
+        if self.last_flush.elapsed().as_secs() >= 30 {
+            self.last_flush = Instant::now();
+            self.rt.spawn_blocking(rymplayer::stats::flush);
+        }
         if let Some(until) = self.sleep_until
             && Instant::now() >= until
         {
@@ -3414,7 +4606,7 @@ impl App {
             if self.playing {
                 self.toggle();
             }
-            self.toast("انتهى مؤقت النوم — تم الإيقاف");
+            self.toast(if self.config.arabic { "انتهى مؤقت النوم — تم الإيقاف" } else { "Sleep timer ended — stopped" });
         }
         self.follow_lyrics();
         self.tell_media();
@@ -3441,12 +4633,19 @@ impl App {
             ak.update_if_active(|| self.a11y_tree());
             self.accesskit = Some(ak);
         }
+        self.sync_capture();
         let Some(g) = &self.gpu else { return };
         // A place saved for a bigger window: at least 40 px of the panel stays in sight.
         self.rect[0] = self.rect[0].clamp(40.0 - self.rect[2], (sw - 40.0).max(0.0));
         self.rect[1] = self.rect[1].clamp(40.0 - self.rect[3], (sh - 40.0).max(0.0));
         let style_val = self.style as f32 + if self.desktop_glass { 10.0 } else { 0.0 };
-        let mut u = vec![sw, sh, g.bg_size[0], g.bg_size[1], self.mouse[0], self.mouse[1], self.blur, self.bend, self.disp, 34.0 * k, 0.0, 40.0 * k, (self.at / self.length()).min(1.0), k, style_val, u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]) as f32];
+        let aurora_bass = if self.style == 0 && self.config.aurora {
+            let b = self.audio.as_ref().map_or(0.0, |a| a.bands().0);
+            b.max(0.08)
+        } else {
+            0.0
+        };
+        let mut u = vec![sw, sh, g.bg_size[0], g.bg_size[1], self.mouse[0], self.mouse[1], self.blur, self.bend, self.disp, 34.0 * k, aurora_bass, 40.0 * k, (self.at / self.length()).min(1.0), k, style_val, u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]) as f32];
         // Expressive: the window is the scheme's surface, the panels its container.
         if let Some(r) = self.roles() {
             u[10] = r.surface as f32;
@@ -3457,13 +4656,27 @@ impl App {
             u[7] = 0.0;
         }
         // Shapes: the panel and the bar (layer 0), the buttons (layer 1), the rest unused.
+        let pills = self.pill_mode();
         let mut rects = vec![self.rect, bar];
         let mut info = vec![[if self.style == EXPRESSIVE { 28.0 } else { 36.0 } * k, 0.0, 0.0, 0.0], [bar[3] / 2.0, 0.0, 0.0, 0.0]];
-        for (i, c) in centres.iter().enumerate() {
-            let s = size * (1.0 + 0.2 * self.hover[i].x);
-            rects.push([c[0] - s / 2.0, c[1] - s / 2.0, s, s]);
-            let icon = [1.0, if self.playing { 3.0 } else { 2.0 }, 4.0][i];
-            info.push([s / 2.0, 1.0, icon, self.hover[i].x.clamp(0.0, 1.0)]);
+        if pills {
+            // Liquid glass: the two capsules (layer 0) and the sliding tab inside the top one (layer 1).
+            let [top, low, tab] = self.pills;
+            rects = vec![top, low, tab];
+            info = vec![[top[3] / 2.0, 0.0, 0.0, 0.0], [low[3] / 2.0, 0.0, 0.0, 0.0], [tab[3] / 2.0, if tab[2] > 0.0 { 1.0 } else { -1.0 }, 0.0, 0.0]];
+            // The page's card (kind 9 for the shader); shapes this close must not flow together.
+            if let Some(c) = self.page_card {
+                rects.push(c);
+                info.push([28.0 * k, 0.0, 9.0, 0.0]);
+                u[11] = 8.0 * k;
+            }
+        } else {
+            for (i, c) in centres.iter().enumerate() {
+                let s = size * (1.0 + 0.2 * self.hover[i].x);
+                rects.push([c[0] - s / 2.0, c[1] - s / 2.0, s, s]);
+                let icon = [1.0, if self.playing { 3.0 } else { 2.0 }, 4.0][i];
+                info.push([s / 2.0, 1.0, icon, self.hover[i].x.clamp(0.0, 1.0)]);
+            }
         }
         // Where each draw can change a pixel: the glass with its shadow (gone 110 px out), the
         // bar, the panel's text, the whole window. Scissored to that, the rest isn't shaded.
@@ -3474,9 +4687,27 @@ impl App {
             let y1 = rs.iter().map(|r| r[1] + r[3]).fold(f32::MIN, f32::max) + m;
             [x0, y0, x1, y1]
         };
-        let (glass0, glass1, on_bar, on_panel, whole) = (around(&rects[..2], 120.0), around(&rects[2..], 120.0), around(&[bar], 0.0), around(&[self.rect], 0.0), [0.0, 0.0, sw, sh]);
+        let layer = |n: f32| -> Vec<[f32; 4]> { rects.iter().zip(&info).filter(|(_, i)| i[1] == n).map(|(r, _)| *r).collect() };
+        let (l0, l1) = (layer(0.0), layer(1.0));
+        let (glass0, glass1, mut on_bar, mut on_panel, whole) = (if l0.is_empty() { [0.0; 4] } else { around(&l0, 120.0) }, if l1.is_empty() { [0.0; 4] } else { around(&l1, 120.0) }, around(&[bar], 0.0), around(&[self.rect], 0.0), [0.0, 0.0, sw, sh]);
+        if pills {
+            // The song and the progress are drawn by the UI layer; the old panel's text isn't shown.
+            (on_bar, on_panel) = ([0.0; 4], [0.0; 4]);
+        }
         rects.resize(8, [0.0; 4]);
         info.resize(8, [0.0, -1.0, 0.0, 0.0]);
+        // The screen behind the window: its corner in the monitor's pixels, and whether a picture is in.
+        #[cfg(windows)]
+        let cap = match &self.capture {
+            Some(c) if c.total() > 0 && g.desk_idx.is_some() => {
+                let p = g.window.inner_position().unwrap_or_default();
+                [(p.x - c.origin[0]) as f32, (p.y - c.origin[1]) as f32, 1.0, if g.config.format.is_srgb() { 1.0 } else { 0.0 }]
+            }
+            _ => [0.0; 4],
+        };
+        #[cfg(not(windows))]
+        let cap = [0.0; 4];
+        u.extend(cap);
         u.extend(rects.into_iter().flatten());
         u.extend(info.into_iter().flatten());
         g.queue.write_buffer(&g.uniforms, 0, bytemuck::cast_slice(&u));
@@ -3547,11 +4778,30 @@ impl App {
             }
             g.window.request_redraw();
         }
-        // Keep drawing while a spring is still moving.
-        if self.hover.iter().enumerate().any(|(i, s)| s.moving(if over == Some(i) { 1.0 } else { 0.0 })) {
+        // Keep drawing while any spring is still moving.
+        let exp_target = if self.pill_mode() && self.now_expanded { 1.0 } else { 0.0 };
+        let pill_springs = self.pill_mode()
+            && (self.like_pop.moving(0.0)
+                || self.play_pop.moving(0.0)
+                || self.expand_anim.moving(exp_target)
+                || self.hover.iter().any(|s| s.v.abs() > 0.002));
+        if pill_springs || self.hover.iter().enumerate().any(|(i, s)| s.moving(if over == Some(i) { 1.0 } else { 0.0 })) {
             g.window.request_redraw();
         }
     }
+}
+
+/// Computes responsive square-card grid metrics `(cols, card_w, cell_h, gap, x0)` for `width`.
+fn grid_metrics(width: f32, k: f32) -> (usize, f32, f32, f32, f32) {
+    let margin = 48.0 * k;
+    let gap = 16.0 * k;
+    let avail = (width - 2.0 * margin).clamp(180.0 * k, 1180.0 * k);
+    let cols = ((avail + gap) / (168.0 * k + gap)).floor().clamp(2.0, 6.0) as usize;
+    let card_w = ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(120.0 * k);
+    let cell_h = card_w + 46.0 * k;
+    let total_w = cols as f32 * card_w + (cols.saturating_sub(1) as f32) * gap;
+    let x0 = ((width - total_w) / 2.0).max(margin);
+    (cols, card_w, cell_h, gap, x0)
 }
 
 /// Picks the next song index given `song`, list `len`, `shuffle`, `repeat`, and a `seed`.
@@ -3605,19 +4855,57 @@ fn trace(s: std::fmt::Arguments) {
     }
 }
 
+/// RyM's icon for the window and the taskbar.
+fn window_icon() -> Option<winit::window::Icon> {
+    let img = image::load_from_memory(include_bytes!("../../RyM/assets/icons/rym-slint.png")).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    winit::window::Icon::from_rgba(img.into_raw(), w, h).ok()
+}
+
 fn main() {
-    let path = std::env::args().nth(1).unwrap_or_else(|| r"C:\Windows\Web\Wallpaper\ThemeA\img20.jpg".into());
-    let picture = image::open(&path).map(|i| i.to_rgba8()).unwrap_or_else(|e| {
-        eprintln!("{path}: {e}; a made-up picture in its place");
-        image::RgbaImage::from_fn(1280, 800, |x, y| image::Rgba([(x / 5) as u8, (y / 4) as u8, ((x ^ y) % 256) as u8, 255]))
-    });
-    let tracks = rymplayer::recent::tracks();
+    #[cfg(windows)]
+    if std::env::var_os("RYM_ENGINE_CAPTURE_TEST").is_some() {
+        capture::selftest();
+        return;
+    }
+    // A crash leaves a readable report (RyM's own crash log) instead of vanishing.
+    std::panic::set_hook(Box::new(|info| {
+        let at = info.location().map_or_else(String::new, |l| format!("{}:{}", l.file(), l.line()));
+        let what = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+        rymplayer::crash::record("RyM Engine", &at, &what);
+        eprintln!("RyM Engine crashed at {at}: {what}");
+    }));
+    // Where the last session ended: its queue, song and position; else RyM's recent songs.
+    let session = rymplayer::session::load().filter(|s| !s.songs.is_empty());
+    let (tracks, song0, at0) = match session {
+        Some(s) => {
+            let q = s.queue();
+            let song = q.current.unwrap_or(0).min(q.songs.len().saturating_sub(1));
+            (q.songs, song, s.position)
+        }
+        None => (rymplayer::recent::tracks(), 0, 0.0),
+    };
+    let cli_pic = std::env::args().nth(1);
+    let picture = if let Some(path) = cli_pic {
+        image::open(&path).map(|i| i.to_rgba8()).unwrap_or_else(|e| {
+            eprintln!("{path}: {e}; a made-up picture in its place");
+            image::RgbaImage::from_fn(1280, 800, |x, y| image::Rgba([(x / 5) as u8, (y / 4) as u8, ((x ^ y) % 256) as u8, 255]))
+        })
+    } else if let Some(cached) = tracks.get(song0).and_then(|t| load_cached_cover(&t.video_id)) {
+        cached
+    } else {
+        let path = r"C:\Windows\Web\Wallpaper\ThemeA\img20.jpg";
+        image::open(path).map(|i| i.to_rgba8()).unwrap_or_else(|_| {
+            image::RgbaImage::from_fn(1280, 800, |x, y| image::Rgba([(x / 5) as u8, (y / 4) as u8, ((x ^ y) % 256) as u8, 255]))
+        })
+    };
     let audio = rymplayer::audio::Audio::new().map_err(|e| eprintln!("no sound: {e}")).ok();
     // RyM's own sound: its last volume, speed and EQ.
     let config = rymplayer::config::Config::load();
     rymplayer::fx::set(config.fx());
+    rymplayer::stream::prefer_lossless(config.prefer_lossless);
     if let Some(a) = &audio {
-        a.set_volume(rymplayer::session::load().map_or(0.8, |s| s.volume).clamp(0.0, 1.0));
+        a.set_volume(rymplayer::session::load().map_or(0.8, |s| s.volume).clamp(0.0, config.volume_max.clamp(1.0, 3.0)));
         a.set_speed(config.speed);
     }
     let (liked_tracks, pending_likes) = rymplayer::likes::load();
@@ -3646,8 +4934,8 @@ fn main() {
         mods: ModifiersState::empty(),
         hover: [Spring::default(); BUTTONS],
         playing: false,
-        at: 0.0,
-        song: 0,
+        at: at0,
+        song: song0,
         fonts: None,
         last: Instant::now(),
         gap: std::time::Duration::from_secs(1) / 60,
@@ -3667,6 +4955,7 @@ fn main() {
         config_moved: false,
         content_off: [0.0, 0.0],
         page_rect: [0.0; 4],
+        page_card: None,
         thumbs_asked: Default::default(),
         window_size: [1100.0, 720.0],
         media: None,
@@ -3675,8 +4964,41 @@ fn main() {
         accesskit: None,
         taskbar: None,
         desktop_glass: true,
+        // `RYM_ENGINE_CAPTURE=1` turns it on for a run without touching the theme file (for testing).
+        desktop_capture: std::env::var_os("RYM_ENGINE_CAPTURE").is_some(),
+        capture_forced: std::env::var_os("RYM_ENGINE_CAPTURE").is_some(),
+        #[cfg(windows)]
+        capture: None,
+        capture_failed: false,
+        grid_view: true,
+        now_expanded: false,
         auto_radio: true,
+        skip_segments: Default::default(),
         scrobble_state: (0, false),
+        last_flush: Instant::now(),
+        counted: false,
+        pills: [[0.0; 4]; 3],
+        tab_x: Spring::default(),
+        like_pop: Spring::default(),
+        play_pop: Spring::default(),
+        expand_anim: Spring::default(),
+        vol_open: false,
+        pill_progress_w: 0.0,
+        lyric_line: None,
+        lyric_pos: Spring::default(),
+        lyric_alts: Vec::new(),
+        lyric_alt: 0,
+        lyric_asked: false,
+        home_at: None,
+        update_note: String::new(),
+        ended_naturally: false,
+        resume_at: at0,
+        played_any: false,
+        session_at: Instant::now(),
+        home: None,
+        home_scroll: 0.0,
+        home_h: 0.0,
+        home_cards: Vec::new(),
         mini_mode: false,
         saved_full_size: [1100.0, 720.0],
         sleep_until: None,
@@ -3700,7 +5022,25 @@ fn main() {
         Ok(text) => app.apply_theme(&text),
         Err(_) => app.save_theme(),
     }
+    app.rt.spawn_blocking(|| prune_cover_cache(500));
     app.wake = Some(el.create_proxy());
+    // A crash report from last time is waiting: say so once, the report itself is kept.
+    if rymplayer::crash::pending().is_some() {
+        let msg = app.tr("RyM Engine سكّر فجأة آخر مرة، انحفظ تقرير بالمجلد", "RyM Engine closed unexpectedly last time; a report was saved").to_string();
+        app.toast(msg);
+    }
+    // Is a newer RyM out? Asked once, in the background; Settings shows the answer quietly.
+    let beta = app.config.beta_updates;
+    app.ask(async move {
+        Got::Update(match rymplayer::updates::check(beta).await {
+            Ok(Some(r)) => Some(Some(r.version)),
+            Ok(None) => Some(None),
+            Err(_) => None,
+        })
+    });
+    if app.style == EXPRESSIVE || app.style == 0 {
+        app.set_page(Page::Home);
+    }
     watch_theme(app.tx.clone(), el.create_proxy());
     el.run_app(&mut app).unwrap();
 }
@@ -3730,6 +5070,23 @@ mod tests {
     }
 
     #[test]
+    fn cache_key_distinguishes_non_ascii_artists() {
+        let a = super::cache_key("artist:فيروز");
+        let b = super::cache_key("artist:أصالة");
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 16);
+    }
+
+    #[test]
+    fn grid_metrics_stay_valid_across_widths() {
+        let (cols_narrow, cw_narrow, ch_narrow, _, _) = super::grid_metrics(300.0, 1.0);
+        assert!(cols_narrow >= 2 && cw_narrow >= 120.0 && ch_narrow > cw_narrow);
+        let (cols_wide, cw_wide, _, _, x0) = super::grid_metrics(1600.0, 1.0);
+        assert_eq!(cols_wide, 6);
+        assert!(cw_wide >= 120.0 && x0 >= 48.0);
+    }
+
+    #[test]
     fn keep_playing_preserves_current_track() {
         let mut tracks = vec![track("a"), track("b")];
         // Current track "b" is already in the new list at index 1.
@@ -3753,7 +5110,7 @@ mod tests {
     #[test]
     fn a11y_tree_builds_valid_nodes() {
         let songs = vec!["فيروز · نسم علينا الهوى".to_string(), "كاظم الساهر · زيديني عشقاً".to_string()];
-        let tree = super::build_a11y_tree(super::Page::Songs, super::Shelf::Recent, true, "فيروز", "فيروز · نسم علينا الهوى", &songs, false, Some(1), &[], &[], 0);
+        let tree = super::build_a11y_tree(super::Page::Songs, super::Shelf::Recent, true, "فيروز", "فيروز · نسم علينا الهوى", &songs, false, Some(1), &[], &[], &[], 0, true);
         assert_eq!(tree.focus, accesskit::NodeId(super::a11y::SONG_BASE + 1));
         assert!(tree.nodes.iter().any(|(id, n)| *id == super::a11y::ROOT && n.label() == Some("RyM Engine")));
         assert!(tree.nodes.iter().any(|(id, n)| *id == super::a11y::PLAY && n.label() == Some("إيقاف مؤقت")));
@@ -3765,7 +5122,7 @@ mod tests {
         let songs = vec!["a".to_string(), "b".to_string()];
         let queue = vec!["b".to_string()];
         let sliders = vec![("Blur".to_string(), 6.0, 0.0, 40.0)];
-        let build = |page| super::build_a11y_tree(page, super::Shelf::Recent, false, "", "", &songs, false, None, &queue, &sliders, 1);
+        let build = |page| super::build_a11y_tree(page, super::Shelf::Recent, false, "", "", &songs, false, None, &queue, &sliders, &[], 1, true);
         let has = |t: &accesskit::TreeUpdate, id: u64| t.nodes.iter().any(|(n, _)| *n == accesskit::NodeId(id));
 
         let q = build(super::Page::Queue);
@@ -3778,6 +5135,83 @@ mod tests {
 
         let songs_page = build(super::Page::Songs);
         assert!(has(&songs_page, super::a11y::SONG_BASE + 1) && !has(&songs_page, super::a11y::SLIDER_BASE));
+    }
+
+    #[test]
+    fn next_choice_cycles() {
+        let list = [5.0, 10.0, 15.0, 30.0];
+        assert_eq!(super::next_choice(5.0, &list), 10.0);
+        assert_eq!(super::next_choice(30.0, &list), 5.0);
+        assert_eq!(super::next_choice(7.0, &list), 10.0, "a value RyM's own app set (not in the list) goes to the next one up");
+        assert_eq!(super::next_choice(99.0, &list), 5.0);
+    }
+
+    #[test]
+    fn pages_per_style() {
+        assert_eq!(super::Page::pages(super::EXPRESSIVE).len(), 5);
+        assert!(super::Page::pages(super::EXPRESSIVE)[0] == super::Page::Home);
+        assert_eq!(super::Page::pages(0).len(), 4);
+        assert!(super::Page::pages(0)[0] == super::Page::Home);
+        assert!(!super::Page::pages(0).contains(&super::Page::Queue));
+        assert!(!super::Page::pages(1).contains(&super::Page::Home));
+    }
+
+    #[test]
+    fn the_queue_does_not_keep_the_tab_animating() {
+        use super::{Page, Spring, tab_moving};
+        // On the queue (not a tab) after the library tab: the capsule stays put, nothing to draw.
+        let resting = Spring { x: 2.0, v: 0.0 };
+        assert!(!tab_moving(0, Page::Queue, &resting));
+        // Going to the home tab from there: it does slide.
+        assert!(tab_moving(0, Page::Home, &resting));
+        assert!(!tab_moving(0, Page::Songs, &resting));
+    }
+
+    #[test]
+    fn page_for_style_falls_back() {
+        use super::{EXPRESSIVE, Page, page_for_style};
+        assert!(page_for_style(Page::Home, 0) == Page::Home);
+        assert!(page_for_style(Page::Home, 1) == Page::Songs);
+        assert!(page_for_style(Page::Home, EXPRESSIVE) == Page::Home);
+        assert!(page_for_style(Page::Queue, 0) == Page::Queue);
+    }
+
+    #[test]
+    fn page_by_number_is_safe() {
+        use super::{EXPRESSIVE, Page, page_by_number};
+        assert!(page_by_number(EXPRESSIVE, 1) == Some(Page::Home));
+        assert!(page_by_number(EXPRESSIVE, 5) == Some(Page::Settings));
+        assert!(page_by_number(0, 5).is_none());
+        assert!(page_by_number(0, 1) == Some(Page::Home));
+        assert!(page_by_number(0, 3) == Some(Page::Songs));
+        assert!(page_by_number(1, 1) == Some(Page::Songs));
+        assert!(page_by_number(EXPRESSIVE, 0).is_none());
+    }
+
+    #[test]
+    fn home_cards_are_clickable_nodes() {
+        use super::{EXPRESSIVE, Page, Shelf, a11y::HOME_BASE, build_a11y_tree};
+        let cards = vec!["أغنية 1".to_string(), "فيروز".to_string()];
+        let on_home = build_a11y_tree(Page::Home, Shelf::Recent, false, "", "", &[], false, None, &[], &[], &cards, EXPRESSIVE, true);
+        for (i, name) in cards.iter().enumerate() {
+            let node = on_home.nodes.iter().find(|(id, _)| id.0 == HOME_BASE + i as u64).map(|(_, n)| n).expect("a node per card");
+            assert_eq!(node.label(), Some(name.as_str()));
+            assert!(node.supports_action(accesskit::Action::Click));
+        }
+        let on_songs = build_a11y_tree(Page::Songs, Shelf::Recent, false, "", "", &[], false, None, &[], &[], &cards, EXPRESSIVE, true);
+        assert!(!on_songs.nodes.iter().any(|(id, _)| id.0 >= HOME_BASE), "the cards belong to the Home page only");
+    }
+
+    #[test]
+    fn names_are_unique_in_the_tree() {
+        let t = super::build_a11y_tree(super::Page::Home, super::Shelf::Recent, false, "", "", &[], false, None, &[], &[], &[], super::EXPRESSIVE, true);
+        assert_eq!(t.nodes.iter().filter(|(_, n)| n.role() == accesskit::Role::Tab).count(), 5);
+        let (pages, shelves) = (super::a11y::PAGE_BASE..super::a11y::PAGE_BASE + 5, super::a11y::SHELF_BASE..super::a11y::SHELF_BASE + 6);
+        let mut names: Vec<String> = t.nodes.iter().filter(|(id, _)| pages.contains(&id.0) || shelves.contains(&id.0)).filter_map(|(_, n)| n.label().map(str::to_string)).collect();
+        let all = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), all, "two tabs or shelves share a name");
     }
 
     #[test]

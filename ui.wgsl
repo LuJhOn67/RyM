@@ -64,7 +64,8 @@ fn fs(v: V) -> @location(0) vec4f {
         return vec4f(c * al, al);
     }
     if (v.extra.y > 0.5) {
-        a = textureSampleLevel(atlas, samp, v.uv, 0.0).r;
+        // Gamma-corrected alpha for crisp anti-aliased glyphs on sRGB targets.
+        a = pow(clamp(textureSampleLevel(atlas, samp, v.uv, 0.0).r, 0.0, 1.0), 0.78);
     } else {
         let r = min(v.extra.x, min(v.rect.z, v.rect.w) * 0.5);
         let d = rounded(v.local, v.rect.zw, r);

@@ -15,8 +15,9 @@ const ATLAS: u32 = 2048;
 type Quad = [f32; 20];
 
 /// The small covers' atlas: `THUMBS` x `THUMBS` tiles of `THUMB` pixels.
-pub const THUMB: u32 = 64;
-const THUMBS: u32 = 32;
+pub const THUMB: u32 = 128;
+const THUMBS: u32 = 16;
+const _: () = assert!(THUMB * THUMBS == 2048, "the covers' atlas is 2048 pixels wide");
 
 /// No clip: the whole window and more.
 const NO_CLIP: [f32; 4] = [-1e9, -1e9, 2e9, 2e9];
@@ -244,8 +245,13 @@ impl Ui {
     }
 
     /// Adds a quad to the current layer, shifted and faded.
+    /// Snaps glyph/icon quads (kind 1) to exact physical pixels so text never blurs across texels.
     fn push(&mut self, r: [f32; 4], uv: [f32; 4], color: [f32; 4], extra: [f32; 4]) {
-        let (x, y) = (r[0] + self.shift[0], r[1] + self.shift[1]);
+        let (mut x, mut y) = (r[0] + self.shift[0], r[1] + self.shift[1]);
+        if extra[1] > 0.5 && extra[1] < 1.5 {
+            x = x.round();
+            y = y.round();
+        }
         let c = self.clip.unwrap_or(NO_CLIP);
         self.quads[self.layer].push([x, y, r[2], r[3], uv[0], uv[1], uv[2], uv[3], color[0], color[1], color[2], color[3] * self.fade, extra[0], extra[1], extra[2], extra[3], c[0], c[1], c[2], c[3]]);
     }
@@ -432,7 +438,7 @@ impl Ui {
         let mut moved = false;
         if self.active == Some(id) {
             if self.down {
-                *value = ((self.mouse[0] - r[0]) / r[2]).clamp(0.0, 1.0);
+                *value = ((self.mouse[0] - (r[0] + self.shift[0])) / r[2]).clamp(0.0, 1.0);
                 moved = true;
             } else {
                 self.active = None;
