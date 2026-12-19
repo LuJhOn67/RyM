@@ -68,11 +68,15 @@ fn picture(p: vec2f) -> vec3f {
 @fragment
 fn fs_scene(v: V) -> @location(0) vec4f {
     let p = v.pos.xy;
+    let desktop = u.style >= 9.5;
+    let st = select(u.style, u.style - 10.0, desktop);
     // The pages' content is drawn over this by the UI layer, before the glass.
-    if (u.style > 3.5) {
-        return vec4f(unpack(u.surface), 1.0);
+    if (st > 3.5) {
+        let a = select(1.0, 0.55, desktop);
+        return vec4f(unpack(u.surface) * a, a);
     }
-    return vec4f(picture(p), 1.0);
+    let a = select(1.0, 0.25, desktop);
+    return vec4f(picture(p) * a, a);
 }
 
 // ---- 2 and 3. Glass over what is under it ----
@@ -160,7 +164,7 @@ fn icon(p: vec2f, layer: u32) -> f32 {
 
 @fragment
 fn fs_copy(v: V) -> @location(0) vec4f {
-    return vec4f(under(v.pos.xy), 1.0);
+    return textureSampleLevel(under_t, samp, v.pos.xy / vec2f(textureDimensions(under_t)), 0.0);
 }
 
 @fragment
@@ -189,23 +193,25 @@ fn fs_glass(v: V) -> @location(0) vec4f {
     let curve = 1.0 - sqrt(max(1.0 - (1.0 - t) * (1.0 - t), 0.0));
     // Pull what's behind from further inside (against the outward normal).
     let shift = -n * curve * u.bend;
+    let desktop = u.style >= 9.5;
+    let st = select(u.style, u.style - 10.0, desktop);
     // Solid styles read nothing behind: a dark grey, or the cover's colour darkened.
     var col: vec3f;
-    if (u.style > 3.5) {
+    if (st > 3.5) {
         col = unpack(u.tint);
-    } else if (u.style > 2.5) {
+    } else if (st > 2.5) {
         col = unpack(u.tint) * 0.45;
-    } else if (u.style > 1.5) {
+    } else if (st > 1.5) {
         col = vec3f(0.11, 0.11, 0.12);
     } else {
         // Colours split only where the bevel bends; inside it one blur serves all three.
         col = blurred(p + shift, u.blur);
     }
-    if (curve > 0.0 && u.style < 0.5) {
+    if (curve > 0.0 && st < 0.5) {
         col = vec3f(blurred(p + shift * (1.0 + u.disp), u.blur).r, col.g, blurred(p + shift * (1.0 - u.disp), u.blur).b);
     }
     // Expressive is flat Material: no white haze and no lit rim.
-    if (u.style < 3.5) {
+    if (st < 3.5) {
         col = mix(col, vec3f(1.0), 0.06);
         // The rim catches light from the top-left, and a little all round.
         let lit = max(dot(n, normalize(vec2f(-1.0, -1.0))), 0.0);

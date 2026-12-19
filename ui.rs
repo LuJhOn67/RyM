@@ -63,6 +63,8 @@ pub struct Ui {
     uploads: Vec<([u32; 4], Vec<u8>)>,
     /// The atlas fills in rows: the next free x, the row's top, the row's height.
     shelf: [u32; 3],
+    /// True if the atlas ran out of room mid-frame; cleared at the start of the next frame.
+    pub atlas_full: bool,
     swash: SwashCache,
     layouts: HashMap<(String, u32), Buffer>,
     /// The widgets' rectangles last frame: a click there is the UI's, not the scene's.
@@ -76,11 +78,23 @@ pub struct Ui {
     /// The button went down or up since the last frame.
     pub pressed: bool,
     pub released: bool,
-    /// The text field that takes typing, and what was typed for it since the last frame.
+    /// The text field that takes typing, its caret/selection (byte indices), and keyboard actions.
     pub focus: Option<u64>,
+    pub caret: usize,
+    pub anchor: usize,
     pub typed: String,
     pub backspace: bool,
+    pub delete: bool,
     pub enter: bool,
+    pub key_left: bool,
+    pub key_right: bool,
+    pub key_home: bool,
+    pub key_end: bool,
+    pub select_all: bool,
+    pub copy: bool,
+    pub cut: bool,
+    pub paste: bool,
+    pub shift_key: bool,
 }
 
 impl Ui {
@@ -179,6 +193,7 @@ impl Ui {
             icons: HashMap::new(),
             uploads: Vec::new(),
             shelf: [0, 0, 0],
+            atlas_full: false,
             swash: SwashCache::new(),
             layouts: HashMap::new(),
             last_rects: Vec::new(),
@@ -190,15 +205,34 @@ impl Ui {
             pressed: false,
             released: false,
             focus: None,
+            caret: 0,
+            anchor: 0,
             typed: String::new(),
             backspace: false,
+            delete: false,
             enter: false,
+            key_left: false,
+            key_right: false,
+            key_home: false,
+            key_end: false,
+            select_all: false,
+            copy: false,
+            cut: false,
+            paste: false,
+            shift_key: false,
         }
     }
 
     /// A new frame: nothing on screen yet.
     pub fn begin(&mut self, k: f32) {
         self.k = k;
+        if self.atlas_full || self.shelf[1] > ATLAS * 7 / 8 {
+            self.glyphs.clear();
+            self.icons.clear();
+            self.uploads.clear();
+            self.shelf = [0, 0, 0];
+            self.atlas_full = false;
+        }
         self.quads.iter_mut().for_each(Vec::clear);
         self.rects.clear();
         (self.layer, self.shift, self.fade, self.clip) = (OVER, [0.0; 2], 1.0, None);
@@ -338,11 +372,10 @@ impl Ui {
             self.shelf = [0, self.shelf[1] + self.shelf[2] + 1, 0];
         }
         if self.shelf[1] + h + 1 > ATLAS {
-            // Full: start again (what's on screen is cut again this frame).
-            self.glyphs.clear();
-            self.icons.clear();
-            self.uploads.clear();
-            self.shelf = [0, 0, 0];
+            // Defer clearing until the start of the next frame so quads already emitted this
+            // frame keep valid UVs in the atlas.
+            self.atlas_full = true;
+            return [0.0; 4];
         }
         let [x, y, row] = self.shelf;
         self.shelf = [x + w + 1, y, row.max(h)];
@@ -413,14 +446,22 @@ impl Ui {
         moved
     }
 
-    /// A one-line text field; true when Enter was pressed in it. A click on it takes the
-    /// keyboard; a click elsewhere gives it back.
+    /// A one-line text field with cursor movement, selection and clipboard copy/cut/paste;
+    /// true when Enter was pressed in it. A click on it takes the keyboard; a click elsewhere
+    /// gives it back.
     pub fn field(&mut self, fonts: &mut FontSystem, id: u64, r: [f32; 4], text: &mut String, hint: &str) -> bool {
         self.claim(r);
         let hover = self.hovered(r);
         if self.pressed {
             if hover {
-                self.focus = Some(id);
+                if self.focus != Some(id) {
+                    self.focus = Some(id);
+                    self.caret = text.len();
+                    self.anchor = text.len();
+                } else {
+                    self.caret = text.len();
+                    self.anchor = text.len();
+                }
             } else if self.focus == Some(id) {
                 self.focus = None;
             }
@@ -428,9 +469,23 @@ impl Ui {
         let focused = self.focus == Some(id);
         let mut entered = false;
         if focused {
-            text.push_str(&self.typed);
-            if self.backspace {
-                text.pop();
+            let mut input = FieldInput {
+                typed: &self.typed,
+                backspace: self.backspace,
+                delete: self.delete,
+                left: self.key_left,
+                right: self.key_right,
+                home: self.key_home,
+                end: self.key_end,
+                select_all: self.select_all,
+                copy: self.copy,
+                cut: self.cut,
+                paste: self.paste,
+                shift: self.shift_key,
+            };
+            let pasted = if input.paste { paste_text() } else { None };
+            if let Some(copied) = apply_field_edit(text, &mut self.caret, &mut self.anchor, &mut input, pasted.as_deref()) {
+                copy_text(&copied);
             }
             entered = self.enter;
         }
@@ -439,15 +494,62 @@ impl Ui {
         self.border(r, 10.0 * k, 1.0 * k, [1.0, 1.0, 1.0, if focused { 0.5 } else { 0.18 }]);
         let (shown, color) = if text.is_empty() { (hint, [1.0, 1.0, 1.0, 0.45]) } else { (text.as_str(), [1.0; 4]) };
         let shown = shown.to_string();
-        let [w, h] = self.measure(fonts, &shown, 15.0);
+        let [_, h] = self.measure(fonts, &shown, 15.0);
         let pad = 12.0 * k;
+        let max_w = (r[2] - 2.0 * pad).max(1.0);
         let y = r[1] + (r[3] - h) / 2.0;
-        self.text(fonts, &shown, r[0] + pad, y, 15.0, color, r[2] - 2.0 * pad);
+        if focused && !text.is_empty() {
+            let (s0, s1) = sel_range(self.caret, self.anchor, text);
+            if s0 < s1 {
+                let x0 = self.measure(fonts, &text[..s0], 15.0)[0].min(max_w);
+                let x1 = self.measure(fonts, &text[..s1], 15.0)[0].min(max_w);
+                if x1 > x0 {
+                    self.rect([r[0] + pad + x0, y, x1 - x0, h], 3.0 * k, [0.35, 0.62, 1.0, 0.45]);
+                }
+            }
+        }
+        self.text(fonts, &shown, r[0] + pad, y, 15.0, color, max_w);
         if focused {
-            let x = if text.is_empty() { r[0] + pad } else { (r[0] + pad + w).min(r[0] + r[2] - pad) };
+            let cx = clamp_char(text, self.caret);
+            let w = if text.is_empty() { 0.0 } else { self.measure(fonts, &text[..cx], 15.0)[0] };
+            let x = (r[0] + pad + w).min(r[0] + r[2] - pad);
             self.rect([x, y, 1.5 * k, h], 0.0, [1.0; 4]);
         }
         entered
+    }
+
+    /// A popup menu drawn over everything at `pos`, kept inside `bounds` (`[sw, sh]`).
+    /// Returns the index of the clicked item, if any.
+    pub fn menu(&mut self, fonts: &mut FontSystem, pos: [f32; 2], bounds: [f32; 2], items: &[&str]) -> Option<usize> {
+        if items.is_empty() {
+            return None;
+        }
+        let k = self.k;
+        let pad = 6.0 * k;
+        let item_h = 34.0 * k;
+        let text_w = items.iter().map(|s| self.measure(fonts, s, 15.0)[0]).fold(0.0f32, f32::max);
+        let w = (text_w + 32.0 * k).max(160.0 * k);
+        let h = pad * 2.0 + items.len() as f32 * item_h;
+        let x = pos[0].clamp(8.0 * k, (bounds[0] - w - 8.0 * k).max(8.0 * k));
+        let y = pos[1].clamp(8.0 * k, (bounds[1] - h - 8.0 * k).max(8.0 * k));
+        let card = [x, y, w, h];
+        self.claim(card);
+        self.rect(card, 12.0 * k, [0.10, 0.10, 0.12, 0.94]);
+        self.border(card, 12.0 * k, 1.0 * k, [1.0, 1.0, 1.0, 0.18]);
+        let mut picked = None;
+        for (i, label) in items.iter().enumerate() {
+            let ir = [x + pad, y + pad + i as f32 * item_h, w - 2.0 * pad, item_h];
+            let hover = self.hovered(ir);
+            if hover {
+                self.rect(ir, 8.0 * k, [1.0, 1.0, 1.0, 0.14]);
+            }
+            let th = self.measure(fonts, label, 15.0)[1];
+            self.text(fonts, label, ir[0] + 12.0 * k, ir[1] + (item_h - th) / 2.0, 15.0, [1.0; 4], ir[2] - 24.0 * k);
+            if hover && self.pressed {
+                picked = Some(i);
+            }
+        }
+        picked
     }
 
     /// Draws `layer`'s quads onto `target` (`size` pixels), over what's there. Letters cut this
@@ -499,8 +601,249 @@ impl Ui {
         self.released = false;
         self.typed.clear();
         self.backspace = false;
+        self.delete = false;
         self.enter = false;
+        self.key_left = false;
+        self.key_right = false;
+        self.key_home = false;
+        self.key_end = false;
+        self.select_all = false;
+        self.copy = false;
+        self.cut = false;
+        self.paste = false;
     }
+}
+
+struct FieldInput<'a> {
+    typed: &'a str,
+    backspace: bool,
+    delete: bool,
+    left: bool,
+    right: bool,
+    home: bool,
+    end: bool,
+    select_all: bool,
+    copy: bool,
+    cut: bool,
+    paste: bool,
+    shift: bool,
+}
+
+fn clamp_char(s: &str, idx: usize) -> usize {
+    let mut i = idx.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn prev_char(s: &str, idx: usize) -> usize {
+    let i = clamp_char(s, idx);
+    s[..i].char_indices().next_back().map_or(0, |(p, _)| p)
+}
+
+fn next_char(s: &str, idx: usize) -> usize {
+    let i = clamp_char(s, idx);
+    s[i..].chars().next().map_or(s.len(), |c| i + c.len_utf8())
+}
+
+fn sel_range(caret: usize, anchor: usize, s: &str) -> (usize, usize) {
+    let a = clamp_char(s, caret);
+    let b = clamp_char(s, anchor);
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+/// Applies cursor movement, selection and edits to `text`. Returns text to copy if Copy/Cut ran.
+fn apply_field_edit(text: &mut String, caret: &mut usize, anchor: &mut usize, input: &mut FieldInput<'_>, pasted: Option<&str>) -> Option<String> {
+    *caret = clamp_char(text, *caret);
+    *anchor = clamp_char(text, *anchor);
+    let mut copied = None;
+
+    if input.select_all {
+        *anchor = 0;
+        *caret = text.len();
+    }
+    if input.copy {
+        let (a, b) = sel_range(*caret, *anchor, text);
+        if a < b {
+            copied = Some(text[a..b].to_string());
+        }
+    }
+    if input.cut {
+        let (a, b) = sel_range(*caret, *anchor, text);
+        if a < b {
+            copied = Some(text[a..b].to_string());
+            text.replace_range(a..b, "");
+            *caret = a;
+            *anchor = a;
+        }
+    }
+    if let Some(clip) = pasted {
+        let clean: String = clip.chars().filter(|c| *c != '\r' && *c != '\n').collect();
+        if !clean.is_empty() {
+            let (a, b) = sel_range(*caret, *anchor, text);
+            text.replace_range(a..b, &clean);
+            *caret = a + clean.len();
+            *anchor = *caret;
+        }
+    }
+    if !input.typed.is_empty() {
+        let (a, b) = sel_range(*caret, *anchor, text);
+        text.replace_range(a..b, input.typed);
+        *caret = a + input.typed.len();
+        *anchor = *caret;
+    }
+    if input.backspace {
+        let (a, b) = sel_range(*caret, *anchor, text);
+        if a < b {
+            text.replace_range(a..b, "");
+            *caret = a;
+            *anchor = a;
+        } else if *caret > 0 {
+            let p = prev_char(text, *caret);
+            text.replace_range(p..*caret, "");
+            *caret = p;
+            *anchor = p;
+        }
+    }
+    if input.delete {
+        let (a, b) = sel_range(*caret, *anchor, text);
+        if a < b {
+            text.replace_range(a..b, "");
+            *caret = a;
+            *anchor = a;
+        } else if *caret < text.len() {
+            let n = next_char(text, *caret);
+            text.replace_range(*caret..n, "");
+            *anchor = *caret;
+        }
+    }
+    if input.left {
+        let (a, b) = sel_range(*caret, *anchor, text);
+        if !input.shift && a < b {
+            *caret = a;
+            *anchor = a;
+        } else {
+            *caret = prev_char(text, *caret);
+            if !input.shift {
+                *anchor = *caret;
+            }
+        }
+    }
+    if input.right {
+        let (a, b) = sel_range(*caret, *anchor, text);
+        if !input.shift && a < b {
+            *caret = b;
+            *anchor = b;
+        } else {
+            *caret = next_char(text, *caret);
+            if !input.shift {
+                *anchor = *caret;
+            }
+        }
+    }
+    if input.home {
+        *caret = 0;
+        if !input.shift {
+            *anchor = 0;
+        }
+    }
+    if input.end {
+        *caret = text.len();
+        if !input.shift {
+            *anchor = text.len();
+        }
+    }
+    copied
+}
+
+#[cfg(windows)]
+pub fn copy_text(s: &str) {
+    use std::ffi::c_void;
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenClipboard(hwnd: *mut c_void) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(format: u32, mem: *mut c_void) -> *mut c_void;
+        fn CloseClipboard() -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+        fn GlobalLock(mem: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(mem: *mut c_void) -> i32;
+        fn GlobalFree(mem: *mut c_void) -> *mut c_void;
+    }
+    let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = wide.len() * 2;
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return;
+        }
+        EmptyClipboard();
+        let mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if !mem.is_null() {
+            let ptr = GlobalLock(mem) as *mut u16;
+            if !ptr.is_null() {
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+                GlobalUnlock(mem);
+                if SetClipboardData(CF_UNICODETEXT, mem).is_null() {
+                    GlobalFree(mem);
+                }
+            } else {
+                GlobalFree(mem);
+            }
+        }
+        CloseClipboard();
+    }
+}
+
+#[cfg(windows)]
+pub fn paste_text() -> Option<String> {
+    use std::ffi::c_void;
+    const CF_UNICODETEXT: u32 = 13;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenClipboard(hwnd: *mut c_void) -> i32;
+        fn GetClipboardData(format: u32) -> *mut c_void;
+        fn CloseClipboard() -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalLock(mem: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(mem: *mut c_void) -> i32;
+    }
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let mut out = None;
+        let mem = GetClipboardData(CF_UNICODETEXT);
+        if !mem.is_null() {
+            let ptr = GlobalLock(mem) as *const u16;
+            if !ptr.is_null() {
+                let mut len = 0;
+                while *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(ptr, len);
+                out = Some(String::from_utf16_lossy(slice));
+                GlobalUnlock(mem);
+            }
+        }
+        CloseClipboard();
+        out
+    }
+}
+
+#[cfg(not(windows))]
+pub fn copy_text(_s: &str) {}
+
+#[cfg(not(windows))]
+pub fn paste_text() -> Option<String> {
+    None
 }
 
 /// `svg` drawn `px` square; its alpha as a mask.
@@ -535,5 +878,44 @@ mod tests {
         assert_eq!(mask.len(), 32 * 32);
         // The triangle fills the middle, not the corner.
         assert!(mask[16 * 32 + 16] > 200 && mask[0] == 0);
+    }
+
+    #[test]
+    fn field_selection_and_clipboard_edit() {
+        let mut text = "مرحبا world".to_string();
+        let (mut caret, mut anchor) = (text.len(), text.len());
+        let empty = || super::FieldInput {
+            typed: "",
+            backspace: false,
+            delete: false,
+            left: false,
+            right: false,
+            home: false,
+            end: false,
+            select_all: false,
+            copy: false,
+            cut: false,
+            paste: false,
+            shift: false,
+        };
+        // Select all & copy.
+        let mut inp = super::FieldInput { select_all: true, copy: true, ..empty() };
+        let copied = super::apply_field_edit(&mut text, &mut caret, &mut anchor, &mut inp, None);
+        assert_eq!(copied.as_deref(), Some("مرحبا world"));
+        assert_eq!((anchor, caret), (0, text.len()));
+
+        // Paste replaces selection and strips newlines.
+        let mut inp = super::FieldInput { paste: true, ..empty() };
+        super::apply_field_edit(&mut text, &mut caret, &mut anchor, &mut inp, Some("فيروز\r\n"));
+        assert_eq!(text, "فيروز");
+        assert_eq!(caret, text.len());
+
+        // Shift+Left selects last Arabic char, Cut removes and returns it.
+        let mut inp = super::FieldInput { left: true, shift: true, ..empty() };
+        super::apply_field_edit(&mut text, &mut caret, &mut anchor, &mut inp, None);
+        let mut inp = super::FieldInput { cut: true, ..empty() };
+        let cut = super::apply_field_edit(&mut text, &mut caret, &mut anchor, &mut inp, None);
+        assert_eq!(cut.as_deref(), Some("ز"));
+        assert_eq!(text, "فيرو");
     }
 }

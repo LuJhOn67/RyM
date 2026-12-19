@@ -9,6 +9,7 @@
 //! DirectX 12 on Windows; `WGPU_BACKEND=vulkan` picks Vulkan.
 
 mod ui;
+mod win;
 
 use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache};
 use rymplayer::api::Track;
@@ -51,8 +52,10 @@ struct Gpu {
     // The scene, and the scene with the first glass layer; their size (at least the window's).
     targets: [wgpu::TextureView; 2],
     room: [u32; 2],
-    // The window changed size since the last frame.
-    resized: bool,
+    // Desired window size during resize; swapchain reconfigures once dragging settles (or on Outdated/Lost).
+    desired: [u32; 2],
+    resize_at: Option<Instant>,
+    force_fit: bool,
     scene: wgpu::RenderPipeline,
     copy: wgpu::RenderPipeline,
     glass: wgpu::RenderPipeline,
@@ -102,13 +105,44 @@ fn texture(device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, format: w
     t.create_view(&Default::default())
 }
 
+/// Wait this long after the last resize event before reconfiguring the swapchain, so
+/// dragging a window edge stretches smoothly without per-event DX12 swapchain stalls.
+const RESIZE_SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// Custom events sent to the winit event loop (background wakeups, AccessKit, Taskbar buttons).
+#[derive(Debug)]
+enum UserEvent {
+    Wake,
+    AccessKit(accesskit_winit::Event),
+    Taskbar(u8),
+}
+
+impl From<accesskit_winit::Event> for UserEvent {
+    fn from(e: accesskit_winit::Event) -> Self {
+        UserEvent::AccessKit(e)
+    }
+}
+
+/// AccessKit node IDs for the screen reader tree.
+mod a11y {
+    use accesskit::NodeId;
+    pub const ROOT: NodeId = NodeId(1);
+    pub const SEARCH: NodeId = NodeId(2);
+    pub const PREV: NodeId = NodeId(3);
+    pub const PLAY: NodeId = NodeId(4);
+    pub const NEXT: NodeId = NodeId(5);
+    pub const NOW: NodeId = NodeId(6);
+    pub const PAGE_BASE: u64 = 100;
+    pub const SHELF_BASE: u64 = 200;
+    pub const SONG_BASE: u64 = 1000;
+}
+
 impl Gpu {
-    /// Once a frame after the window changed size (dragging its edge sends dozens of sizes a
-    /// second): the surface at the new size, and the in-between textures only when the window
-    /// outgrows them or shrinks well below them. They are made in steps of 256 pixels, so most
-    /// of a drag reuses them.
+    /// Reconfigures the swapchain at the settled size, and reallocates the in-between
+    /// textures only when the window outgrows them or shrinks well below them (in 256 px steps).
     fn fit(&mut self) {
-        self.resized = false;
+        self.force_fit = false;
+        self.resize_at = None;
         let t = Instant::now();
         self.surface.configure(&self.device, &self.config);
         trace(format_args!("configure {}x{} {:.1} ms", self.config.width, self.config.height, t.elapsed().as_secs_f64() * 1e3));
@@ -224,9 +258,41 @@ struct App {
     media: Option<souvlaki::MediaControls>,
     media_told: Option<(u64, bool)>,
     /// Wakes the event loop from other threads.
-    wake: Option<winit::event_loop::EventLoopProxy<()>>,
+    wake: Option<winit::event_loop::EventLoopProxy<UserEvent>>,
+    /// Screen reader / UI Automation adapter (Windows Narrator, NVDA, etc.).
+    accesskit: Option<accesskit_winit::Adapter>,
+    /// Windows Taskbar thumbnail buttons, progress bar, dark titlebar & desktop backdrop.
+    taskbar: Option<win::Taskbar>,
+    /// Translucent desktop glass backdrop (Acrylic on Windows).
+    desktop_glass: bool,
+    /// Automatically start a related radio when the list ends (with Repeat::Off).
+    auto_radio: bool,
+    /// Last.fm scrobble tracking for the current song: (started_unix_secs, already_scrobbled).
+    scrobble_state: (u64, bool),
     /// Songs (rows of the list) to play next, in order: right-click adds one.
     queue: Vec<usize>,
+    /// Context menu open at (x, y) for song row index.
+    menu: Option<([f32; 2], usize)>,
+    /// Keyboard-selected row on the songs page.
+    kb_row: Option<usize>,
+    /// Playback repeat mode and shuffle toggle.
+    repeat: Repeat,
+    shuffle: bool,
+    /// Liked songs state synced with RyM's likes file + YouTube Music account.
+    likes: rymplayer::likes::Likes,
+    liked_tracks: Vec<Track>,
+    /// Shared RyM audio config (speed, EQ preset, reverb) — applied live and saved.
+    config: rymplayer::config::Config,
+    /// Scroll offset for the settings page.
+    settings_scroll: f32,
+    /// Header title when viewing an artist, album, or playlist page inside Songs.
+    view_title: Option<String>,
+    /// Temporary status toast message and when it was set.
+    status: Option<(String, Instant)>,
+    /// Whether a sign-in flow is currently running.
+    signing_in: bool,
+    /// `RYM_ENGINE_BENCH=1`: start time and frames drawn.
+    bench: Option<(Instant, u64)>,
     /// Buttons, sliders and text fields over the glass.
     ui: Option<ui::Ui>,
 }
@@ -234,9 +300,37 @@ struct App {
 /// The list's first row starts this far down (logical pixels), under the toolbar.
 const LIST_TOP: f32 = 108.0;
 
-/// The search field's id (widgets that keep state across frames need one).
+/// Widget IDs (widgets that keep state across frames need one).
 const SEARCH: u64 = 1;
 const VOLUME: u64 = 2;
+const SEEK_BAR: u64 = 3;
+const SPEED_SLIDER: u64 = 13;
+const REVERB_SLIDER: u64 = 14;
+
+/// Repeat mode for playback.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Repeat {
+    Off,
+    All,
+    One,
+}
+
+impl Repeat {
+    fn next(self) -> Self {
+        match self {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Repeat::Off => "تكرار: طافي",
+            Repeat::All => "تكرار: الكل",
+            Repeat::One => "تكرار: وحدة",
+        }
+    }
+}
 
 /// The pages, in the tabs' order.
 #[derive(Clone, Copy, PartialEq)]
@@ -266,16 +360,18 @@ enum Shelf {
     Liked,
     Home,
     Mine,
+    Downloads,
 }
 
 impl Shelf {
-    const ALL: [Shelf; 4] = [Shelf::Recent, Shelf::Liked, Shelf::Home, Shelf::Mine];
+    const ALL: [Shelf; 5] = [Shelf::Recent, Shelf::Liked, Shelf::Home, Shelf::Mine, Shelf::Downloads];
     fn name(self) -> &'static str {
         match self {
             Shelf::Recent => "آخر ما سمعت",
             Shelf::Liked => "المعجبة",
             Shelf::Home => "الرئيسية",
             Shelf::Mine => "قوائمي",
+            Shelf::Downloads => "التنزيلات",
         }
     }
 }
@@ -306,8 +402,13 @@ mod icons {
     icon!(SETTINGS, "settings-bold.svg");
     icon!(RECENT, "history-linear.svg");
     icon!(LIKED, "heart-bold.svg");
+    icon!(HEART_OUTLINE, "heart-linear.svg");
     icon!(HOME, "home-2-bold.svg");
     icon!(MINE, "playlist-minimalistic-3-bold.svg");
+    icon!(DOWNLOAD, "download-minimalistic-linear.svg");
+    icon!(REPEAT, "repeat.svg");
+    icon!(REPEAT_ONE, "repeat-one-linear.svg");
+    icon!(SHUFFLE, "shuffle-linear.svg");
 }
 
 impl Page {
@@ -328,6 +429,7 @@ impl Shelf {
             Shelf::Liked => icons::LIKED,
             Shelf::Home => icons::HOME,
             Shelf::Mine => icons::MINE,
+            Shelf::Downloads => icons::DOWNLOAD,
         }
     }
 }
@@ -384,12 +486,18 @@ enum Got {
     /// A shelf's or a playlist's songs: they replace the list, the song playing stays.
     /// Tagged with the shelf that asked, so a late answer for another shelf is dropped.
     List(Shelf, anyhow::Result<Vec<Track>>),
+    /// An artist, album, playlist, or mix page opened by the user.
+    Page(String, anyhow::Result<Vec<Track>>),
     Playlists(Shelf, anyhow::Result<Vec<rymplayer::api::Playlist>>),
     Cover(u64, image::RgbaImage, image::RgbaImage),
     /// A song's small cover for the list (`None`: it couldn't be had).
     Thumb(String, Option<Vec<u8>>),
     Lyrics(u64, Vec<(f32, String)>),
     Found(anyhow::Result<Vec<Track>>),
+    /// Smart radio tracks generated from a seed song.
+    Radio(String, anyhow::Result<Vec<Track>>),
+    Downloaded(String, anyhow::Result<std::path::PathBuf>),
+    SignedIn(anyhow::Result<String>),
     /// The theme file changed: its text.
     Theme(String),
     /// A media key, or a button in Windows' media overlay.
@@ -478,14 +586,216 @@ impl App {
         });
     }
 
-    /// The next song: the queue's first, else the one after this.
-    fn next(&mut self) {
-        match self.queue.first() {
-            Some(&to) => {
-                self.queue.remove(0);
-                self.skip(to as isize - self.song as isize);
+    /// Shows a brief status message toast.
+    fn toast(&mut self, msg: impl Into<String>) {
+        self.status = Some((msg.into(), Instant::now()));
+        if let Some(g) = &self.gpu {
+            g.window.request_redraw();
+        }
+    }
+
+    /// Seeks to `frac` (0..=1) of the current song's duration.
+    fn seek_to(&mut self, frac: f32) {
+        let pos = (frac.clamp(0.0, 1.0) * self.length()).clamp(0.0, self.length());
+        self.at = pos;
+        if let Some(a) = &self.audio {
+            a.seek(pos);
+        }
+        self.line = None;
+        if let Some(g) = &self.gpu {
+            g.window.request_redraw();
+        }
+    }
+
+    /// Toggles like on `track`, saves locally, and syncs to YouTube Music if signed in.
+    fn toggle_like(&mut self, track: Track) {
+        let liked = !self.likes.contains(&track.video_id);
+        self.likes.set(&track.video_id, liked);
+        if liked {
+            if !self.liked_tracks.iter().any(|t| t.video_id == track.video_id) {
+                self.liked_tracks.insert(0, track.clone());
             }
-            None => self.skip(1),
+        } else {
+            self.liked_tracks.retain(|t| t.video_id != track.video_id);
+        }
+        rymplayer::likes::save(&self.liked_tracks, &self.likes);
+        self.toast(if liked { format!("انضاف للمعجبة ♥ {}", track.title) } else { format!("انشال من المعجبة: {}", track.title) });
+        if rymplayer::is_youtube(&track.video_id) && rymplayer::secret::has_cookie() {
+            let vid = track.video_id;
+            self.rt.spawn(async move {
+                if let Ok(api) = signed().await {
+                    let _ = api.rate(vid, liked).await;
+                }
+            });
+        }
+    }
+
+    /// Downloads `track` to `Music/RymPlayer` for offline playback.
+    fn download_track(&mut self, track: Track) {
+        let title = track.title.clone();
+        self.toast(format!("جاي ينزّل: {title}…"));
+        self.ask(async move {
+            let res = rymplayer::stream::save_to_music(&track.video_id, &track.artist, &track.title).await;
+            Got::Downloaded(title, res)
+        });
+    }
+
+    /// Opens an artist's full catalogue page.
+    fn open_artist(&mut self, track: Track) {
+        let name = track.artist.clone();
+        let id = track.artist_id.clone();
+        self.page = Page::Songs;
+        self.toast(format!("جاي يفتح صفحة الفنان: {name}…"));
+        self.ask(async move {
+            let res = async {
+                let api = match signed().await {
+                    Ok(a) => a,
+                    Err(_) => rymplayer::api::Api::guest().await?,
+                };
+                let cid = match id {
+                    Some(c) => c,
+                    None => api.clone().artist_id_for(name.clone()).await?.ok_or_else(|| anyhow::anyhow!("ما لقينا صفحة الفنان"))?,
+                };
+                api.artist_page(cid).await
+            }
+            .await;
+            Got::Page(format!("الفنان: {name}"), res)
+        });
+    }
+
+    /// Opens an album's tracks page.
+    fn open_album(&mut self, title: String, album_id: String) {
+        self.page = Page::Songs;
+        self.toast(format!("جاي يفتح الألبوم: {title}…"));
+        self.ask(async move {
+            let res = async {
+                let api = match signed().await {
+                    Ok(a) => a,
+                    Err(_) => rymplayer::api::Api::guest().await?,
+                };
+                api.album_tracks(album_id).await
+            }
+            .await;
+            Got::Page(format!("الألبوم: {title}"), res)
+        });
+    }
+
+    /// Opens a playlist or mix link from a row (Home feed / Artist albums / Playlists).
+    fn open_link(&mut self, title: String, link: rymplayer::api::Link) {
+        use rymplayer::api::Link;
+        match link {
+            Link::Album(id) => self.open_album(title, id),
+            Link::Playlist(id) => {
+                self.page = Page::Songs;
+                self.toast(format!("جاي يفتح القائمة: {title}…"));
+                self.ask(async move {
+                    let res = async {
+                        let api = match signed().await {
+                            Ok(a) => a,
+                            Err(_) => rymplayer::api::Api::guest().await?,
+                        };
+                        api.playlist_tracks(id).await
+                    }
+                    .await;
+                    Got::Page(format!("القائمة: {title}"), res)
+                });
+            }
+            Link::Mix(id) => {
+                self.page = Page::Songs;
+                self.toast(format!("جاي يفتح المكس: {title}…"));
+                self.ask(async move {
+                    let res = async {
+                        let api = match signed().await {
+                            Ok(a) => a,
+                            Err(_) => rymplayer::api::Api::guest().await?,
+                        };
+                        api.mix_tracks(id).await
+                    }
+                    .await;
+                    Got::Page(format!("مكس: {title}"), res)
+                });
+            }
+        }
+    }
+
+    /// Starts a smart radio of related songs seeded from `track`.
+    fn start_radio(&mut self, track: Track) {
+        let title = track.title.clone();
+        self.toast(format!("جاي يجهّز راديو من: {title}…"));
+        self.ask(async move {
+            let res = async {
+                let api = match signed().await {
+                    Ok(a) => a,
+                    Err(_) => rymplayer::api::Api::guest().await?,
+                };
+                rymplayer::radio::for_track(api, track).await
+            }
+            .await;
+            Got::Radio(title, res)
+        });
+    }
+
+    /// Starts YouTube Music sign-in from inside the engine.
+    fn start_sign_in(&mut self) {
+        if self.signing_in {
+            return;
+        }
+        self.signing_in = true;
+        self.toast("انفتحت نافذة تسجيل الدخول…");
+        self.ask(async move { Got::SignedIn(rymplayer::login::sign_in().await) });
+    }
+
+    /// Plays row `row`, or opens its album/playlist/mix link if it's a container row.
+    fn activate_row(&mut self, row: usize) {
+        if let Some(t) = self.tracks.get(row).cloned()
+            && let Some(link) = t.link
+        {
+            self.open_link(t.title, link);
+            return;
+        }
+        self.playing = true;
+        self.skip(row as isize - self.song as isize);
+    }
+
+    /// The next song (manual skip): the queue's first, else shuffle, else the one after this.
+    fn next(&mut self) {
+        if let Some(&to) = self.queue.first() {
+            self.queue.remove(0);
+            self.skip(to as isize - self.song as isize);
+            return;
+        }
+        let len = self.names().len();
+        if let Some(to) = pick_next_index(self.song, len, self.shuffle, Repeat::All, self.ticket.wrapping_add(self.at.to_bits() as u64)) {
+            self.skip(to as isize - self.song as isize);
+        }
+    }
+
+    /// Called when the current song finishes naturally: respects Repeat::One / Off / All & Shuffle.
+    fn advance_on_end(&mut self) {
+        if self.repeat == Repeat::One {
+            self.skip(0);
+            return;
+        }
+        if let Some(&to) = self.queue.first() {
+            self.queue.remove(0);
+            self.skip(to as isize - self.song as isize);
+            return;
+        }
+        let len = self.names().len();
+        match pick_next_index(self.song, len, self.shuffle, self.repeat, self.ticket.wrapping_add(17)) {
+            Some(to) => self.skip(to as isize - self.song as isize),
+            None => {
+                if self.auto_radio
+                    && let Some(t) = self.tracks.get(self.song).cloned()
+                {
+                    self.start_radio(t);
+                    return;
+                }
+                self.playing = false;
+                if let Some(a) = &mut self.audio {
+                    a.stop();
+                }
+            }
         }
     }
 
@@ -496,6 +806,8 @@ impl App {
         self.title();
         self.ticket += 1;
         self.at = 0.0;
+        let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        self.scrobble_state = (now_unix, false);
         if self.playing {
             self.open();
         } else {
@@ -536,31 +848,221 @@ impl App {
         if self.line == Some(i) {
             return;
         }
-        let next = self.lyrics.get(i + 1).map_or("", |l| l.1.as_str());
-        let text = format!("{}\n{next}", self.lyrics[i].1);
-        self.show(&text);
+        if self.style != EXPRESSIVE {
+            let next = self.lyrics.get(i + 1).map_or("", |l| l.1.as_str());
+            let text = format!("{}\n{next}", self.lyrics[i].1);
+            self.show(&text);
+        }
         self.line = Some(i);
     }
 
-    /// Typing searches: letters add to the query, Backspace takes one off, Enter asks YouTube
-    /// Music, Escape gives up.
+    /// Number of rows currently shown on the songs page.
+    fn list_len(&self) -> usize {
+        if !self.playlists.is_empty() {
+            self.playlists.len()
+        } else if self.tracks.is_empty() {
+            SONGS.len()
+        } else {
+            self.tracks.len()
+        }
+    }
+
+    /// Maximum scroll offset for the songs list based on the visible page height.
+    fn max_scroll(&self, k: f32) -> f32 {
+        let visible = (self.page_rect[3] - LIST_TOP * k).max(52.0 * k);
+        (self.list_len() as f32 * 52.0 * k - visible).max(0.0)
+    }
+
+    /// Scrolls the songs list just enough to keep `row` inside the visible area.
+    fn scroll_to_row(&mut self, row: usize, k: f32) {
+        let row_h = 52.0 * k;
+        let visible = (self.page_rect[3] - LIST_TOP * k).max(row_h);
+        let top = row as f32 * row_h;
+        let bot = top + row_h;
+        if top < self.scroll {
+            self.scroll = top;
+        } else if bot > self.scroll + visible {
+            self.scroll = (bot - visible).min(self.max_scroll(k));
+        }
+    }
+
+    /// Keyboard handling: text editing & clipboard when a field is focused, otherwise
+    /// list navigation, page shortcuts, play/pause, and style switching.
     fn typed(&mut self, key: &winit::event::KeyEvent) {
         use winit::keyboard::{Key, NamedKey};
-        let Some(ui) = &mut self.ui else { return };
+        let ctrl = self.mods.control_key();
+        let shift = self.mods.shift_key();
+        let k = self.gpu.as_ref().map_or(1.0, |g| g.window.scale_factor() as f32);
+
+        // Global shortcuts (Ctrl+F focuses search; Ctrl+1..4 switch pages).
+        if ctrl {
+            if let Key::Character(c) = &key.logical_key {
+                match c.to_ascii_lowercase().as_str() {
+                    "f" => {
+                        if let Some(ui) = &mut self.ui {
+                            ui.focus = Some(SEARCH);
+                            ui.anchor = 0;
+                            ui.caret = self.query.len();
+                        }
+                        if let Some(g) = &self.gpu {
+                            g.window.request_redraw();
+                        }
+                        return;
+                    }
+                    "1" | "2" | "3" | "4" => {
+                        let idx = (c.as_bytes()[0] - b'1') as usize;
+                        let target = Page::ALL[idx];
+                        if self.page != target {
+                            self.page = target;
+                            self.page_in = Spring { x: 1.0, v: 0.0 };
+                        }
+                        if let Some(g) = &self.gpu {
+                            g.window.request_redraw();
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let focused = self.ui.as_ref().is_some_and(|u| u.focus.is_some());
+        if focused {
+            let Some(ui) = &mut self.ui else { return };
+            ui.shift_key = shift;
+            if ctrl {
+                if let Key::Character(c) = &key.logical_key {
+                    match c.to_ascii_lowercase().as_str() {
+                        "a" => ui.select_all = true,
+                        "c" => ui.copy = true,
+                        "x" => ui.cut = true,
+                        "v" => ui.paste = true,
+                        _ => return,
+                    }
+                } else {
+                    return;
+                }
+            } else {
+                match &key.logical_key {
+                    // Do not cycle style on Tab while a text field is focused.
+                    Key::Named(NamedKey::Tab) => return,
+                    Key::Named(NamedKey::Enter) => ui.enter = true,
+                    Key::Named(NamedKey::Escape) => ui.focus = None,
+                    Key::Named(NamedKey::Backspace) => ui.backspace = true,
+                    Key::Named(NamedKey::Delete) => ui.delete = true,
+                    Key::Named(NamedKey::ArrowLeft) => ui.key_left = true,
+                    Key::Named(NamedKey::ArrowRight) => ui.key_right = true,
+                    Key::Named(NamedKey::Home) => ui.key_home = true,
+                    Key::Named(NamedKey::End) => ui.key_end = true,
+                    _ => match &key.text {
+                        Some(t) if !t.chars().any(char::is_control) => ui.typed.push_str(t),
+                        _ => return,
+                    },
+                }
+            }
+            if let Some(g) = &self.gpu {
+                g.window.request_redraw();
+            }
+            return;
+        }
+
+        // Unfocused keyboard navigation & shortcuts.
         match &key.logical_key {
-            Key::Named(NamedKey::Tab) => {
+            Key::Named(NamedKey::Escape) => {
+                if self.menu.take().is_none() {
+                    self.kb_row = None;
+                }
+            }
+            Key::Named(NamedKey::Tab) if self.menu.is_none() => {
+                let was_expressive = self.style == EXPRESSIVE;
                 self.style = (self.style + 1) % STYLES.len();
+                if was_expressive && self.style != EXPRESSIVE {
+                    self.line = None;
+                }
                 self.save_theme();
                 self.title();
             }
-            Key::Named(NamedKey::Enter) => ui.enter = true,
-            Key::Named(NamedKey::Escape) => ui.focus = None,
-            Key::Named(NamedKey::Backspace) => ui.backspace = true,
+            Key::Named(NamedKey::Space) => {
+                self.toggle();
+            }
+            Key::Named(NamedKey::ArrowLeft) => {
+                let len = self.length();
+                self.seek_to((self.at - 5.0) / len);
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                let len = self.length();
+                self.seek_to((self.at + 5.0) / len);
+            }
+            Key::Character(c) if c.eq_ignore_ascii_case("l") && !ctrl => {
+                if let Some(t) = self.tracks.get(self.song).cloned() {
+                    self.toggle_like(t);
+                }
+            }
+            Key::Character(c) if c.eq_ignore_ascii_case("r") && !ctrl => {
+                self.repeat = self.repeat.next();
+                self.toast(self.repeat.label());
+            }
+            Key::Character(c) if c.eq_ignore_ascii_case("s") && !ctrl => {
+                self.shuffle = !self.shuffle;
+                self.toast(if self.shuffle { "الخلط: شغال" } else { "الخلط: طافي" });
+            }
+            Key::Named(NamedKey::ArrowDown) if self.page == Page::Songs => {
+                let len = self.list_len();
+                if len > 0 {
+                    let next = self.kb_row.map_or(0, |r| (r + 1).min(len - 1));
+                    self.kb_row = Some(next);
+                    self.scroll_to_row(next, k);
+                }
+            }
+            Key::Named(NamedKey::ArrowUp) if self.page == Page::Songs => {
+                let len = self.list_len();
+                if len > 0 {
+                    let prev = self.kb_row.map_or(0, |r| r.saturating_sub(1));
+                    self.kb_row = Some(prev);
+                    self.scroll_to_row(prev, k);
+                }
+            }
+            Key::Named(NamedKey::PageDown) if self.page == Page::Songs => {
+                let len = self.list_len();
+                if len > 0 {
+                    let step = ((self.page_rect[3] - LIST_TOP * k) / (52.0 * k)).floor().max(1.0) as usize;
+                    let next = self.kb_row.map_or(0, |r| (r + step).min(len - 1));
+                    self.kb_row = Some(next);
+                    self.scroll_to_row(next, k);
+                }
+            }
+            Key::Named(NamedKey::PageUp) if self.page == Page::Songs => {
+                let len = self.list_len();
+                if len > 0 {
+                    let step = ((self.page_rect[3] - LIST_TOP * k) / (52.0 * k)).floor().max(1.0) as usize;
+                    let prev = self.kb_row.map_or(0, |r| r.saturating_sub(step));
+                    self.kb_row = Some(prev);
+                    self.scroll_to_row(prev, k);
+                }
+            }
+            Key::Named(NamedKey::Enter) if self.page == Page::Songs => {
+                if let Some(row) = self.kb_row {
+                    if !self.playlists.is_empty() {
+                        if let Some(p) = self.playlists.get(row) {
+                            let id = p.id.clone();
+                            self.playlists.clear();
+                            self.kb_row = None;
+                            self.ask(async move { Got::List(Shelf::Mine, async { signed().await?.playlist_tracks(id).await }.await) });
+                        }
+                    } else if row < self.list_len() {
+                        self.activate_row(row);
+                    }
+                }
+            }
             _ => match &key.text {
                 // Typing with nothing focused goes to the search field.
-                Some(t) if !t.chars().any(char::is_control) && !self.mods.control_key() => {
-                    ui.focus.get_or_insert(SEARCH);
-                    ui.typed.push_str(t);
+                Some(t) if !t.chars().any(char::is_control) && !ctrl => {
+                    if let Some(ui) = &mut self.ui {
+                        ui.focus = Some(SEARCH);
+                        ui.caret = self.query.len();
+                        ui.anchor = self.query.len();
+                        ui.typed.push_str(t);
+                    }
                 }
                 _ => return,
             },
@@ -586,7 +1088,7 @@ impl App {
         self.rt.spawn(async move {
             let _ = tx.send(job.await);
             if let Some(w) = wake {
-                let _ = w.send_event(());
+                let _ = w.send_event(UserEvent::Wake);
             }
         });
     }
@@ -594,12 +1096,17 @@ impl App {
     /// Fills the songs list from `shelf`.
     fn open_shelf(&mut self, shelf: Shelf) {
         self.shelf = shelf;
+        self.view_title = None;
         self.playlists.clear();
         match shelf {
             Shelf::Recent => self.ask(async move { Got::List(shelf, Ok(rymplayer::recent::tracks())) }),
             Shelf::Liked => self.ask(async move { Got::List(shelf, Ok(rymplayer::likes::load().0)) }),
             Shelf::Home => self.ask(async move { Got::List(shelf, async { signed().await?.home().await }.await) }),
             Shelf::Mine => self.ask(async move { Got::Playlists(shelf, async { signed().await?.library_playlists().await }.await) }),
+            Shelf::Downloads => self.ask(async move {
+                let list = tokio::task::spawn_blocking(|| rymplayer::local::scan(&[rymplayer::stream::music_dir()])).await.unwrap_or_default();
+                Got::List(shelf, Ok(list))
+            }),
         }
     }
 
@@ -669,17 +1176,115 @@ impl App {
             Page::Songs => self.songs_page(&mut ui, fonts, page_h - self.content_off[1], k),
             Page::Playing => self.playing_page(&mut ui, fonts, page_w, page_h - self.content_off[1], k),
             Page::Queue => self.queue_page(&mut ui, fonts, k),
-            Page::Settings => self.settings_page(&mut ui, fonts, k),
+            Page::Settings => self.settings_page(&mut ui, fonts, page_h - self.content_off[1], k),
         }
         (ui.shift, ui.clip) = ([0.0, 0.0], None);
+
+        // Brief status toast at top center.
+        if let Some((msg, at)) = &self.status {
+            if at.elapsed().as_secs_f32() < 3.5 {
+                ui.layer = ui::OVER;
+                let [tw, th] = ui.measure(fonts, msg, 15.0);
+                let bw = tw + 28.0 * k;
+                let bh = th + 16.0 * k;
+                let bx = (sw - bw) / 2.0;
+                let by = 16.0 * k;
+                ui.rect([bx, by, bw, bh], bh / 2.0, [0.08, 0.08, 0.11, 0.92]);
+                ui.border([bx, by, bw, bh], bh / 2.0, 1.0 * k, [1.0, 1.0, 1.0, 0.2]);
+                ui.text(fonts, msg, bx + 14.0 * k, by + 8.0 * k, 15.0, [1.0; 4], f32::MAX);
+            } else {
+                self.status = None;
+            }
+        }
+
+        // Popup context menu on top of everything.
+        let mut menu_act = None;
+        if let Some((pos, row)) = self.menu {
+            ui.layer = ui::OVER;
+            let liked = self.tracks.get(row).is_some_and(|t| self.likes.contains(&t.video_id));
+            let like_label = if liked { "إلغاء الإعجاب" } else { "إعجاب ♥" };
+            let items = ["تشغيل الآن", "تشغيل تالي (انتظار)", "بدء راديو 📻", like_label, "صفحة الفنان", "صفحة الألبوم", "تنزيل للأوفلاين", "نسخ الاسم"];
+            if let Some(choice) = ui.menu(fonts, pos, [sw, sh], &items) {
+                menu_act = Some((choice, row));
+                self.menu = None;
+            } else if ui.pressed {
+                self.menu = None;
+            }
+        }
+        let atlas_full = ui.atlas_full;
         ui.consumed();
         self.ui = Some(ui);
         self.fonts = Some(font_system);
+        if let Some((choice, row)) = menu_act {
+            match choice {
+                0 => self.activate_row(row),
+                1 => {
+                    self.queue.push(row);
+                    self.title();
+                }
+                2 => {
+                    if let Some(t) = self.tracks.get(row).cloned() {
+                        self.start_radio(t);
+                    }
+                }
+                3 => {
+                    if let Some(t) = self.tracks.get(row).cloned() {
+                        self.toggle_like(t);
+                    }
+                }
+                4 => {
+                    if let Some(t) = self.tracks.get(row).cloned() {
+                        self.open_artist(t);
+                    }
+                }
+                5 => {
+                    if let Some(t) = self.tracks.get(row).cloned() {
+                        if let Some(aid) = t.album_id {
+                            let label = if t.album.is_empty() { t.title } else { t.album };
+                            self.open_album(label, aid);
+                        } else {
+                            self.toast("ماكو معرّف ألبوم لهالأغنية");
+                        }
+                    }
+                }
+                6 => {
+                    if let Some(t) = self.tracks.get(row).cloned() {
+                        self.download_track(t);
+                    }
+                }
+                7 => {
+                    let names = self.names();
+                    if let Some(name) = names.get(row) {
+                        ui::copy_text(name);
+                        self.toast("اننسخ الاسم");
+                    }
+                }
+                _ => {}
+            }
+        }
         match act {
             Some(0) => self.skip(-1),
             Some(1) => self.toggle(),
-            Some(_) => self.next(),
-            None => {}
+            Some(2) => self.next(),
+            Some(3) => {
+                if let Some(t) = self.tracks.get(self.song).cloned() {
+                    self.toggle_like(t);
+                }
+            }
+            Some(4) => {
+                self.shuffle = !self.shuffle;
+                self.toast(if self.shuffle { "الخلط: شغال" } else { "الخلط: طافي" });
+            }
+            Some(5) => {
+                self.repeat = self.repeat.next();
+                self.toast(self.repeat.label());
+            }
+            Some(6) => {
+                if let Some(t) = self.tracks.get(self.song).cloned() {
+                    self.download_track(t);
+                }
+            }
+            _ => {}
         }
         if let Some(s) = shelf {
             self.open_shelf(s);
@@ -696,7 +1301,7 @@ impl App {
             self.theme_moved = false;
             self.save_theme();
         }
-        if self.page_in.moving(0.0)
+        if (self.page_in.moving(0.0) || atlas_full)
             && let Some(g) = &self.gpu
         {
             g.window.request_redraw();
@@ -705,19 +1310,28 @@ impl App {
 
     /// The songs, one row each: the one playing lit, the one under the pointer a little.
     fn songs_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sh: f32, k: f32) {
-        // The shelves, above the list (in the side list when expressive).
+        // The shelves, above the list (in the side list when expressive), or a back header
+        // when viewing an artist/album/playlist page.
         let mut x = 48.0 * k;
-        let shelves = if self.style == EXPRESSIVE { &[][..] } else { &Shelf::ALL[..] };
-        for &shelf in shelves {
-            let w = ui.measure(fonts, shelf.name(), 15.0)[0] + 24.0 * k;
-            let r = [x, 62.0 * k, w, 32.0 * k];
-            if self.shelf == shelf {
-                ui.rect(r, self.round(r[3]), self.picked(0.16));
+        if let Some(title) = self.view_title.clone() {
+            let back_r = [x, 62.0 * k, 96.0 * k, 32.0 * k];
+            if ui.button(fonts, back_r, "← رجوع") {
+                self.open_shelf(self.shelf);
             }
-            if ui.button(fonts, r, shelf.name()) {
-                self.open_shelf(shelf);
+            ui.text(fonts, &title, x + 110.0 * k, 66.0 * k, 18.0, [1.0, 1.0, 1.0, 0.9], 460.0 * k);
+        } else {
+            let shelves = if self.style == EXPRESSIVE { &[][..] } else { &Shelf::ALL[..] };
+            for &shelf in shelves {
+                let w = ui.measure(fonts, shelf.name(), 15.0)[0] + 24.0 * k;
+                let r = [x, 62.0 * k, w, 32.0 * k];
+                if self.shelf == shelf {
+                    ui.rect(r, self.round(r[3]), self.picked(0.16));
+                }
+                if ui.button(fonts, r, shelf.name()) {
+                    self.open_shelf(shelf);
+                }
+                x += w + 8.0 * k;
             }
-            x += w + 8.0 * k;
         }
         let row = 52.0 * k;
         // The rows scroll under the shelves and the card's edge, cut there, not popping out.
@@ -768,6 +1382,9 @@ impl App {
             } else if hover == Some(i) {
                 ui.rect(r, 12.0 * k, [1.0, 1.0, 1.0, 0.07]);
             }
+            if self.kb_row == Some(i) {
+                ui.border(r, self.round(r[3]), 1.5 * k, [1.0, 1.0, 1.0, 0.55]);
+            }
             // The song's small cover at the row's start; asked for the first time it's seen.
             let mut tx = 64.0 * k;
             if let Some(t) = self.tracks.get(i) {
@@ -797,7 +1414,7 @@ impl App {
             Some((a, t)) => (t.to_string(), a.to_string()),
             None => (names[self.song % names.len()].clone(), String::new()),
         };
-        let mut centred = |ui: &mut ui::Ui, text: &str, y: f32, size: f32, a: f32| {
+        let centred = |ui: &mut ui::Ui, fonts: &mut FontSystem, text: &str, y: f32, size: f32, a: f32| {
             let w = ui.measure(fonts, text, size)[0];
             ui.text(fonts, text, ((sw - w) / 2.0).max(16.0 * k), y, size, [1.0, 1.0, 1.0, a], sw - 32.0 * k);
         };
@@ -810,17 +1427,76 @@ impl App {
         } else {
             0.0
         };
-        centred(ui, &title, 76.0 * k + top - if top > 0.0 { 48.0 * k } else { 0.0 }, 34.0, 1.0);
-        centred(ui, &artist, 124.0 * k + top - if top > 0.0 { 48.0 * k } else { 0.0 }, 20.0, 0.7);
+        centred(ui, fonts, &title, 76.0 * k + top - if top > 0.0 { 48.0 * k } else { 0.0 }, 34.0, 1.0);
+        centred(ui, fonts, &artist, 124.0 * k + top - if top > 0.0 { 48.0 * k } else { 0.0 }, 20.0, 0.7);
+        // Quick action pills on Now Playing: Like, Shuffle, Repeat, Download, Artist, Album.
+        let ctrl_y = 158.0 * k + (top - 48.0 * k).max(0.0);
+        let cur_track = self.tracks.get(self.song).cloned();
+        let is_liked = cur_track.as_ref().is_some_and(|t| self.likes.contains(&t.video_id));
+        let mut btns: Vec<(&str, bool, u8)> = vec![
+            (if is_liked { "معجبة ♥" } else { "إعجاب ♡" }, is_liked, 0),
+            (if self.shuffle { "خلط: شغال" } else { "خلط" }, self.shuffle, 1),
+            (self.repeat.label(), self.repeat != Repeat::Off, 2),
+        ];
+        if cur_track.is_some() {
+            btns.push(("راديو 📻", false, 6));
+            btns.push(("تنزيل ⬇", false, 3));
+            btns.push(("الفنان", false, 4));
+            if cur_track.as_ref().and_then(|t| t.album_id.as_ref()).is_some() {
+                btns.push(("الألبوم", false, 5));
+            }
+        }
+        let widths: Vec<f32> = btns.iter().map(|(l, _, _)| ui.measure(fonts, l, 14.0)[0] + 22.0 * k).collect();
+        let total_w: f32 = widths.iter().sum::<f32>() + (btns.len().saturating_sub(1) as f32) * 8.0 * k;
+        let mut bx = ((sw - total_w) / 2.0).max(16.0 * k);
+        let mut clicked_act = None;
+        for ((label, on, code), w) in btns.into_iter().zip(widths) {
+            let r = [bx, ctrl_y, w, 30.0 * k];
+            if on {
+                ui.rect(r, self.round(r[3]), self.picked(0.24));
+            }
+            if ui.button(fonts, r, label) {
+                clicked_act = Some(code);
+            }
+            bx += w + 8.0 * k;
+        }
+        if let Some(code) = clicked_act {
+            match code {
+                0 => if let Some(t) = cur_track.clone() { self.toggle_like(t); },
+                1 => { self.shuffle = !self.shuffle; self.toast(if self.shuffle { "الخلط: شغال" } else { "الخلط: طافي" }); }
+                2 => { self.repeat = self.repeat.next(); self.toast(self.repeat.label()); }
+                3 => if let Some(t) = cur_track.clone() { self.download_track(t); },
+                4 => if let Some(t) = cur_track.clone() { self.open_artist(t); },
+                5 => if let Some(t) = cur_track.clone() && let Some(aid) = t.album_id {
+                    let lbl = if t.album.is_empty() { t.title } else { t.album };
+                    self.open_album(lbl, aid);
+                },
+                6 => if let Some(t) = cur_track.clone() { self.start_radio(t); },
+                _ => {}
+            }
+        }
+        // Interactive seek bar + timestamps.
+        let seek_y = ctrl_y + 40.0 * k;
+        let seek_w = (sw - 180.0 * k).clamp(180.0 * k, 520.0 * k);
+        let seek_x = (sw - seek_w) / 2.0;
+        let mut frac = (self.at / self.length()).clamp(0.0, 1.0);
+        if ui.slider(SEEK_BAR, [seek_x, seek_y, seek_w, 24.0 * k], &mut frac) {
+            self.seek_to(frac);
+        }
+        let elapsed_s = rymplayer::fmt_time(self.at);
+        let total_s = rymplayer::fmt_time(self.length());
+        ui.text(fonts, &elapsed_s, seek_x - 48.0 * k, seek_y + 3.0 * k, 13.0, [1.0, 1.0, 1.0, 0.7], 44.0 * k);
+        ui.text(fonts, &total_s, seek_x + seek_w + 10.0 * k, seek_y + 3.0 * k, 13.0, [1.0, 1.0, 1.0, 0.7], 54.0 * k);
+
         if self.lyrics.is_empty() {
-            centred(ui, "ماكو كلمات متزامنة لهالأغنية", (sh * 0.45).max(top + 120.0 * k), 22.0, 0.6);
+            centred(ui, fonts, "ماكو كلمات متزامنة لهالأغنية", (sh * 0.56).max(seek_y + 44.0 * k), 22.0, 0.6);
             return;
         }
         let now = self.lyrics.iter().rposition(|(t, _)| *t <= self.at);
         let line = 48.0 * k;
-        // The lyrics start under the name (and the cover, when it's shown).
-        let first = 170.0 * k + (top - 48.0 * k).max(0.0);
-        let middle = (sh * 0.5).max(first + 2.0 * line);
+        // The lyrics start under the controls and seek bar.
+        let first = seek_y + 38.0 * k;
+        let middle = (sh * 0.62).max(first + 2.0 * line);
         for (i, (_, text)) in self.lyrics.iter().enumerate() {
             let off = i as f32 - now.map_or(-1.0, |n| n as f32);
             let y = middle + off * line;
@@ -828,7 +1504,7 @@ impl App {
                 continue;
             }
             let lit = Some(i) == now;
-            centred(ui, text, y, if lit { 30.0 } else { 24.0 }, if lit { 1.0 } else { 0.4 });
+            centred(ui, fonts, text, y, if lit { 30.0 } else { 24.0 }, if lit { 1.0 } else { 0.4 });
         }
     }
 
@@ -962,9 +1638,40 @@ impl App {
                 *act = Some(i as u8);
             }
         }
-        // The progress under the buttons.
+        // Extra transport buttons on the right of Expressive bar: Shuffle, Repeat, Like, Download.
+        let liked_now = self.tracks.get(self.song).is_some_and(|t| self.likes.contains(&t.video_id));
+        let repeat_icon = if self.repeat == Repeat::One { icons::REPEAT_ONE } else { icons::REPEAT };
+        let extras = [
+            (4u8, icons::SHUFFLE, self.shuffle),
+            (5u8, repeat_icon, self.repeat != Repeat::Off),
+            (3u8, if liked_now { icons::LIKED } else { icons::HEART_OUTLINE }, liked_now),
+            (6u8, icons::DOWNLOAD, false),
+        ];
+        let mut ex = bar[0] + bar[2] - 18.0 * k - (extras.len() as f32 * 44.0 * k);
+        for (code, icon, active) in extras {
+            let eb = [ex, cy - 18.0 * k, 36.0 * k, 36.0 * k];
+            ui.claim(eb);
+            if active {
+                ui.rect(eb, 18.0 * k, rgba(r.secondary_container, 1.0));
+            } else if ui.hovered(eb) {
+                ui.rect(eb, 18.0 * k, rgba(r.on_surface, 0.1));
+            }
+            let ic = rgba(if active { r.primary } else { r.on_surface_variant }, 1.0);
+            ui.icon(icon, [eb[0] + 8.0 * k, eb[1] + 8.0 * k, 20.0 * k, 20.0 * k], ic);
+            if ui.hovered(eb) && ui.pressed {
+                *act = Some(code);
+            }
+            ex += 44.0 * k;
+        }
+        // Interactive progress bar under the buttons (click to seek).
         let lw = (560.0 * k).min(sw - 2.0 * tw - 4.0 * gap);
         let line = [cx - lw / 2.0, bar[1] + bar_h - 14.0 * k, lw, 4.0 * k];
+        let hit = [line[0], line[1] - 8.0 * k, line[2], 20.0 * k];
+        ui.claim(hit);
+        if ui.hovered(hit) && ui.down {
+            let frac = ((ui.mouse[0] - line[0]) / line[2]).clamp(0.0, 1.0);
+            self.seek_to(frac);
+        }
         ui.rect(line, 2.0 * k, rgba(r.surface_container_highest, 1.0));
         let done = (self.at / self.length()).clamp(0.0, 1.0);
         ui.rect([line[0], line[1], line[2] * done, line[3]], 2.0 * k, rgba(r.primary, 1.0));
@@ -988,11 +1695,140 @@ impl App {
         if self.style == EXPRESSIVE { h / 2.0 } else { h * 0.3 }
     }
 
-    /// The glass's look: the style, and sliders for blur, bend and dispersion.
-    fn settings_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, k: f32) {
+    /// Full settings: account sign-in, audio speed/EQ/reverb, and glass/style look.
+    fn settings_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sh: f32, k: f32) {
         let x = 64.0 * k;
-        let mut y = LIST_TOP * k + 12.0 * k;
-        ui.text(fonts, "الستايل", x, y, 20.0, [1.0, 1.0, 1.0, 0.7], f32::MAX);
+        let max_s = (920.0 * k - (sh - LIST_TOP * k)).max(0.0);
+        self.settings_scroll = self.settings_scroll.clamp(0.0, max_s);
+        let mut y = LIST_TOP * k + 8.0 * k - self.settings_scroll;
+
+        // 1. Account / Sign-in section.
+        ui.text(fonts, "الحساب (YouTube Music)", x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
+        y += 34.0 * k;
+        let signed_in = rymplayer::secret::has_cookie();
+        let status_txt = if self.signing_in {
+            "جاي يسجّل دخول…"
+        } else if signed_in {
+            "مسجّل دخول ✓ (الرئيسية وقوائمي والإعجابات شغالة)"
+        } else {
+            "وضع الضيف (سجّل دخول حتى تفتح الرئيسية وقوائمك)"
+        };
+        ui.text(fonts, status_txt, x, y, 15.0, [1.0, 1.0, 1.0, 0.7], f32::MAX);
+        y += 30.0 * k;
+        if signed_in {
+            if ui.button(fonts, [x, y, 150.0 * k, 34.0 * k], "تسجيل الخروج") {
+                rymplayer::secret::forget_cookie();
+                self.toast("تم تسجيل الخروج");
+            }
+        } else if ui.button(fonts, [x, y, 220.0 * k, 34.0 * k], "تسجيل الدخول بيوتيوب ميوزك") {
+            self.start_sign_in();
+        }
+        // Discord RPC, Auto-Radio, Desktop Glass toggles + Last.fm status.
+        y += 46.0 * k;
+        let mut tx = x;
+        let toggles = [
+            (if self.config.discord { "Discord RPC: شغال" } else { "Discord RPC: طافي" }, self.config.discord, 0u8),
+            (if self.auto_radio { "راديو تلقائي: شغال" } else { "راديو تلقائي: طافي" }, self.auto_radio, 1u8),
+            (if self.desktop_glass { "زجاج على سطح المكتب: شغال" } else { "زجاج على سطح المكتب: طافي" }, self.desktop_glass, 2u8),
+        ];
+        for (lbl, on, code) in toggles {
+            let w = ui.measure(fonts, lbl, 14.0)[0] + 24.0 * k;
+            let r = [tx, y, w, 32.0 * k];
+            if on {
+                ui.rect(r, self.round(r[3]), self.picked(0.22));
+            }
+            if ui.button(fonts, r, lbl) {
+                match code {
+                    0 => {
+                        self.config.discord = !self.config.discord;
+                        self.config.save();
+                        if !self.config.discord {
+                            rymplayer::discord::show(&self.config.discord_app_id, rymplayer::discord::Show::Off);
+                        } else {
+                            self.media_told = None;
+                        }
+                    }
+                    1 => self.auto_radio = !self.auto_radio,
+                    2 => {
+                        self.desktop_glass = !self.desktop_glass;
+                        if let Some(tb) = &self.taskbar {
+                            tb.set_backdrop(self.desktop_glass);
+                        }
+                        self.save_theme();
+                    }
+                    _ => {}
+                }
+            }
+            tx += w + 8.0 * k;
+        }
+        if !self.config.lastfm_session.is_empty() {
+            y += 40.0 * k;
+            let lfm = format!("Last.fm متصل ✓ (@{})", self.config.lastfm_user);
+            ui.text(fonts, &lfm, x, y, 14.0, [1.0, 1.0, 1.0, 0.7], f32::MAX);
+        }
+        y += 48.0 * k;
+
+        // 2. Audio settings: Speed, Modes, EQ presets, Reverb (synced live with RyM Config).
+        ui.text(fonts, "الصوت والمعادل (EQ)", x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
+        y += 34.0 * k;
+        let mut mx = x;
+        for (name, spd, pitch, rev) in rymplayer::fx::MODES {
+            let w = ui.measure(fonts, name, 14.0)[0] + 24.0 * k;
+            let active = (self.config.speed - spd).abs() < 0.02 && (self.config.reverb - rev).abs() < 0.05;
+            if active {
+                ui.rect([mx, y, w, 32.0 * k], self.round(32.0 * k), self.picked(0.2));
+            }
+            if ui.button(fonts, [mx, y, w, 32.0 * k], name) {
+                self.config.speed = spd;
+                self.config.pitch = pitch;
+                self.config.reverb = rev;
+                if let Some(a) = &self.audio {
+                    a.set_speed(spd);
+                }
+                rymplayer::fx::set(self.config.fx());
+                self.config.save();
+            }
+            mx += w + 8.0 * k;
+        }
+        y += 44.0 * k;
+        let speed_lbl = format!("السرعة  {:.2}x", self.config.speed);
+        ui.text(fonts, &speed_lbl, x, y, 16.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
+        let mut sv = ((self.config.speed - 0.5) / 1.5).clamp(0.0, 1.0);
+        if ui.slider(SPEED_SLIDER, [x, y + 26.0 * k, 360.0 * k, 26.0 * k], &mut sv) {
+            self.config.speed = 0.5 + sv * 1.5;
+            if let Some(a) = &self.audio {
+                a.set_speed(self.config.speed);
+            }
+            self.config.save();
+        }
+        y += 64.0 * k;
+
+        let mut ex = x;
+        for (i, (name, _)) in rymplayer::fx::PRESETS.iter().take(5).enumerate() {
+            let w = ui.measure(fonts, name, 14.0)[0] + 24.0 * k;
+            if self.config.eq_preset == i {
+                ui.rect([ex, y, w, 32.0 * k], self.round(32.0 * k), self.picked(0.2));
+            }
+            if ui.button(fonts, [ex, y, w, 32.0 * k], name) {
+                self.config.eq_preset = i;
+                rymplayer::fx::set(self.config.fx());
+                self.config.save();
+            }
+            ex += w + 8.0 * k;
+        }
+        y += 44.0 * k;
+        let rev_lbl = format!("الصدى (Reverb)  {:.0}%", self.config.reverb * 100.0);
+        ui.text(fonts, &rev_lbl, x, y, 16.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
+        let mut rv = self.config.reverb.clamp(0.0, 1.0);
+        if ui.slider(REVERB_SLIDER, [x, y + 26.0 * k, 360.0 * k, 26.0 * k], &mut rv) {
+            self.config.reverb = rv;
+            rymplayer::fx::set(self.config.fx());
+            self.config.save();
+        }
+        y += 68.0 * k;
+
+        // 3. Visual style & glass settings.
+        ui.text(fonts, "الستايل والزجاج", x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
         y += 36.0 * k;
         let mut bx = x;
         for (i, name) in STYLES.iter().enumerate() {
@@ -1001,19 +1837,23 @@ impl App {
                 ui.rect([bx, y, w, 34.0 * k], self.round(34.0 * k), self.picked(0.2));
             }
             if ui.button(fonts, [bx, y, w, 34.0 * k], name) {
+                let was_expressive = self.style == EXPRESSIVE;
                 self.style = i;
+                if was_expressive && self.style != EXPRESSIVE {
+                    self.line = None;
+                }
                 self.save_theme();
                 self.title();
             }
             bx += w + 10.0 * k;
         }
-        y += 64.0 * k;
+        y += 56.0 * k;
         let rows: [(&str, u64, f32, f32); 3] = [("البلر", 10, self.blur, 40.0), ("الانكسار", 11, self.bend, 120.0), ("تشتيت الألوان", 12, self.disp, 0.5)];
         for (label, id, value, max) in rows {
             let shown = if max < 1.0 { format!("{label}  {value:.2}") } else { format!("{label}  {value:.0}") };
-            ui.text(fonts, &shown, x, y, 18.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
+            ui.text(fonts, &shown, x, y, 16.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
             let mut v = value / max;
-            if ui.slider(id, [x, y + 30.0 * k, 360.0 * k, 28.0 * k], &mut v) {
+            if ui.slider(id, [x, y + 26.0 * k, 360.0 * k, 26.0 * k], &mut v) {
                 match id {
                     10 => self.blur = v * max,
                     11 => self.bend = v * max,
@@ -1022,9 +1862,9 @@ impl App {
                 self.theme_moved = true;
                 self.title();
             }
-            y += 80.0 * k;
+            y += 66.0 * k;
         }
-        ui.text(fonts, "كلشي هنا ينحفظ بملف الثيم engine-theme.toml", x, y, 15.0, [1.0, 1.0, 1.0, 0.5], f32::MAX);
+        ui.text(fonts, "إعدادات الصوت تنحفظ بـ RyM، والزجاج بملف engine-theme.toml", x, y, 14.0, [1.0, 1.0, 1.0, 0.5], f32::MAX);
     }
 
     /// Takes the theme file's values; unknown keys and bad numbers are left alone.
@@ -1040,6 +1880,12 @@ impl App {
                 ("panel_y", Some(v)) => self.rect[1] = v.clamp(-10000.0, 10000.0),
                 ("window_width", Some(v)) => self.window_size[0] = v.clamp(400.0, 8000.0),
                 ("window_height", Some(v)) => self.window_size[1] = v.clamp(300.0, 8000.0),
+                ("desktop_glass", _) => {
+                    self.desktop_glass = value == "true";
+                    if let Some(tb) = &self.taskbar {
+                        tb.set_backdrop(self.desktop_glass);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1050,12 +1896,13 @@ impl App {
 
     fn save_theme(&mut self) {
         let text = format!(
-            "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n# the window's size when it was last closed\nwindow_width = {}\nwindow_height = {}\n",
+            "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\ndesktop_glass = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n# the window's size when it was last closed\nwindow_width = {}\nwindow_height = {}\n",
             STYLES.join(", "),
             STYLES[self.style],
             self.blur,
             self.bend,
             self.disp,
+            self.desktop_glass,
             self.rect[0],
             self.rect[1],
             self.window_size[0],
@@ -1075,8 +1922,10 @@ impl App {
         let [x, y, w, h] = self.rect;
         let on_panel = self.style != EXPRESSIVE && self.mouse[0] >= x && self.mouse[1] >= y && self.mouse[0] <= x + w && self.mouse[1] <= y + h;
         let [mx, my] = [self.mouse[0] - self.content_off[0], self.mouse[1] - self.content_off[1]];
+        let in_clip = my >= (LIST_TOP - 6.0) * k && self.mouse[1] <= self.page_rect[1] + self.page_rect[3];
         let row = ((my - LIST_TOP * k + self.scroll) / (52.0 * k)).floor();
-        (!on_panel && mx >= 60.0 && mx <= 60.0 + 520.0 * k && row >= 0.0 && (row as usize) < self.tracks.len()).then_some(row as usize)
+        let count = self.list_len();
+        (!on_panel && in_clip && mx >= 48.0 * k && mx <= (48.0 + 544.0) * k && row >= 0.0 && (row as usize) < count).then_some(row as usize)
     }
 
     /// Play or pause.
@@ -1100,12 +1949,23 @@ impl App {
             _ => None,
         };
         let config = souvlaki::PlatformConfig { display_name: "RyM Engine", dbus_name: "rym_engine", hwnd };
+        if let Some(h) = hwnd {
+            let wake = self.wake.clone();
+            self.taskbar = win::Taskbar::new(h, move |btn| {
+                if let Some(w) = &wake {
+                    let _ = w.send_event(UserEvent::Taskbar(btn));
+                }
+            });
+            if let Some(tb) = &self.taskbar {
+                tb.set_backdrop(self.desktop_glass);
+            }
+        }
         let Ok(mut controls) = souvlaki::MediaControls::new(config) else { return };
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         let attached = controls.attach(move |e| {
             let _ = tx.send(Got::Media(e));
             if let Some(w) = &wake {
-                let _ = w.send_event(());
+                let _ = w.send_event(UserEvent::Wake);
             }
         });
         if attached.is_ok() {
@@ -1113,20 +1973,65 @@ impl App {
         }
     }
 
-    /// Tells Windows' media overlay the song and whether it plays, when either changed.
+    /// Tells Windows' media overlay, Discord Rich Presence, Last.fm, and Taskbar about playback.
     fn tell_media(&mut self) {
+        let len = self.length();
+        if let Some(tb) = &mut self.taskbar {
+            tb.update(self.playing, (self.at / len).clamp(0.0, 1.0));
+        }
+        // Last.fm scrobble once the track has played long enough.
+        if self.playing
+            && !self.scrobble_state.1
+            && !self.config.lastfm_session.is_empty()
+            && rymplayer::lastfm::counts(self.at, len)
+            && let Some(t) = self.tracks.get(self.song).cloned()
+        {
+            self.scrobble_state.1 = true;
+            let (key, secret, session) = (self.config.lastfm_key.clone(), self.config.lastfm_secret.clone(), self.config.lastfm_session.clone());
+            let s = rymplayer::lastfm::Scrobble { artist: t.artist, title: t.title, album: t.album, duration: len as u32, started: self.scrobble_state.0 };
+            self.rt.spawn(async move {
+                let _ = rymplayer::lastfm::scrobble(s, key, secret, session).await;
+            });
+        }
         let now = (self.ticket, self.playing);
         if self.media_told == Some(now) {
             return;
         }
         self.media_told = Some(now);
-        let t = self.tracks.get(self.song);
-        let cover = t.and_then(|t| t.thumb.as_deref()).map(|u| rymplayer::api::thumb_sized(u, 544));
-        let length = std::time::Duration::try_from_secs_f32(self.length()).ok();
+        let t = self.tracks.get(self.song).cloned();
+        let cover = t.as_ref().and_then(|t| t.thumb.as_deref()).map(|u| rymplayer::api::thumb_sized(u, 544));
+        // Discord Rich Presence.
+        if self.config.discord {
+            let show = match &t {
+                Some(tr) => rymplayer::discord::Show::Song {
+                    video_id: tr.video_id.clone(),
+                    title: tr.title.clone(),
+                    artist: tr.artist.clone(),
+                    cover: cover.clone(),
+                    at: self.at,
+                    length: len,
+                    paused: !self.playing,
+                },
+                None => rymplayer::discord::Show::Nothing,
+            };
+            rymplayer::discord::show(&self.config.discord_app_id, show);
+        }
+        // Last.fm Now Playing.
+        if self.playing
+            && !self.config.lastfm_session.is_empty()
+            && let Some(tr) = t.clone()
+        {
+            let (key, secret, session) = (self.config.lastfm_key.clone(), self.config.lastfm_secret.clone(), self.config.lastfm_session.clone());
+            let s = rymplayer::lastfm::Scrobble { artist: tr.artist, title: tr.title, album: tr.album, duration: len as u32, started: self.scrobble_state.0 };
+            self.rt.spawn(async move {
+                let _ = rymplayer::lastfm::now_playing(s, key, secret, session).await;
+            });
+        }
+        let length = std::time::Duration::try_from_secs_f32(len).ok();
         let Some(m) = &mut self.media else { return };
         let _ = m.set_metadata(souvlaki::MediaMetadata {
-            title: t.map(|t| t.title.as_str()),
-            artist: t.map(|t| t.artist.as_str()),
+            title: t.as_ref().map(|t| t.title.as_str()),
+            artist: t.as_ref().map(|t| t.artist.as_str()),
             album: None,
             cover_url: cover.as_deref(),
             duration: length,
@@ -1153,6 +2058,96 @@ impl App {
         (bar, [[cx - gap, cy], [cx, cy], [cx + gap, cy]], 52.0 * k)
     }
 
+    /// Width of the active progress bar, in physical pixels.
+    fn progress_width(&self, g: &Gpu) -> f32 {
+        if self.style == EXPRESSIVE {
+            let (sw, k) = (g.config.width as f32, g.window.scale_factor() as f32);
+            let gap = 12.0 * k;
+            let tw = (sw - 2.0 * gap) * 0.3;
+            (560.0 * k).min(sw - 2.0 * tw - 4.0 * gap).max(1.0)
+        } else {
+            self.bar(g).0[2].max(1.0)
+        }
+    }
+
+    /// Builds the AccessKit accessibility tree for screen readers (called only when active).
+    fn a11y_tree(&self) -> accesskit::TreeUpdate {
+        let names = self.names();
+        let now_song = names.get(self.song % names.len().max(1)).map_or("", String::as_str);
+        let lyric = self.line.and_then(|i| self.lyrics.get(i)).map_or("", |(_, l)| l.as_str());
+        let now_label = if lyric.is_empty() { now_song.to_string() } else { format!("{now_song} — {lyric}") };
+        let search_focused = self.ui.as_ref().is_some_and(|u| u.focus == Some(SEARCH));
+        build_a11y_tree(self.page, self.shelf, self.playing, &self.query, &now_label, &names, search_focused, self.kb_row)
+    }
+
+    /// Handles an accessibility action requested by a screen reader.
+    fn handle_a11y_action(&mut self, req: accesskit::ActionRequest) {
+        use accesskit::Action;
+        let id = req.target_node;
+        match req.action {
+            Action::Click => {
+                if id == a11y::PREV {
+                    self.skip(-1);
+                } else if id == a11y::PLAY {
+                    self.toggle();
+                } else if id == a11y::NEXT {
+                    self.next();
+                } else if id == a11y::SEARCH {
+                    if let Some(ui) = &mut self.ui {
+                        ui.focus = Some(SEARCH);
+                        ui.caret = self.query.len();
+                        ui.anchor = self.query.len();
+                    }
+                } else if id.0 >= a11y::PAGE_BASE && id.0 < a11y::PAGE_BASE + Page::ALL.len() as u64 {
+                    let target = Page::ALL[(id.0 - a11y::PAGE_BASE) as usize];
+                    if self.page != target {
+                        self.page = target;
+                        self.page_in = Spring { x: 1.0, v: 0.0 };
+                    }
+                } else if id.0 >= a11y::SHELF_BASE && id.0 < a11y::SHELF_BASE + Shelf::ALL.len() as u64 {
+                    let s = Shelf::ALL[(id.0 - a11y::SHELF_BASE) as usize];
+                    self.page = Page::Songs;
+                    self.open_shelf(s);
+                } else if id.0 >= a11y::SONG_BASE {
+                    let row = (id.0 - a11y::SONG_BASE) as usize;
+                    if row < self.list_len() {
+                        self.playing = true;
+                        self.skip(row as isize - self.song as isize);
+                    }
+                }
+            }
+            Action::Focus => {
+                if id == a11y::SEARCH {
+                    if let Some(ui) = &mut self.ui {
+                        ui.focus = Some(SEARCH);
+                        ui.caret = self.query.len();
+                        ui.anchor = self.query.len();
+                    }
+                } else if id.0 >= a11y::SONG_BASE {
+                    let row = (id.0 - a11y::SONG_BASE) as usize;
+                    if row < self.list_len() {
+                        self.kb_row = Some(row);
+                    }
+                }
+            }
+            Action::SetValue => {
+                if id == a11y::SEARCH
+                    && let Some(accesskit::ActionData::Value(val)) = req.data
+                {
+                    self.query = val.into();
+                    if let Some(ui) = &mut self.ui {
+                        ui.caret = self.query.len();
+                        ui.anchor = self.query.len();
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let Some(g) = &self.gpu {
+            g.window.request_redraw();
+        }
+    }
+
     fn button_at(&self, g: &Gpu) -> Option<usize> {
         if self.style == EXPRESSIVE {
             return None;
@@ -1176,9 +2171,112 @@ fn theme_values(text: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
+/// Builds an AccessKit tree update from the current UI state (pure & testable).
+#[allow(clippy::too_many_arguments)]
+fn build_a11y_tree(
+    page: Page,
+    shelf: Shelf,
+    playing: bool,
+    query: &str,
+    now_label: &str,
+    songs: &[String],
+    search_focused: bool,
+    kb_row: Option<usize>,
+) -> accesskit::TreeUpdate {
+    use accesskit::{Action, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+    let mut nodes = Vec::new();
+    let mut root_children = Vec::new();
+
+    // Page tabs.
+    for (i, p) in Page::ALL.iter().enumerate() {
+        let id = NodeId(a11y::PAGE_BASE + i as u64);
+        let mut n = Node::new(Role::Tab);
+        n.set_label(p.name());
+        n.set_selected(page == *p);
+        n.add_action(Action::Click);
+        nodes.push((id, n));
+        root_children.push(id);
+    }
+
+    // Library shelves.
+    for (i, s) in Shelf::ALL.iter().enumerate() {
+        let id = NodeId(a11y::SHELF_BASE + i as u64);
+        let mut n = Node::new(Role::Button);
+        n.set_label(s.name());
+        n.set_selected(page == Page::Songs && shelf == *s);
+        n.add_action(Action::Click);
+        nodes.push((id, n));
+        root_children.push(id);
+    }
+
+    // Search box.
+    let mut search = Node::new(Role::TextInput);
+    search.set_label("ابحث بيوتيوب ميوزك");
+    search.set_value(query);
+    search.add_action(Action::Focus);
+    search.add_action(Action::Click);
+    search.add_action(Action::SetValue);
+    nodes.push((a11y::SEARCH, search));
+    root_children.push(a11y::SEARCH);
+
+    // Playback controls + now playing status.
+    let mut now = Node::new(Role::Label);
+    now.set_label(now_label);
+    nodes.push((a11y::NOW, now));
+    root_children.push(a11y::NOW);
+
+    for (id, label) in [
+        (a11y::PREV, "السابق"),
+        (a11y::PLAY, if playing { "إيقاف مؤقت" } else { "تشغيل" }),
+        (a11y::NEXT, "التالي"),
+    ] {
+        let mut btn = Node::new(Role::Button);
+        btn.set_label(label);
+        btn.add_action(Action::Click);
+        nodes.push((id, btn));
+        root_children.push(id);
+    }
+
+    // Song rows (capped at 100 to keep updates fast).
+    if page == Page::Songs {
+        for (i, name) in songs.iter().take(100).enumerate() {
+            let id = NodeId(a11y::SONG_BASE + i as u64);
+            let mut item = Node::new(Role::ListItem);
+            item.set_label(name.as_str());
+            item.add_action(Action::Click);
+            item.add_action(Action::Focus);
+            nodes.push((id, item));
+            root_children.push(id);
+        }
+    }
+
+    let mut root = Node::new(Role::Window);
+    root.set_label("RyM Engine");
+    root.set_children(root_children);
+    nodes.push((a11y::ROOT, root));
+
+    let focus = if search_focused {
+        a11y::SEARCH
+    } else if page == Page::Songs
+        && let Some(row) = kb_row
+        && row < songs.len().min(100)
+    {
+        NodeId(a11y::SONG_BASE + row as u64)
+    } else {
+        a11y::ROOT
+    };
+
+    TreeUpdate {
+        nodes,
+        tree: Some(TreeInfo::new(a11y::ROOT)),
+        tree_id: TreeId::ROOT,
+        focus,
+    }
+}
+
 /// Looks at the theme file once a second and sends its text when it changed (a file's date is
 /// one quick look, so this costs nothing while idle).
-fn watch_theme(tx: mpsc::Sender<Got>, wake: winit::event_loop::EventLoopProxy<()>) {
+fn watch_theme(tx: mpsc::Sender<Got>, wake: winit::event_loop::EventLoopProxy<UserEvent>) {
     std::thread::spawn(move || {
         let mut seen = None;
         loop {
@@ -1186,7 +2284,7 @@ fn watch_theme(tx: mpsc::Sender<Got>, wake: winit::event_loop::EventLoopProxy<()
             if at.is_some() && at != seen {
                 seen = at;
                 if let Ok(text) = std::fs::read_to_string(theme_path()) {
-                    if tx.send(Got::Theme(text)).is_err() || wake.send_event(()).is_err() {
+                    if tx.send(Got::Theme(text)).is_err() || wake.send_event(UserEvent::Wake).is_err() {
                         return;
                     }
                 }
@@ -1196,11 +2294,32 @@ fn watch_theme(tx: mpsc::Sender<Got>, wake: winit::event_loop::EventLoopProxy<()
     });
 }
 
-impl ApplicationHandler for App {
-    // The theme watcher woke the app: `draw` takes the new theme.
-    fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
-        if let Some(g) = &self.gpu {
-            g.window.request_redraw();
+impl ApplicationHandler<UserEvent> for App {
+    fn user_event(&mut self, _: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            UserEvent::Wake => {
+                if let Some(g) = &self.gpu {
+                    g.window.request_redraw();
+                }
+            }
+            UserEvent::Taskbar(btn) => match btn {
+                0 => self.skip(-1),
+                1 => self.toggle(),
+                2 => self.next(),
+                _ => {}
+            },
+            UserEvent::AccessKit(e) => match e.window_event {
+                accesskit_winit::WindowEvent::InitialTreeRequested => {
+                    if let Some(mut ak) = self.accesskit.take() {
+                        ak.update_if_active(|| self.a11y_tree());
+                        self.accesskit = Some(ak);
+                    }
+                }
+                accesskit_winit::WindowEvent::ActionRequested(req) => {
+                    self.handle_a11y_action(req);
+                }
+                accesskit_winit::WindowEvent::AccessibilityDeactivated => {}
+            },
         }
     }
 
@@ -1208,25 +2327,72 @@ impl ApplicationHandler for App {
         if self.gpu.is_some() {
             return;
         }
-        let window = Arc::new(el.create_window(Window::default_attributes().with_title("RyM Engine").with_inner_size(winit::dpi::LogicalSize::new(self.window_size[0], self.window_size[1]))).unwrap());
+        // Create initially hidden so AccessKit can attach before the window is shown.
+        let window = Arc::new(
+            el.create_window(
+                Window::default_attributes()
+                    .with_title("RyM Engine")
+                    .with_visible(false)
+                    .with_transparent(true)
+                    .with_inner_size(winit::dpi::LogicalSize::new(self.window_size[0], self.window_size[1])),
+            )
+            .unwrap(),
+        );
+        if let Some(proxy) = self.wake.clone() {
+            self.accesskit = Some(accesskit_winit::Adapter::with_event_loop_proxy(el, &window, proxy));
+        }
+        window.set_visible(true);
         let scale = window.scale_factor() as f32;
-        if bench().is_some() {
+        if self.bench.is_some() {
             window.set_maximized(true);
         }
         // DirectX 12 on Windows: about 70 MB less RAM than Vulkan on the same card.
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        if cfg!(windows) {
-            desc.backends = wgpu::Backends::DX12;
-        }
-        let instance = wgpu::Instance::new(desc.with_env());
-        let surface = instance.create_surface(window.clone()).unwrap();
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() })).expect("no graphics adapter");
+        // Falls back to a software adapter (e.g. Microsoft WARP) if no hardware GPU is available,
+        // or when `RYM_ENGINE_SOFTWARE=1` is set.
+        let force_sw = std::env::var_os("RYM_ENGINE_SOFTWARE").is_some();
+        let make_instance = |backends| {
+            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+            desc.backends = backends;
+            wgpu::Instance::new(desc.with_env())
+        };
+        let preferred = if cfg!(windows) { wgpu::Backends::DX12 } else { wgpu::Backends::all() };
+        let instance = make_instance(preferred);
+        let mut surface = instance.create_surface(window.clone()).unwrap();
+        let pick = |inst: &wgpu::Instance, surf: &wgpu::Surface<'static>, fallback: bool| {
+            pollster::block_on(inst.request_adapter(&wgpu::RequestAdapterOptions {
+                compatible_surface: Some(surf),
+                force_fallback_adapter: fallback,
+                ..Default::default()
+            }))
+            .ok()
+        };
+        let adapter = if force_sw {
+            pick(&instance, &surface, true)
+        } else {
+            pick(&instance, &surface, false).or_else(|| pick(&instance, &surface, true))
+        };
+        let adapter = match adapter {
+            Some(a) => a,
+            None => {
+                let fallback_inst = make_instance(wgpu::Backends::all());
+                surface = fallback_inst.create_surface(window.clone()).unwrap();
+                pick(&fallback_inst, &surface, false)
+                    .or_else(|| pick(&fallback_inst, &surface, true))
+                    .expect("no graphics or software adapter")
+            }
+        };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("no graphics device");
         let size = window.inner_size();
         let mut config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).unwrap();
+        let caps = surface.get_capabilities(&adapter);
+        if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
+            config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
+        } else if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::PostMultiplied) {
+            config.alpha_mode = wgpu::CompositeAlphaMode::PostMultiplied;
+        }
         // Mailbox: a resize swaps buffers without waiting on vsync, so dragging an edge
         // stalls about half as long as with Fifo (varies run to run).
-        if surface.get_capabilities(&adapter).present_modes.contains(&wgpu::PresentMode::Mailbox) {
+        if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
             config.present_mode = wgpu::PresentMode::Mailbox;
         }
         if let Some(mhz) = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()) {
@@ -1306,7 +2472,9 @@ impl ApplicationHandler for App {
             binds: [stand_in.clone(), stand_in.clone(), stand_in],
             targets: [views[3].clone(), views[3].clone()],
             room: [0, 0],
-            resized: true,
+            desired: [config.width, config.height],
+            resize_at: None,
+            force_fit: true,
             window,
             surface,
             device,
@@ -1333,6 +2501,9 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let (Some(ak), Some(g)) = (&mut self.accesskit, &self.gpu) {
+            ak.process_event(&g.window, &event);
+        }
         if let WindowEvent::KeyboardInput { event: key, .. } = &event
             && key.state == ElementState::Pressed
         {
@@ -1352,9 +2523,8 @@ impl ApplicationHandler for App {
                 el.exit();
             }
             WindowEvent::Resized(s) => {
-                g.config.width = s.width.max(1);
-                g.config.height = s.height.max(1);
-                g.resized = true;
+                g.desired = [s.width.max(1), s.height.max(1)];
+                g.resize_at = Some(Instant::now());
                 g.window.request_redraw();
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
@@ -1369,12 +2539,12 @@ impl ApplicationHandler for App {
                 }
                 g.window.request_redraw();
             }
-            // Right-click on a song: it plays next (after the ones queued before it).
+            // Right-click on a song opens its context menu.
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
                 let k = g.window.scale_factor() as f32;
-                if let Some(row) = self.row_at(k) {
-                    self.queue.push(row);
-                    self.title();
+                self.menu = self.row_at(k).map(|row| (self.mouse, row));
+                if let Some(g) = &self.gpu {
+                    g.window.request_redraw();
                 }
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
@@ -1403,12 +2573,11 @@ impl ApplicationHandler for App {
                 let [x, y, w, h] = self.rect;
                 let [mx, my] = self.mouse;
                 let inside = self.style != EXPRESSIVE && mx >= x && my >= y && mx <= x + w && my <= y + h;
-                // A click on a song in the list (rows as `resumed` lays them out) plays it.
+                // A click on a song in the list plays it (or opens its album/playlist/mix link).
                 let k = g.window.scale_factor() as f32;
                 let row = self.row_at(k);
                 if state == ElementState::Pressed && let Some(row) = row {
-                    self.playing = true;
-                    self.skip(row as isize - self.song as isize);
+                    self.activate_row(row);
                     return;
                 }
                 // A drag ends: the panel's place is kept in the theme file.
@@ -1431,17 +2600,15 @@ impl ApplicationHandler for App {
                 } else if self.mods.control_key() {
                     self.blur = (self.blur + step * 2.0).clamp(0.0, 40.0);
                 } else if self.page == Page::Songs {
-                    let rows = if !self.playlists.is_empty() {
-                        self.playlists.len()
-                    } else if self.tracks.is_empty() {
-                        SONGS.len()
-                    } else {
-                        self.tracks.len()
-                    };
-                    let end = (rows as f32 * 52.0 * g.window.scale_factor() as f32 - 400.0).max(0.0);
+                    let k = g.window.scale_factor() as f32;
+                    let end = self.max_scroll(k);
                     self.scroll = (self.scroll - step * 60.0).clamp(0.0, end);
+                } else if self.page == Page::Settings {
+                    self.settings_scroll = (self.settings_scroll - step * 60.0).max(0.0);
                 }
-                g.window.request_redraw();
+                if let Some(g) = &self.gpu {
+                    g.window.request_redraw();
+                }
                 if self.mods.shift_key() || self.mods.control_key() {
                     self.save_theme();
                 }
@@ -1452,7 +2619,8 @@ impl ApplicationHandler for App {
         }
     }
 
-    // While a song plays, wake when the progress or the lyrics move (see `next_change`).
+    // While a song plays, wake when the progress or the lyrics move (see `next_change`),
+    // or when a debounced resize settles so the swapchain reconfigures at native resolution.
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         use winit::event_loop::ControlFlow;
         let tick = if self.loading {
@@ -1460,10 +2628,12 @@ impl ApplicationHandler for App {
         } else {
             self.playing.then(|| Instant::now() + self.next_change())
         };
-        el.set_control_flow(match (self.due, tick) {
-            (Some(a), Some(b)) => ControlFlow::WaitUntil(a.min(b)),
-            (Some(t), None) | (None, Some(t)) => ControlFlow::WaitUntil(t),
-            (None, None) => ControlFlow::Wait,
+        let settle = self.gpu.as_ref().and_then(|g| g.resize_at.map(|t| t + RESIZE_SETTLE));
+        let toast_end = self.status.as_ref().map(|(_, t)| *t + std::time::Duration::from_millis(3600));
+        let soonest = [self.due, tick, settle, toast_end].into_iter().flatten().min();
+        el.set_control_flow(match soonest {
+            Some(t) => ControlFlow::WaitUntil(t),
+            None => ControlFlow::Wait,
         });
     }
 
@@ -1479,7 +2649,7 @@ impl App {
     /// a pixel, or the next lyrics line starts. Between a 20th of a second and one second, so
     /// a laptop isn't woken ten times a second for nothing.
     fn next_change(&self) -> std::time::Duration {
-        let width = self.gpu.as_ref().map_or(1000.0, |g| self.bar(g).0[2]).max(1.0);
+        let width = self.gpu.as_ref().map_or(1000.0, |g| self.progress_width(g)).max(1.0);
         let pixel = self.length() / width;
         let line = self.lyrics.iter().find(|(t, _)| *t > self.at).map_or(f32::MAX, |(t, _)| t - self.at);
         std::time::Duration::try_from_secs_f32(pixel.min(line).clamp(0.05, 1.0)).unwrap_or(std::time::Duration::from_secs(1))
@@ -1487,9 +2657,9 @@ impl App {
 
     fn draw(&mut self) {
         let t0 = Instant::now();
-        // At most one draw per screen refresh, but never hold back a resize.
-        let resizing = self.gpu.as_ref().is_some_and(|g| g.resized);
-        if !resizing && bench().is_none() && t0 < self.last + self.gap {
+        // At most one draw per screen refresh, but never hold back a resize or settle.
+        let resizing = self.gpu.as_ref().is_some_and(|g| g.force_fit || g.resize_at.is_some());
+        if !resizing && self.bench.is_none() && t0 < self.last + self.gap {
             self.due = Some(self.last + self.gap);
             return;
         }
@@ -1575,20 +2745,47 @@ impl App {
                 Got::List(shelf, _) | Got::Playlists(shelf, _) if shelf != self.shelf => {}
                 Got::List(_, Ok(list)) if !list.is_empty() => {
                     // The song playing keeps playing, and stays in the list.
-                    let now = self.tracks.get(self.song).cloned();
                     self.queue.clear();
-                    self.tracks = list;
                     self.scroll = 0.0;
-                    self.song = match now {
-                        Some(t) => match self.tracks.iter().position(|x| x.video_id == t.video_id) {
-                            Some(i) => i,
-                            None => {
-                                self.tracks.insert(0, t);
-                                0
-                            }
-                        },
-                        None => 0,
-                    };
+                    self.kb_row = None;
+                    self.song = keep_playing(&mut self.tracks, self.song, list);
+                }
+                Got::Page(title, Ok(list)) if !list.is_empty() => {
+                    self.view_title = Some(title);
+                    self.playlists.clear();
+                    self.queue.clear();
+                    self.scroll = 0.0;
+                    self.kb_row = None;
+                    self.song = keep_playing(&mut self.tracks, self.song, list);
+                }
+                Got::Page(_, r) => {
+                    let why = r.err().map_or("فاضية".to_string(), |e| e.to_string());
+                    self.toast(why);
+                }
+                Got::Radio(title, Ok(list)) if !list.is_empty() => {
+                    self.view_title = Some(format!("راديو: {title}"));
+                    self.playlists.clear();
+                    self.queue.clear();
+                    self.scroll = 0.0;
+                    self.kb_row = None;
+                    self.tracks = list;
+                    self.playing = true;
+                    self.skip(-(self.song as isize));
+                    self.toast(format!("اشتغل الراديو 📻 ({} أغنية)", self.tracks.len()));
+                }
+                Got::Radio(_, r) => {
+                    let why = r.err().map_or("ما لقينا أغاني مشابهة".to_string(), |e| e.to_string());
+                    self.toast(why);
+                }
+                Got::Downloaded(title, Ok(_)) => self.toast(format!("انحفظت بالأوفلاين ✓ {title}")),
+                Got::Downloaded(title, Err(e)) => self.toast(format!("فشل تنزيل {title}: {e}")),
+                Got::SignedIn(Ok(_)) => {
+                    self.signing_in = false;
+                    self.toast("تم تسجيل الدخول ✓");
+                }
+                Got::SignedIn(Err(e)) => {
+                    self.signing_in = false;
+                    self.toast(format!("ما كمل تسجيل الدخول: {e}"));
                 }
                 Got::Playlists(_, Ok(p)) if !p.is_empty() => {
                     self.playlists = p;
@@ -1609,23 +2806,28 @@ impl App {
                 a.tick();
                 self.at = a.position();
                 if a.finished() {
-                    self.next();
+                    self.advance_on_end();
                 }
             }
             _ if self.playing && self.tracks.is_empty() => {
                 self.at += real;
                 if self.at >= SONG_SECS {
-                    self.next();
+                    self.advance_on_end();
                 }
             }
             _ => {}
         }
         self.follow_lyrics();
         self.tell_media();
-        if let Some(g) = &mut self.gpu
-            && g.resized
-        {
-            g.fit();
+        if let Some(g) = &mut self.gpu {
+            let settled = g.resize_at.is_some_and(|t| t.elapsed() >= RESIZE_SETTLE);
+            if g.force_fit || (settled && [g.config.width, g.config.height] != g.desired) {
+                g.config.width = g.desired[0];
+                g.config.height = g.desired[1];
+                g.fit();
+            } else if settled {
+                g.resize_at = None;
+            }
         }
         let Some(g) = &self.gpu else { return };
         let (bar, centres, size) = self.bar(g);
@@ -1636,11 +2838,16 @@ impl App {
         let k = g.window.scale_factor() as f32;
         let (sw, sh) = (g.config.width as f32, g.config.height as f32);
         self.build_ui(sw, sh, k, dt);
+        if let Some(mut ak) = self.accesskit.take() {
+            ak.update_if_active(|| self.a11y_tree());
+            self.accesskit = Some(ak);
+        }
         let Some(g) = &self.gpu else { return };
         // A place saved for a bigger window: at least 40 px of the panel stays in sight.
         self.rect[0] = self.rect[0].clamp(40.0 - self.rect[2], (sw - 40.0).max(0.0));
         self.rect[1] = self.rect[1].clamp(40.0 - self.rect[3], (sh - 40.0).max(0.0));
-        let mut u = vec![sw, sh, g.bg_size[0], g.bg_size[1], self.mouse[0], self.mouse[1], self.blur, self.bend, self.disp, 34.0 * k, 0.0, 40.0 * k, (self.at / self.length()).min(1.0), k, self.style as f32, u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]) as f32];
+        let style_val = self.style as f32 + if self.desktop_glass { 10.0 } else { 0.0 };
+        let mut u = vec![sw, sh, g.bg_size[0], g.bg_size[1], self.mouse[0], self.mouse[1], self.blur, self.bend, self.disp, 34.0 * k, 0.0, 40.0 * k, (self.at / self.length()).min(1.0), k, style_val, u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]) as f32];
         // Expressive: the window is the scheme's surface, the panels its container.
         if let Some(r) = self.roles() {
             u[10] = r.surface as f32;
@@ -1680,7 +2887,7 @@ impl App {
             // The surface must be set up again: once, then draw.
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 if let Some(g) = &mut self.gpu {
-                    g.resized = true;
+                    g.force_fit = true;
                     g.window.request_redraw();
                 }
                 return;
@@ -1697,7 +2904,7 @@ impl App {
                     view: target,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
                 })],
                 ..Default::default()
             });
@@ -1733,7 +2940,7 @@ impl App {
         let t1 = Instant::now();
         g.queue.present(frame);
         trace(format_args!("frame {:.1} ms, present {:.1} ms", t1.duration_since(t0).as_secs_f64() * 1e3, t1.elapsed().as_secs_f64() * 1e3));
-        if let Some((start, frames)) = bench() {
+        if let Some((start, frames)) = &mut self.bench {
             *frames += 1;
             if start.elapsed().as_secs() >= 5 {
                 println!("bench: {:.0} frames/s at {}x{}", *frames as f64 / start.elapsed().as_secs_f64(), g.config.width, g.config.height);
@@ -1748,15 +2955,47 @@ impl App {
     }
 }
 
-/// `RYM_ENGINE_BENCH=1`: maximized, draws without pause for 5 seconds, prints frames per second, quits.
-fn bench() -> Option<&'static mut (Instant, u64)> {
-    static mut B: Option<(Instant, u64)> = None;
-    if std::env::var_os("RYM_ENGINE_BENCH").is_none() {
+/// Picks the next song index given `song`, list `len`, `shuffle`, `repeat`, and a `seed`.
+fn pick_next_index(song: usize, len: usize, shuffle: bool, repeat: Repeat, seed: u64) -> Option<usize> {
+    if len == 0 {
         return None;
     }
-    // Only the event loop's thread draws.
-    #[allow(static_mut_refs)]
-    unsafe { Some(B.get_or_insert_with(|| (Instant::now(), 0))) }
+    if repeat == Repeat::One {
+        return Some(song % len);
+    }
+    if shuffle && len > 1 {
+        let mut h = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        h ^= h >> 33;
+        let mut pick = (h as usize) % len;
+        if pick == song % len {
+            pick = (pick + 1) % len;
+        }
+        return Some(pick);
+    }
+    if song + 1 < len {
+        Some(song + 1)
+    } else if repeat == Repeat::All {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+/// Replaces `tracks` with `list`, keeping the currently playing track (if any) in `tracks`
+/// and returning its index.
+fn keep_playing(tracks: &mut Vec<Track>, song: usize, list: Vec<Track>) -> usize {
+    let now = tracks.get(song).cloned();
+    *tracks = list;
+    match now {
+        Some(t) => match tracks.iter().position(|x| x.video_id == t.video_id) {
+            Some(i) => i,
+            None => {
+                tracks.insert(0, t);
+                0
+            }
+        },
+        None => 0,
+    }
 }
 
 /// `RYM_ENGINE_TRACE=1`: timings on stderr.
@@ -1782,8 +3021,11 @@ fn main() {
         a.set_volume(rymplayer::session::load().map_or(0.8, |s| s.volume).clamp(0.0, 1.0));
         a.set_speed(config.speed);
     }
+    let (liked_tracks, pending_likes) = rymplayer::likes::load();
+    let mut likes = rymplayer::likes::Likes::default();
+    likes.restore(liked_tracks.iter().map(|t| t.video_id.clone()), &pending_likes);
     let (tx, rx) = mpsc::channel();
-    let el = EventLoop::new().unwrap();
+    let el = EventLoop::<UserEvent>::with_user_event().build().unwrap();
     let mut app = App {
         tint: average(&picture),
         tracks,
@@ -1828,7 +3070,24 @@ fn main() {
         media: None,
         media_told: None,
         wake: None,
+        accesskit: None,
+        taskbar: None,
+        desktop_glass: false,
+        auto_radio: true,
+        scrobble_state: (0, false),
         queue: Vec::new(),
+        menu: None,
+        kb_row: None,
+        repeat: Repeat::All,
+        shuffle: false,
+        likes,
+        liked_tracks,
+        config,
+        settings_scroll: 0.0,
+        view_title: None,
+        status: None,
+        signing_in: false,
+        bench: std::env::var_os("RYM_ENGINE_BENCH").map(|_| (Instant::now(), 0)),
         ui: None,
     };
     match std::fs::read_to_string(theme_path()) {
@@ -1842,9 +3101,67 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use rymplayer::api::Track;
+
+    fn track(id: &str) -> Track {
+        Track {
+            video_id: id.into(),
+            title: id.into(),
+            artist: "a".into(),
+            album: String::new(),
+            duration: "3:00".into(),
+            thumb: None,
+            album_id: None,
+            artist_id: None,
+            link: None,
+        }
+    }
+
     #[test]
     fn reads_theme_lines() {
         let got: Vec<_> = super::theme_values("\u{feff}style = \"solid\"\n# a comment\nstyle = \"frosted\" # after\nblur=12\nnonsense\n").collect();
         assert_eq!(got, [("style", "solid"), ("style", "frosted"), ("blur", "12")]);
+    }
+
+    #[test]
+    fn keep_playing_preserves_current_track() {
+        let mut tracks = vec![track("a"), track("b")];
+        // Current track "b" is already in the new list at index 1.
+        let idx = super::keep_playing(&mut tracks, 1, vec![track("c"), track("b"), track("d")]);
+        assert_eq!(idx, 1);
+        assert_eq!(tracks.len(), 3);
+
+        // Current track "b" is missing from the new list: prepended at index 0.
+        let idx = super::keep_playing(&mut tracks, 1, vec![track("x"), track("y")]);
+        assert_eq!(idx, 0);
+        assert_eq!(tracks[0].video_id, "b");
+        assert_eq!(tracks.len(), 3);
+
+        // Empty old list: starts at 0.
+        let mut empty = Vec::new();
+        let idx = super::keep_playing(&mut empty, 0, vec![track("z")]);
+        assert_eq!(idx, 0);
+        assert_eq!(empty[0].video_id, "z");
+    }
+
+    #[test]
+    fn a11y_tree_builds_valid_nodes() {
+        let songs = vec!["فيروز · نسم علينا الهوى".to_string(), "كاظم الساهر · زيديني عشقاً".to_string()];
+        let tree = super::build_a11y_tree(super::Page::Songs, super::Shelf::Recent, true, "فيروز", "فيروز · نسم علينا الهوى", &songs, false, Some(1));
+        assert_eq!(tree.focus, accesskit::NodeId(super::a11y::SONG_BASE + 1));
+        assert!(tree.nodes.iter().any(|(id, n)| *id == super::a11y::ROOT && n.label() == Some("RyM Engine")));
+        assert!(tree.nodes.iter().any(|(id, n)| *id == super::a11y::PLAY && n.label() == Some("إيقاف مؤقت")));
+        assert!(tree.nodes.iter().any(|(id, n)| *id == super::a11y::SEARCH && n.value() == Some("فيروز")));
+    }
+
+    #[test]
+    fn pick_next_respects_repeat_and_shuffle() {
+        use super::{Repeat, pick_next_index};
+        assert_eq!(pick_next_index(2, 3, false, Repeat::Off, 0), None);
+        assert_eq!(pick_next_index(2, 3, false, Repeat::All, 0), Some(0));
+        assert_eq!(pick_next_index(1, 3, false, Repeat::One, 0), Some(1));
+        let shuf = pick_next_index(1, 5, true, Repeat::All, 42).unwrap();
+        assert_ne!(shuf, 1);
+        assert!(shuf < 5);
     }
 }
