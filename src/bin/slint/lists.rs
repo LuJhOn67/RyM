@@ -375,9 +375,10 @@ pub(super) fn prompt_done(st: &Shared, ok: bool) {
         }
         "theme" => import_colors(st, &text),
         // Video plugin: download from a link (YouTube or any site yt-dlp knows).
-        "link" => {
+        "link" | "link-audio" => {
+            let video = what == "link";
             toast(st, &format!("{} {text}", tr("Downloading")));
-            post(async move { Ev::Downloaded(rymplayer::video::download(&text, true).await) });
+            post(async move { Ev::Downloaded(rymplayer::video::download(&text, video).await) });
         }
         _ => {}
     }

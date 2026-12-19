@@ -420,20 +420,17 @@ async fn web_player(way: Way, video_id: &str) -> Result<Audio> {
         client["userAgent"] = json!(ua);
         client["visitorData"] = json!(v);
     }
-    let mut body = json!({
+    let body = json!({
         "context": { "client": client },
         "videoId": video_id,
         "playbackContext": { "contentPlaybackContext": { "signatureTimestamp": sts, "html5Preference": "HTML5_PREF_WANTS" } },
         "contentCheckOk": true,
         "racyCheckOk": true
     });
-    // Not Premium: YouTube Music's links want a token (only when a token server runs). With
-    // Premium they play to the end without one, and a token takes 3 to 7 s each song (its
-    // binding changes with every answer), so it isn't asked for.
-    let pot = if way == Way::Music && !premium_file().exists() { po_token(video_id).await } else { None };
-    if let Some(t) = &pot {
-        body["serviceIntegrityDimensions"] = json!({ "poToken": t });
-    }
+    // Not Premium: YouTube Music's stream links want a token bound to the session (made once,
+    // then kept). With Premium they play to the end without one. The player request itself
+    // needs none: a token bound to each song cost 3 to 7 s a song.
+    let wants_pot = way == Way::Music && !premium_file().exists();
     let mut req = http()
         .post(format!("{host}/youtubei/v1/player?prettyPrint=false"))
         .header("User-Agent", ua)
@@ -450,7 +447,7 @@ async fn web_player(way: Way, video_id: &str) -> Result<Audio> {
     let f = best_format(&v)?;
     let mut url = crate::ytjs::unlock(f).await?;
     // The stream's token is bound to the account's session (or the visitor).
-    if pot.is_some() {
+    if wants_pot {
         let binding = v["responseContext"]["mainAppWebResponseContext"]["datasyncId"]
             .as_str()
             .map(|d| d.split("||").next().unwrap_or(d).to_string())
@@ -759,6 +756,10 @@ mod tests {
         println!("itag {} {} {} kbps, {:?} bytes, {:?} s, loudness {:?} dB from {}", a.itag, a.ext, a.bitrate / 1000, a.size, a.seconds, a.loudness_db, a.client);
         let r = http().get(&a.url).header("User-Agent", a.user_agent).header("Range", "bytes=0-65535").send().await.unwrap();
         println!("first range: HTTP {}, {} bytes", r.status(), r.bytes().await.unwrap().len());
+        if let Some(size) = a.size {
+            let r = http().get(&a.url).header("User-Agent", a.user_agent).header("Range", format!("bytes={}-", size.saturating_sub(65536))).send().await.unwrap();
+            println!("last range: HTTP {}", r.status());
+        }
     }
 }
 
@@ -792,6 +793,11 @@ mod web_tests {
                 Ok(a) => {
                     let r = http().get(&a.url).header("User-Agent", a.user_agent).header("Range", "bytes=0-65535").send().await.unwrap();
                     println!("{}: itag {} {} kbps in {:?}, first range HTTP {}", a.client, a.itag, a.bitrate / 1000, t.elapsed(), r.status());
+                    // The song's last bytes too: a link that stops mid-song fails here (403).
+                    if let Some(size) = a.size {
+                        let r = http().get(&a.url).header("User-Agent", a.user_agent).header("Range", format!("bytes={}-", size.saturating_sub(65536))).send().await.unwrap();
+                        println!("{}: last range HTTP {}", a.client, r.status());
+                    }
                 }
                 Err(e) => println!("{}: {e:#}", way.name()),
             }

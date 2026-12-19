@@ -56,7 +56,11 @@ pub async fn download_at(url: &str, height: Option<u32>) -> Result<PathBuf> {
         let h = height.unwrap_or(1080);
         cmd.args(["-f", &format!("bv*[height<={h}]+ba/b[height<={h}]/b"), "--merge-output-format", "mp4"]);
     } else {
-        cmd.args(["-f", "ba/b", "-x"]);
+        cmd.args(["-f", "ba/b"]);
+        // `-x` (pull the sound out) needs ffmpeg; without it, the bare sound stream is kept (.webm or .m4a).
+        if has_ffmpeg() {
+            cmd.arg("-x");
+        }
     }
     cmd.args(["--no-playlist", "--restrict-filenames", "-P"])
         .arg(&dir)
@@ -64,6 +68,12 @@ pub async fn download_at(url: &str, height: Option<u32>) -> Result<PathBuf> {
         .arg(url);
     let out = run(cmd).await?;
     out.lines().map(str::trim).rfind(|l| !l.is_empty()).map(PathBuf::from).ok_or_else(|| anyhow!("yt-dlp saved nothing"))
+}
+
+/// ffmpeg on the PATH, which yt-dlp wants to extract or merge.
+fn has_ffmpeg() -> bool {
+    let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
 }
 
 /// YouTube's own search (any upload, not only YouTube Music's), the first 5: for a song

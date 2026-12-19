@@ -271,6 +271,7 @@ pub(super) fn fill_settings(st: &Shared) {
             .collect();
         if c.plugins.contains_key(rymplayer::plugins::VIDEO) {
             extra.push(button("link-dl", "Download from a link", tr_any("Video or sound from YouTube or any site"), "Download"));
+            extra.push(button("link-audio", "Sound only from a link", tr_any("Saves just the sound, to Music/RymPlayer"), "Download"));
         }
         for (i, row) in extra.into_iter().enumerate() {
             rows.insert(at + 1 + i, row);
@@ -1420,6 +1421,7 @@ pub(super) fn press(st: &Shared, id: &str) {
             fill_settings(st);
         }
         "link-dl" => ask_text(st, "link", tr("Download from a link"), tr("Paste a link from YouTube or any site")),
+        "link-audio" => ask_text(st, "link-audio", tr("Sound only from a link"), tr("Paste a link from YouTube or any site")),
         "check" => check_updates(st, true),
         "innertube" => fill_settings(st),
         "bgutil" => {

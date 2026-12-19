@@ -782,6 +782,8 @@ fn arabic(en: &str) -> Option<&'static str> {
         "Watch video" => "مشاهدة الفيديو",
         "Download video" => "تنزيل الفيديو",
         "Download from a link" => "تنزيل من رابط",
+        "Sound only from a link" => "صوت فقط من رابط",
+        "Saves just the sound, to Music/RymPlayer" => "يحفظ الصوت بس، بمجلد Music/RymPlayer",
         "Paste a link from YouTube or any site" => "الصق رابطاً من YouTube أو أي موقع",
         "Video" => "فيديو",
         "Audio only" => "صوت فقط",

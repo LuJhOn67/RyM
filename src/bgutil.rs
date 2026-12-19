@@ -171,6 +171,16 @@ mod tests {
         assert_eq!(super::why(""), "failed");
     }
 
+    /// Installs bgutil like the settings button does, then makes a token:
+    /// `cargo test --lib bgutil -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn live_install() {
+        println!("{}", super::install().await.expect("install"));
+        let t = super::token("lYBUbBu4W08").await.expect("a token");
+        println!("token of {} characters", t.len());
+    }
+
     #[test]
     fn reads_the_scripts_answer() {
         let out = "Generating POT for abc\n{\"poToken\":\"MnQ_tok\",\"contentBinding\":\"abc\",\"expiresAt\":\"2026-11-12T03:00:00.000Z\"}\n";

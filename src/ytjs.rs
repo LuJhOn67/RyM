@@ -118,7 +118,8 @@ async fn ready(p: &mut Option<Player>) -> Result<()> {
         }
     };
     let sts = sts_of(&code).ok_or_else(|| anyhow!("no signature date in the player script"))?;
-    let prepared = std::fs::read_to_string(dir.join(format!("{id}.prepared.js"))).ok();
+    // "9": prepared by ejs 0.9; one from 0.8 is not read.
+    let prepared = std::fs::read_to_string(dir.join(format!("{id}.prepared9.js"))).ok();
     *p = Some(Player { id, looked: Instant::now(), code, sts, prepared });
     Ok(())
 }
@@ -161,14 +162,16 @@ pub async fn solve(sig: &[String], n: &[String]) -> Result<(Vec<String>, Vec<Str
             Some(pre) => json!({ "type": "preprocessed", "preprocessed_player": pre, "requests": requests }),
             None => json!({ "type": "player", "player": player.code, "requests": requests, "output_preprocessed": true }),
         };
-        let script = format!("{LIB}\nObject.assign(globalThis, lib);\n{CORE}\nconsole.log(JSON.stringify(jsc({input})));\n");
+        // Since ejs 0.9.0 the solver `require`s its parsers (from the bundled `lib`) and is `jsc.default`.
+        let script = format!("{LIB}\nvar require = (name) => lib.lib[name];\n{CORE}\nconsole.log(JSON.stringify(jsc.default({input})));\n");
         let out = run_node(&node, script).await?;
         let v: Value = serde_json::from_str(out.trim()).context("the solver's answer")?;
         if v["type"] == "error" {
             bail!("solver: {}", v["error"].as_str().unwrap_or("failed"));
         }
         if let Some(pre) = v["preprocessed_player"].as_str() {
-            let _ = std::fs::write(cache_dir().join(format!("{}.prepared.js", player.id)), pre);
+            let _ = std::fs::write(cache_dir().join(format!("{}.prepared9.js", player.id)), pre);
+            let _ = std::fs::remove_file(cache_dir().join(format!("{}.prepared.js", player.id)));
             player.prepared = Some(pre.to_string());
         }
         let responses = v["responses"].as_array().cloned().unwrap_or_default();
