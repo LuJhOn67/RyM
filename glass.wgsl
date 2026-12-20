@@ -283,17 +283,21 @@ fn fs_glass(v: V) -> @location(0) vec4f {
         return vec4f(0.0, 0.0, 0.0, a);
     }
     let depth = -d;
+    let inner = v.layer == 1u;
+    let band = select(u.band, min(u.band, 10.0 * u.k), inner);
+    let bend = select(u.bend, min(u.bend, 2.5 * u.k), inner);
+    let glass_blur = select(u.blur, min(u.blur, 3.0 * u.k), inner);
     // Outward normal from the distance field's slope; only the bevel and the rim use it.
     var n = vec2f(0.0);
-    if (depth < max(u.band, 3.0)) {
+    if (depth < max(band, 3.0)) {
         n = normalize(vec2f(sd(p + vec2f(1.0, 0.0), v.layer) - sd(p - vec2f(1.0, 0.0), v.layer),
                             sd(p + vec2f(0.0, 1.0), v.layer) - sd(p - vec2f(0.0, 1.0), v.layer)) + vec2f(1e-5));
     }
     // A quarter-circle bevel: 1 right at the rim, falling to 0 at the end of the curve.
-    let t = clamp(depth / u.band, 0.0, 1.0);
+    let t = clamp(depth / band, 0.0, 1.0);
     let curve = 1.0 - sqrt(max(1.0 - (1.0 - t) * (1.0 - t), 0.0));
     // Pull what's behind from further inside (against the outward normal).
-    let shift = -n * curve * u.bend;
+    let shift = -n * curve * bend;
     let desktop = u.style >= 9.5;
     let st = select(u.style, u.style - 10.0, desktop);
     // The first layer of glass bends the live screen behind the window; the second reads the first.
@@ -308,10 +312,10 @@ fn fs_glass(v: V) -> @location(0) vec4f {
         col = vec3f(0.11, 0.11, 0.12);
     } else {
         // Colours split only where the bevel bends; inside it one blur serves all three.
-        col = back(p + shift, u.blur, screen);
+        col = back(p + shift, glass_blur, screen);
     }
-    if (curve > 0.0 && st < 0.5) {
-        col = vec3f(back(p + shift * (1.0 + u.disp), u.blur, screen).r, col.g, back(p + shift * (1.0 - u.disp), u.blur, screen).b);
+    if (curve > 0.0 && st < 0.5 && !inner) {
+        col = vec3f(back(p + shift * (1.0 + u.disp), glass_blur, screen).r, col.g, back(p + shift * (1.0 - u.disp), glass_blur, screen).b);
     }
     // Smoked glass, so white text stays readable over a bright window behind.
     if (screen) {
@@ -323,7 +327,6 @@ fn fs_glass(v: V) -> @location(0) vec4f {
     if (st < 0.5) {
         // Keep the refracted scene crisp (light tint only) so edge bending and dispersion pop.
         col = mix(col, vec3f(0.76, 0.80, 0.88), 0.09) * 0.94 + 0.02;
-        let inner = v.layer == 1u;
         let vert = n.y * n.y;
         let top = select(0.75, 1.0, n.y < 0.0);
         rim = smoothstep(2.6 * u.k, 0.0, depth) * (0.28 + 0.72 * vert) * top * select(1.0, 0.6, inner);

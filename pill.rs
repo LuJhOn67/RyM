@@ -473,15 +473,11 @@ impl App {
     }
 }
 
-/// White text with a soft halo: the same line drawn faintly round it (as strong as `halo`, 0 to
-/// 1), then once crisp at alpha `a`.
+/// Crisp white text with a subtle drop shadow (no ghosted multi-ring copies).
 #[allow(clippy::too_many_arguments)]
 fn glow(ui: &mut ui::Ui, fonts: &mut FontSystem, text: &str, x: f32, y: f32, size: f32, k: f32, a: f32, halo: f32, max_w: f32) {
-    for (ring, radius, alpha) in [(8, 3.0, 0.07), (8, 7.0, 0.045), (8, 12.0, 0.025)] {
-        for i in 0..ring {
-            let t = i as f32 / ring as f32 * std::f32::consts::TAU;
-            ui.text(fonts, text, x + t.cos() * radius * k, y + t.sin() * radius * k, size, [1.0, 1.0, 1.0, alpha * halo * a], max_w);
-        }
+    if halo > 0.05 {
+        ui.text(fonts, text, x, y + 2.0 * k, size, [0.0, 0.0, 0.0, 0.28 * halo * a], max_w);
     }
     ui.text(fonts, text, x, y, size, [1.0, 1.0, 1.0, a], max_w);
 }
