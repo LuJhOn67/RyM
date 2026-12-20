@@ -71,38 +71,42 @@ fn hash(p: vec2f) -> f32 {
     return fract(sin(dot(p, vec2f(12.9898, 78.233))) * 43758.5453);
 }
 
-// Clean silky Liquid Glass canvas: smooth two-ring cover blur, soft dark vignette,
-// optional bass-reactive Liquid Aurora glow (when u.surface > 0.001 in style 0),
-// and zero noisy static grain. `.w` controls desktop translucency cleanly.
+// Smooth song-color ambient glass background (pink, green, blue, etc. from the cover):
+// blends vivid cover tint + soft opposing corner color pools with zero readable cover text,
+// plus optional bass-reactive Liquid Aurora motion when `u.surface > 0.001`.
+fn song_glow(uv: vec2f) -> vec3f {
+    let raw = unpack(u.tint);
+    let tint = pow(raw, vec3f(2.2));
+    // Sample four broad cover corners to get a rich secondary harmony colour with zero sharp detail.
+    let c1 = textureSampleLevel(bgt, samp, vec2f(0.22, 0.25), 0.0).rgb;
+    let c2 = textureSampleLevel(bgt, samp, vec2f(0.78, 0.75), 0.0).rgb;
+    let secondary = mix(tint, (c1 + c2) * 0.5, 0.45);
+    let phase = u.progress * 18.0;
+    let g1 = exp(-distance(uv, vec2f(0.24 + 0.06 * sin(phase), 0.26 + 0.05 * cos(phase))) * 1.9);
+    let g2 = exp(-distance(uv, vec2f(0.78 + 0.06 * cos(phase * 0.8), 0.72 + 0.05 * sin(phase * 0.9))) * 2.0);
+    let g3 = exp(-distance(uv, vec2f(0.50, 0.14)) * 2.2);
+    let base = vec3f(0.015, 0.015, 0.022) + tint * 0.18;
+    return base + tint * (0.48 * g1 + 0.22 * g3) + secondary * (0.40 * g2);
+}
+
 fn atmosphere(p: vec2f) -> vec4f {
-    var acc = picture(p) * 2.0;
-    var wsum = 2.0;
-    for (var i = 0; i < 16; i++) {
-        let fi = f32(i);
-        let a = fi * 2.39996;
-        let ring = sqrt((fi + 0.5) / 16.0);
-        let w = 1.0 - 0.45 * ring;
-        acc += picture(p + vec2f(cos(a), sin(a)) * 46.0 * u.k * ring) * w;
-        wsum += w;
-    }
-    var c = (acc / wsum) * 0.68;
     let uv = p / u.screen;
+    var c = song_glow(uv);
     let q = (uv - 0.5) * vec2f(1.0, 1.08);
-    let edge = smoothstep(0.24, 0.82, length(q));
-    c *= mix(1.0, 0.28, edge);
+    let edge = smoothstep(0.28, 0.92, length(q));
+    c *= mix(1.0, 0.45, edge);
     // Liquid Aurora: smooth flowing cover-tinted light waves pulsing gently with bass (`u.surface`).
     if (u.surface > 0.001) {
         let bass = clamp(u.surface, 0.0, 1.5);
-        let tint = unpack(u.tint);
+        let tint = pow(unpack(u.tint), vec3f(2.2));
         let phase = u.progress * 36.0;
         let w1 = exp(-distance(uv, vec2f(0.28 + 0.14 * sin(phase), 0.35 + 0.12 * cos(phase * 0.8))) * 2.4);
         let w2 = exp(-distance(uv, vec2f(0.72 + 0.12 * cos(phase * 0.7), 0.65 + 0.14 * sin(phase * 0.9))) * 2.4);
-        let accent = max(tint, vec3f(0.25, 0.40, 0.65));
+        let accent = max(tint, vec3f(0.18, 0.32, 0.55));
         let accent2 = vec3f(accent.b, accent.r * 0.85, accent.g * 0.95);
-        c += (accent * w1 + accent2 * w2) * (0.24 + 0.26 * bass);
+        c += (accent * w1 + accent2 * w2) * (0.24 + 0.28 * bass);
     }
-    // Clean translucent glass floor so Windows Dark Acrylic shows smoothly without ever washing white.
-    return vec4f(max(c, vec3f(0.0)), mix(0.46, 0.76, edge));
+    return vec4f(max(c, vec3f(0.0)), 1.0);
 }
 
 @fragment
@@ -111,25 +115,31 @@ fn fs_scene(v: V) -> @location(0) vec4f {
     let desktop = u.style >= 9.5;
     let st = select(u.style, u.style - 10.0, desktop);
     if (desktop) {
-        // RustyFiles-style deep dark smoked glass over Windows 11 Acrylic:
-        // premultiplied dark obsidian at ~68% alpha so blurred windows/desktop behind shine
-        // softly through while white text and cards stay high-contrast and never wash white.
-        // With the live screen behind (u.cap.z) the window is clear; the veil follows how bright
-        // that is (four taps, so text edges don't make it flicker), to keep white text readable.
-        let a = 0.68;
-        // With the live screen, the window draws what is behind it itself (Windows shows white,
-        // not the desktop, behind a clear window without Acrylic). A page card holds the text, so
-        // the rest is the plain screen; without one (lyrics) a veil that follows its brightness.
+        // RustyFiles-style dark smoked frosted glass over the live desktop/windows behind:
+        // blurred & dark-tinted (68-84%) so the live screen shows softly through without ever
+        // looking raw/invisible or washing out white text.
         if (u.cap.z > 0.5) {
-            let d = desk(p);
-            if (has_card()) {
-                return vec4f(d, 1.0);
+            var acc = desk(p) * 2.0;
+            var wsum = 2.0;
+            let blur_rad = u.blur * 3.0 * u.k;
+            if (blur_rad > 0.5) {
+                for (var i = 0; i < 16; i++) {
+                    let fi = f32(i);
+                    let ang = fi * 2.39996;
+                    let ring = sqrt((fi + 0.5) / 16.0);
+                    let w = 1.0 - 0.35 * ring;
+                    acc += desk(p + vec2f(cos(ang), sin(ang)) * blur_rad * ring) * w;
+                    wsum += w;
+                }
             }
-            let o = 10.0 * u.k;
-            let l = (luma(desk(p + vec2f(o, o))) + luma(desk(p + vec2f(-o, o))) + luma(desk(p + vec2f(o, -o))) + luma(desk(p + vec2f(-o, -o)))) * 0.25;
-            return vec4f(mix(d, vec3f(0.035, 0.035, 0.045), clamp(0.10 + 0.60 * sqrt(l), 0.10, 0.70)), 1.0);
+            let d = acc / wsum;
+            let veil = clamp(0.68 + 0.16 * luma(d), 0.68, 0.84);
+            let tint = mix(vec3f(0.025, 0.025, 0.035), song_glow(p / u.screen), 0.32);
+            return vec4f(mix(d, tint, veil), 1.0);
         }
-        return vec4f(vec3f(0.035, 0.035, 0.045) * a, a);
+        let a = 0.68;
+        let glow = mix(vec3f(0.02, 0.02, 0.03), song_glow(p / u.screen), 0.75);
+        return vec4f(glow * a, a);
     }
     if (st < 0.5) {
         let at = atmosphere(p);
@@ -154,25 +164,6 @@ fn desk(p: vec2f) -> vec3f {
     let c = textureSampleLevel(desk_t, samp, (p + u.cap.xy) / vec2f(textureDimensions(desk_t)), 0.0).rgb;
     // The screen's pixels are sRGB numbers; the window computes in light and the sRGB surface encodes it (u.cap.w).
     return select(c, pow(c, vec3f(2.2)), u.cap.w > 0.5);
-}
-
-// Whether a page card (kind 9) is among the shapes, and whether `p` is on it.
-fn has_card() -> bool {
-    for (var i = 0u; i < SHAPES; i++) {
-        if (u.info[i].z > 8.5) {
-            return true;
-        }
-    }
-    return false;
-}
-
-fn on_card(p: vec2f) -> bool {
-    for (var i = 0u; i < SHAPES; i++) {
-        if (u.info[i].z > 8.5 && rounded(p, u.rect[i], u.info[i].x) < 0.0) {
-            return true;
-        }
-    }
-    return false;
 }
 
 fn luma(c: vec3f) -> f32 {
@@ -324,8 +315,7 @@ fn fs_glass(v: V) -> @location(0) vec4f {
     }
     // Smoked glass, so white text stays readable over a bright window behind.
     if (screen) {
-        // The page card is darker still: it carries the page's text and buttons.
-        let smoke = select(clamp(0.30 + 0.50 * luma(col), 0.30, 0.80), clamp(0.60 + 0.30 * luma(col), 0.60, 0.88), on_card(p));
+        let smoke = clamp(0.32 + 0.48 * luma(col), 0.32, 0.78);
         col = mix(col, vec3f(0.04, 0.04, 0.06), smoke);
     }
     // Liquid glass: clear refractive glass with subtle cool tint, chromatic bevel, and bright rim.
@@ -362,12 +352,12 @@ fn fs_glass(v: V) -> @location(0) vec4f {
     col += 0.08 * exp(-(m * m) / (2.0 * 110.0 * 110.0));
     col = mix(col, vec3f(1.0), icon(p, v.layer));
     var a = clamp(0.5 - d, 0.0, 1.0);
-    // On the desktop the glass capsules stay light and see-through while the specular rim stays bright.
+    // Keep desktop glass capsules crisp and consistent whether live Reflections is on or off.
     if (screen) {
-        // It holds the screen behind it already: nearly solid.
         a *= 0.94;
     } else if (desktop && st < 0.5) {
-        a *= mix(select(0.45, 0.55, v.layer == 1u), 1.0, clamp(rim, 0.0, 1.0));
+        col = mix(col, vec3f(0.09, 0.10, 0.13), 0.35);
+        a *= select(0.88, 0.94, v.layer == 1u);
     }
     return vec4f(col * a, a);
 }

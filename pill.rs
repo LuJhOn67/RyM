@@ -147,10 +147,10 @@ impl App {
         if button(ui, vol_x, 22.0 * k, vol_icon, 0.9) {
             self.vol_open = !self.vol_open;
         }
-        // The volume slider floats above its icon while the pointer is on either.
+        // The volume slider floats above its icon while the pointer is on either or dragging.
         let pop = [vol_x - 140.0 * k, bar[1] - 54.0 * k, 168.0 * k, 42.0 * k];
-        let zone = [pop[0], pop[1], pop[2], bar[1] + 12.0 * k - pop[1]];
-        if self.vol_open || ui.hovered(zone) {
+        let zone = [pop[0] - 8.0 * k, pop[1] - 6.0 * k, pop[2] + 16.0 * k, bar[1] + 24.0 * k - pop[1]];
+        if self.vol_open || ui.hovered(zone) || ui.is_active(VOLUME) {
             ui.claim(pop);
             ui.rect(pop, pop[3] / 2.0, [0.05, 0.055, 0.07, 0.82]);
             ui.border(pop, pop[3] / 2.0, 1.0 * k, white(0.16));
@@ -162,7 +162,7 @@ impl App {
                 self.title();
             }
             // A press outside both closes it.
-            if self.vol_open && ui.pressed && !ui.hovered(pop) && !ui.hovered([vol_x - 22.0 * k, cy - 22.0 * k, 44.0 * k, 44.0 * k]) {
+            if self.vol_open && ui.pressed && !ui.is_active(VOLUME) && !ui.hovered(pop) && !ui.hovered([vol_x - 22.0 * k, cy - 22.0 * k, 44.0 * k, 44.0 * k]) {
                 self.vol_open = false;
             }
         }
@@ -187,8 +187,8 @@ impl App {
             ui.text(fonts, title, text_x, card[1] + 8.0 * k, 14.0, white(1.0), text_w);
             ui.text(fonts, artist, text_x, card[1] + 28.0 * k, 12.0, white(0.6), text_w);
             ui.text(fonts, &time, heart[0] - time_w - 8.0 * k, cy - 9.0 * k - 2.0 * k, 12.0, white(0.7), time_w + 4.0 * k);
-            // Clicking the cover or title/artist area toggles the expanded Now-Playing + Suggestions view.
-            let expand_hit = [card[0], card[1], (heart[0] - card[0] - 4.0 * k).max(52.0 * k), card[3] - 12.0 * k];
+            // Clicking the cover or title/artist area (strictly above the seek bar) toggles Expanded Now-Playing.
+            let expand_hit = [card[0], card[1], (heart[0] - card[0] - 4.0 * k).max(52.0 * k), card[3] - 18.0 * k];
             if ui.hovered(expand_hit) && ui.pressed {
                 self.now_expanded = !self.now_expanded;
             }
@@ -226,15 +226,14 @@ impl App {
                     }
                 }
             }
-            // The progress, along the card's bottom edge: a press or a drag seeks.
+            // The progress, along the card's bottom edge: a click or a drag seeks smoothly.
             let line = [card[0] + 14.0 * k, card[1] + card[3] - 7.0 * k, card[2] - 28.0 * k, 3.0 * k];
-            let hit = [line[0], line[1] - 7.0 * k, line[2], 18.0 * k];
-            ui.claim(hit);
-            if ui.hovered(hit) && ui.down {
-                self.seek_to(((ui.mouse[0] - line[0]) / line[2]).clamp(0.0, 1.0));
+            let hit = [line[0] - 6.0 * k, line[1] - 8.0 * k, line[2] + 12.0 * k, 18.0 * k];
+            let mut done = (self.at / self.length()).clamp(0.0, 1.0);
+            if ui.drag_bar(SEEK_BAR, hit, line[0], line[2], &mut done) {
+                self.seek_to(done);
             }
             ui.rect(line, 1.5 * k, white(0.2));
-            let done = (self.at / self.length()).clamp(0.0, 1.0);
             ui.rect([line[0], line[1], line[2] * done, line[3]], 1.5 * k, white(0.92));
             self.pill_progress_w = line[2];
         }

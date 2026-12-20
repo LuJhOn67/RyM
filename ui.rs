@@ -409,12 +409,24 @@ impl Ui {
     }
 
     pub fn hovered(&self, r: [f32; 4]) -> bool {
-        inside([r[0] + self.shift[0], r[1] + self.shift[1], r[2], r[3]], self.mouse)
+        self.clip.is_none_or(|c| inside(c, self.mouse))
+            && inside([r[0] + self.shift[0], r[1] + self.shift[1], r[2], r[3]], self.mouse)
     }
 
     /// `r` takes clicks: the scene behind it doesn't get them.
     pub fn claim(&mut self, r: [f32; 4]) {
-        self.rects.push([r[0] + self.shift[0], r[1] + self.shift[1], r[2], r[3]]);
+        let mut rect = [r[0] + self.shift[0], r[1] + self.shift[1], r[2], r[3]];
+        if let Some(c) = self.clip {
+            let x0 = rect[0].max(c[0]);
+            let y0 = rect[1].max(c[1]);
+            let x1 = (rect[0] + rect[2]).min(c[0] + c[2]);
+            let y1 = (rect[1] + rect[3]).min(c[1] + c[3]);
+            if x1 <= x0 || y1 <= y0 {
+                return;
+            }
+            rect = [x0, y0, x1 - x0, y1 - y0];
+        }
+        self.rects.push(rect);
     }
 
     /// A rounded button with `label` in its middle; true when it was pressed this frame.
@@ -429,27 +441,39 @@ impl Ui {
         hover && self.pressed
     }
 
-    /// A slider from 0 to 1; true while it's being moved. Drag anywhere on it.
-    pub fn slider(&mut self, id: u64, r: [f32; 4], value: &mut f32) -> bool {
-        self.claim(r);
-        if self.hovered(r) && self.pressed {
+    pub fn is_active(&self, id: u64) -> bool {
+        self.active == Some(id)
+    }
+
+    /// Clears pressed/drag state when the window loses focus so a drag released outside never sticks.
+    pub fn cancel_drag(&mut self) {
+        self.down = false;
+        self.active = None;
+    }
+
+    /// Click or drag a horizontal bar (e.g. seek bar) without drawing a slider knob; true only when `value` changes.
+    pub fn drag_bar(&mut self, id: u64, hit: [f32; 4], bar_x: f32, bar_w: f32, value: &mut f32) -> bool {
+        self.claim(hit);
+        if self.hovered(hit) && self.pressed {
             self.active = Some(id);
         }
-        let mut moved = false;
-        if self.active == Some(id) {
-            if self.down {
-                *value = ((self.mouse[0] - (r[0] + self.shift[0])) / r[2]).clamp(0.0, 1.0);
-                moved = true;
-            } else {
-                self.active = None;
-            }
-        }
+        step_slider(id, &mut self.active, self.down, self.pressed, self.mouse[0], bar_x + self.shift[0], bar_w, value)
+    }
+
+    /// A slider from 0 to 1; true while it's being moved. Click or drag anywhere on it (including the knob).
+    pub fn slider(&mut self, id: u64, r: [f32; 4], value: &mut f32) -> bool {
         let k = self.k;
+        let hit = slider_hit(r, k);
+        let moved = self.drag_bar(id, hit, r[0], r[2], value);
         let track = [r[0], r[1] + r[3] / 2.0 - 2.0 * k, r[2], 4.0 * k];
-        self.rect(track, 2.0 * k, [1.0, 1.0, 1.0, 0.2]);
-        self.rect([track[0], track[1], track[2] * *value, track[3]], 2.0 * k, [1.0, 1.0, 1.0, 0.85]);
+        self.rect(track, 2.0 * k, [0.0, 0.0, 0.0, 0.35]);
+        self.rect(track, 2.0 * k, [1.0, 1.0, 1.0, 0.22]);
+        self.rect([track[0], track[1], track[2] * *value, track[3]], 2.0 * k, [1.0, 1.0, 1.0, 0.90]);
         let knob = 14.0 * k * if self.active == Some(id) { 1.2 } else { 1.0 };
-        self.rect([r[0] + r[2] * *value - knob / 2.0, r[1] + r[3] / 2.0 - knob / 2.0, knob, knob], knob / 2.0, [1.0; 4]);
+        let kx = r[0] + r[2] * *value - knob / 2.0;
+        let ky = r[1] + r[3] / 2.0 - knob / 2.0;
+        self.rect([kx - 1.0 * k, ky - 1.0 * k, knob + 2.0 * k, knob + 2.0 * k], (knob + 2.0 * k) / 2.0, [0.0, 0.0, 0.0, 0.38]);
+        self.rect([kx, ky, knob, knob], knob / 2.0, [1.0; 4]);
         moved
     }
 
@@ -766,83 +790,12 @@ fn apply_field_edit(text: &mut String, caret: &mut usize, anchor: &mut usize, in
 
 #[cfg(windows)]
 pub fn copy_text(s: &str) {
-    use std::ffi::c_void;
-    const CF_UNICODETEXT: u32 = 13;
-    const GMEM_MOVEABLE: u32 = 0x0002;
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn OpenClipboard(hwnd: *mut c_void) -> i32;
-        fn EmptyClipboard() -> i32;
-        fn SetClipboardData(format: u32, mem: *mut c_void) -> *mut c_void;
-        fn CloseClipboard() -> i32;
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
-        fn GlobalLock(mem: *mut c_void) -> *mut c_void;
-        fn GlobalUnlock(mem: *mut c_void) -> i32;
-        fn GlobalFree(mem: *mut c_void) -> *mut c_void;
-    }
-    let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
-    let bytes = wide.len() * 2;
-    unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
-            return;
-        }
-        EmptyClipboard();
-        let mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-        if !mem.is_null() {
-            let ptr = GlobalLock(mem) as *mut u16;
-            if !ptr.is_null() {
-                std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
-                GlobalUnlock(mem);
-                if SetClipboardData(CF_UNICODETEXT, mem).is_null() {
-                    GlobalFree(mem);
-                }
-            } else {
-                GlobalFree(mem);
-            }
-        }
-        CloseClipboard();
-    }
+    crate::win::copy_text_to_clipboard(s);
 }
 
 #[cfg(windows)]
 pub fn paste_text() -> Option<String> {
-    use std::ffi::c_void;
-    const CF_UNICODETEXT: u32 = 13;
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn OpenClipboard(hwnd: *mut c_void) -> i32;
-        fn GetClipboardData(format: u32) -> *mut c_void;
-        fn CloseClipboard() -> i32;
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GlobalLock(mem: *mut c_void) -> *mut c_void;
-        fn GlobalUnlock(mem: *mut c_void) -> i32;
-    }
-    unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
-            return None;
-        }
-        let mut out = None;
-        let mem = GetClipboardData(CF_UNICODETEXT);
-        if !mem.is_null() {
-            let ptr = GlobalLock(mem) as *const u16;
-            if !ptr.is_null() {
-                let mut len = 0;
-                while *ptr.add(len) != 0 {
-                    len += 1;
-                }
-                let slice = std::slice::from_raw_parts(ptr, len);
-                out = Some(String::from_utf16_lossy(slice));
-                GlobalUnlock(mem);
-            }
-        }
-        CloseClipboard();
-        out
-    }
+    crate::win::paste_text_from_clipboard()
 }
 
 #[cfg(not(windows))]
@@ -870,8 +823,48 @@ fn inside(r: [f32; 4], p: [f32; 2]) -> bool {
     p[0] >= r[0] && p[1] >= r[1] && p[0] <= r[0] + r[2] && p[1] <= r[1] + r[3]
 }
 
+fn slider_hit(r: [f32; 4], k: f32) -> [f32; 4] {
+    [r[0] - 10.0 * k, r[1] - 4.0 * k, r[2] + 20.0 * k, r[3] + 8.0 * k]
+}
+
+#[allow(clippy::too_many_arguments)] // one slider's whole state, kept pure for its test
+fn step_slider(id: u64, active: &mut Option<u64>, down: bool, pressed: bool, mouse_x: f32, left: f32, width: f32, value: &mut f32) -> bool {
+    if *active != Some(id) {
+        return false;
+    }
+    let mut moved = false;
+    if down || pressed {
+        let next = ((mouse_x - left) / width.max(1.0)).clamp(0.0, 1.0);
+        if (next - *value).abs() > 1e-4 {
+            *value = next;
+            moved = true;
+        }
+    }
+    if !down {
+        *active = None;
+    }
+    moved
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn slider_handles_quick_click_knob_edges_and_shift() {
+        let r = [100.0, 50.0, 200.0, 24.0];
+        let hit = super::slider_hit(r, 1.0);
+        // Clicking the left edge of the knob at value = 0 still hits.
+        assert!(super::inside(hit, [92.0, 62.0]));
+        // Quick click (pressed=true, down=false in the same frame) updates value and releases active.
+        let mut active = Some(10);
+        let mut val = 0.0;
+        assert!(super::step_slider(10, &mut active, false, true, 300.0, r[0] + 150.0, r[2], &mut val));
+        assert!((val - 0.25).abs() < 1e-4);
+        assert_eq!(active, None);
+        // Holding still at the same position does not re-fire moved (no seek/save spam).
+        active = Some(10);
+        assert!(!super::step_slider(10, &mut active, true, false, 300.0, r[0] + 150.0, r[2], &mut val));
+        assert_eq!(active, Some(10));
+    }
     #[test]
     fn inside_includes_edges() {
         assert!(super::inside([10.0, 10.0, 5.0, 5.0], [15.0, 10.0]));

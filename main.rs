@@ -56,9 +56,8 @@ struct Gpu {
     // The scene, and the scene with the first glass layer; their size (at least the window's).
     targets: [wgpu::TextureView; 2],
     room: [u32; 2],
-    // Desired window size during resize; swapchain reconfigures once dragging settles (or on Outdated/Lost).
+    // Latest window size; swapchain reconfigures on the very next frame (at most once per frame).
     desired: [u32; 2],
-    resize_at: Option<Instant>,
     force_fit: bool,
     scene: wgpu::RenderPipeline,
     copy: wgpu::RenderPipeline,
@@ -115,10 +114,6 @@ fn texture(device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, format: w
     t.create_view(&Default::default())
 }
 
-/// Wait this long after the last resize event before reconfiguring the swapchain, so
-/// dragging a window edge stretches smoothly without per-event DX12 swapchain stalls.
-const RESIZE_SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
-
 /// Custom events sent to the winit event loop (background wakeups, AccessKit, Taskbar buttons).
 #[derive(Debug)]
 enum UserEvent {
@@ -156,7 +151,6 @@ impl Gpu {
     /// textures only when the window outgrows them or shrinks well below them (in 256 px steps).
     fn fit(&mut self) {
         self.force_fit = false;
-        self.resize_at = None;
         let t = Instant::now();
         self.surface.configure(&self.device, &self.config);
         trace(format_args!("configure {}x{} {:.1} ms", self.config.width, self.config.height, t.elapsed().as_secs_f64() * 1e3));
@@ -285,8 +279,6 @@ struct App {
     content_off: [f32; 2],
     /// The page's room in the window: the card when expressive, else the whole window.
     page_rect: [f32; 4],
-    /// Over the live screen (capture), the dark glass card the page sits on; none elsewhere.
-    page_card: Option<[f32; 4]>,
     /// Songs whose small cover was asked for (once each).
     thumbs_asked: std::collections::HashSet<String>,
     /// The window's size when it was last closed (logical pixels).
@@ -310,6 +302,11 @@ struct App {
     capture: Option<capture::Capture>,
     /// The capture did not start or fell over: not tried again until the switch is turned off and on.
     capture_failed: bool,
+    /// A restart (the monitor changed, e.g. a game set another resolution) failed: try again then,
+    /// instead of giving up, because the screen usually comes back.
+    capture_retry_at: Option<Instant>,
+    /// Captures the next rendered frame to Pictures + clipboard (works even under WDA_EXCLUDEFROMCAPTURE).
+    take_screenshot: bool,
     /// Show song lists as horizontal square cards (Grid) instead of vertical rows (List).
     grid_view: bool,
     /// Expanded Now-Playing + Algorithm Suggestions split view (opened from bottom pill cover).
@@ -403,6 +400,25 @@ struct App {
 
 /// The list's first row starts this far down (logical pixels), under the toolbar.
 const LIST_TOP: f32 = 108.0;
+
+/// Session saves, newest last. RyM's write goes through one fixed `.tmp` file, so two saves at once
+/// could leave `session.json` cut short; and a slow older save must not land after a newer one.
+static SESSION_TICKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SESSION_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn next_session_ticket() -> u64 {
+    SESSION_TICKET.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+/// Runs `write` (one at a time) only if no newer save has been asked for since `ticket`.
+fn write_if_newest(ticket: u64, write: impl FnOnce()) -> bool {
+    let _one = SESSION_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    if SESSION_TICKET.load(std::sync::atomic::Ordering::SeqCst) != ticket {
+        return false;
+    }
+    write();
+    true
+}
 
 /// Widget IDs (widgets that keep state across frames need one).
 const SEARCH: u64 = 1;
@@ -619,16 +635,19 @@ fn rgba(c: u32, a: f32) -> [f32; 4] {
     [((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, a]
 }
 
-/// A picture's average colour (every 16th pixel is plenty).
+/// A picture's vivid dominant colour (chroma-weighted so pink/green/blue covers glow vividly instead of turning muddy grey).
 fn average(img: &image::RgbaImage) -> [u8; 3] {
-    let (mut sum, mut n) = ([0u64; 3], 0u64);
+    let (mut sum, mut wsum) = ([0u64; 3], 0u64);
     for p in img.pixels().step_by(16) {
+        let hi = p[0].max(p[1]).max(p[2]) as u64;
+        let lo = p[0].min(p[1]).min(p[2]) as u64;
+        let w = 1 + (hi - lo) * 4;
         for c in 0..3 {
-            sum[c] += p[c] as u64;
+            sum[c] += p[c] as u64 * w;
         }
-        n += 1;
+        wsum += w;
     }
-    sum.map(|s| (s / n.max(1)) as u8)
+    sum.map(|s| (s / wsum.max(1)) as u8)
 }
 
 /// `text` drawn once into an alpha picture `width` wide (cosmic-text shapes the Arabic and lays
@@ -682,6 +701,8 @@ enum Got {
     SignedIn(anyhow::Result<String>),
     /// RyM's `config.json` changed on disk: reload audio/EQ/speed live.
     ConfigChanged,
+    /// Result of background PNG screenshot save (`Ok(filename)` / `Err(reason)`) + whether clipboard copy succeeded.
+    Screenshot(Result<String, String>, bool),
     /// The theme file changed: its text.
     Theme(String),
     /// The Home page's numbers and lists, read from RyM's files.
@@ -1341,9 +1362,18 @@ impl App {
         let shift = self.mods.shift_key();
         let k = self.gpu.as_ref().map_or(1.0, |g| g.window.scale_factor() as f32);
 
-        // Global shortcuts (F11 fullscreen, Ctrl+M mini-player, Ctrl+F search, Ctrl+1..4 pages).
+        // Global shortcuts (F11 fullscreen, F12 / Ctrl+Shift+S screenshot, Ctrl+M mini-player, Ctrl+F search, Ctrl+1..4 pages).
         if matches!(&key.logical_key, Key::Named(NamedKey::F11)) {
             self.toggle_fullscreen();
+            return;
+        }
+        let is_shot = matches!(&key.logical_key, Key::Named(NamedKey::F12))
+            || (ctrl && shift && matches!(&key.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("s")));
+        if is_shot {
+            self.take_screenshot = true;
+            if let Some(g) = &self.gpu {
+                g.window.request_redraw();
+            }
             return;
         }
         if ctrl
@@ -1717,7 +1747,6 @@ impl App {
         let (mut page_w, mut page_h) = (sw, sh);
         self.content_off = [0.0, 0.0];
         self.page_rect = [0.0, 0.0, sw, sh];
-        self.page_card = None;
         if self.mini_mode {
             let mut expand = false;
             self.mini_player_ui(&mut ui, fonts, sw, sh, k, &mut act, &mut expand);
@@ -1762,12 +1791,6 @@ impl App {
             };
             self.content_off = [x, room[1]];
             self.page_rect = room;
-            // Over the live screen the window is clear, so the page sits on a dark glass card and
-            // its white text stays readable. The lyrics keep the whole clear window.
-            self.page_card = (self.capture_live() && !self.now_expanded && self.page != Page::Playing).then(|| {
-                let (cx, cw) = if x > 0.0 { ((x - 20.0 * k).max(8.0 * k), (720.0 * k).min(sw - 16.0 * k)) } else { (16.0 * k, sw - 32.0 * k) };
-                [cx, room[1], cw, room[3]]
-            });
             (page_w, page_h) = (room[2], room[1] + room[3]);
             ui.layer = ui::OVER;
         } else {
@@ -2062,13 +2085,12 @@ impl App {
         }
         // Seek bar along bottom edge.
         let bar = [card[0] + 12.0 * k, card[1] + card[3] - 12.0 * k, card[2] - 24.0 * k, 4.0 * k];
-        let hit = [bar[0], bar[1] - 8.0 * k, bar[2], 18.0 * k];
-        ui.claim(hit);
-        if ui.hovered(hit) && ui.down {
-            self.seek_to(((ui.mouse[0] - bar[0]) / bar[2]).clamp(0.0, 1.0));
+        let hit = [bar[0] - 6.0 * k, bar[1] - 8.0 * k, bar[2] + 12.0 * k, 18.0 * k];
+        let mut done = (self.at / self.length()).clamp(0.0, 1.0);
+        if ui.drag_bar(SEEK_BAR, hit, bar[0], bar[2], &mut done) {
+            self.seek_to(done);
         }
         ui.rect(bar, 2.0 * k, [1.0, 1.0, 1.0, 0.2]);
-        let done = (self.at / self.length()).clamp(0.0, 1.0);
         ui.rect([bar[0], bar[1], bar[2] * done, bar[3]], 2.0 * k, [1.0; 4]);
     }
 
@@ -2781,17 +2803,15 @@ impl App {
             }
             ex += 44.0 * k;
         }
-        // Interactive progress bar under the buttons (click to seek).
+        // Interactive progress bar under the buttons (click or drag to seek).
         let lw = (560.0 * k).min(sw - 2.0 * tw - 4.0 * gap);
         let line = [cx - lw / 2.0, bar[1] + bar_h - 14.0 * k, lw, 4.0 * k];
-        let hit = [line[0], line[1] - 8.0 * k, line[2], 20.0 * k];
-        ui.claim(hit);
-        if ui.hovered(hit) && ui.down {
-            let frac = ((ui.mouse[0] - line[0]) / line[2]).clamp(0.0, 1.0);
-            self.seek_to(frac);
+        let hit = [line[0] - 6.0 * k, line[1] - 8.0 * k, line[2] + 12.0 * k, 20.0 * k];
+        let mut done = (self.at / self.length()).clamp(0.0, 1.0);
+        if ui.drag_bar(SEEK_BAR, hit, line[0], line[2], &mut done) {
+            self.seek_to(done);
         }
         ui.rect(line, 2.0 * k, rgba(r.surface_container_highest, 1.0));
-        let done = (self.at / self.length()).clamp(0.0, 1.0);
         ui.rect([line[0], line[1], line[2] * done, line[3]], 2.0 * k, rgba(r.primary, 1.0));
 
         ([side_w + gap, gap, sw - side_w - 2.0 * gap, sh - bar_h - 3.0 * gap], entered)
@@ -2822,7 +2842,8 @@ impl App {
     fn settings_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sh: f32, k: f32) {
         let x = 64.0 * k;
         let ar = self.config.arabic;
-        let max_s = (1760.0 * k - (sh - LIST_TOP * k)).max(0.0);
+        let content_h = if self.config.eq_preset == 5 { 2100.0 } else { 1900.0 };
+        let max_s = (content_h * k - (sh - LIST_TOP * k)).max(0.0);
         self.settings_scroll = self.settings_scroll.clamp(0.0, max_s);
         let mut y = LIST_TOP * k + 8.0 * k - self.settings_scroll;
 
@@ -2895,7 +2916,7 @@ impl App {
                         self.desktop_capture = !self.desktop_capture;
                         if self.desktop_capture {
                             // The window has to be left out of the picture it looks at.
-                            let msg = if ar { "ملاحظة: النافذة تختفي من لقطات الشاشة وOBS والمشاركة وهذا الخيار شغال" } else { "Note: the window is hidden from screenshots, OBS and screen sharing while this is on" };
+                            let msg = if ar { "النافذة تختفي من تصوير ويندوز وهذا شغال — اضغط F12 للسكرين شوت 📸" } else { "Hidden from OS capture while on — press F12 for screenshot 📸" };
                             self.status = Some((msg.to_string(), Instant::now()));
                         }
                         self.save_theme();
@@ -3022,7 +3043,7 @@ impl App {
                 if ui.slider(EQ_SLIDER_BASE + bi as u64, [x + 184.0 * k, y, 220.0 * k, 24.0 * k], &mut v) {
                     self.config.eq_custom[bi] = v * 24.0 - 12.0;
                     rymplayer::fx::set(self.config.fx());
-                    self.save_config();
+                    self.config_moved = true;
                 }
                 y += 32.0 * k;
             }
@@ -3287,7 +3308,6 @@ impl App {
         (mx >= 48.0 * k && mx <= (48.0 + 544.0) * k && row >= 0.0 && (row as usize) < count).then_some(row as usize)
     }
 
-    /// Play or pause.
     /// The queue, the song and where it was, as RyM keeps them (its Session): picked up next time.
     fn session_now(&self) -> Option<rymplayer::session::Session> {
         if self.tracks.is_empty() || !self.played_any {
@@ -3302,7 +3322,8 @@ impl App {
     fn save_session(&mut self) {
         self.session_at = Instant::now();
         if let Some(s) = self.session_now() {
-            self.rt.spawn_blocking(move || rymplayer::session::save(&s));
+            let ticket = next_session_ticket();
+            self.rt.spawn_blocking(move || write_if_newest(ticket, || rymplayer::session::save(&s)));
         }
     }
 
@@ -3335,6 +3356,7 @@ impl App {
         self.toast(msg);
     }
 
+    /// Play or pause.
     fn toggle(&mut self) {
         self.playing = !self.playing;
         self.play_pop = Spring { x: 1.0, v: 5.0 };
@@ -3909,7 +3931,9 @@ impl ApplicationHandler<UserEvent> for App {
                     .with_title("RyM")
                     .with_window_icon(window_icon())
                     .with_visible(false)
-                    .with_transparent(true)
+                    // On Windows, DirectComposition (DxgiFromVisual) handles per-pixel alpha;
+                    // winit's with_transparent(true) calls legacy DwmEnableBlurBehindWindow which breaks Win11 Acrylic.
+                    .with_transparent(cfg!(not(windows)))
                     .with_inner_size(winit::dpi::LogicalSize::new(self.window_size[0], self.window_size[1])),
             )
             .unwrap(),
@@ -4058,7 +4082,6 @@ impl ApplicationHandler<UserEvent> for App {
             targets: [views[3].clone(), views[3].clone()],
             room: [0, 0],
             desired: [config.width, config.height],
-            resize_at: None,
             force_fit: true,
             window,
             surface,
@@ -4111,14 +4134,34 @@ impl ApplicationHandler<UserEvent> for App {
                 self.save_theme();
                 rymplayer::stats::flush();
                 if let Some(s) = self.session_now() {
-                    rymplayer::session::save(&s);
+                    write_if_newest(next_session_ticket(), || rymplayer::session::save(&s));
                 }
                 el.exit();
             }
             WindowEvent::Resized(s) => {
-                g.desired = [s.width.max(1), s.height.max(1)];
-                g.resize_at = Some(Instant::now());
+                if s.width == 0 || s.height == 0 {
+                    return;
+                }
+                let next = [s.width, s.height];
+                if g.desired != next {
+                    g.desired = next;
+                    g.window.request_redraw();
+                }
+            }
+            WindowEvent::Focused(false) => {
+                if let Some(ui) = &mut self.ui {
+                    ui.cancel_drag();
+                }
+                self.drag = None;
                 g.window.request_redraw();
+                if self.config_moved {
+                    self.config_moved = false;
+                    self.save_config();
+                }
+                if self.theme_moved {
+                    self.theme_moved = false;
+                    self.save_theme();
+                }
             }
             WindowEvent::Moved(_) if self.desktop_capture => g.window.request_redraw(),
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
@@ -4239,9 +4282,8 @@ impl ApplicationHandler<UserEvent> for App {
         } else {
             self.playing.then(|| Instant::now() + self.next_change())
         };
-        let settle = self.gpu.as_ref().and_then(|g| g.resize_at.map(|t| t + RESIZE_SETTLE));
         let toast_end = self.status.as_ref().map(|(_, t)| *t + std::time::Duration::from_millis(3600));
-        let soonest = [self.due, tick, settle, toast_end, self.sleep_until].into_iter().flatten().min();
+        let soonest = [self.due, tick, toast_end, self.sleep_until, self.capture_retry_at.filter(|t| *t > Instant::now())].into_iter().flatten().min();
         el.set_control_flow(match soonest {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,
@@ -4279,15 +4321,18 @@ impl App {
         };
         if !self.desktop_capture {
             self.capture_failed = false;
+            self.capture_retry_at = None;
         }
         let want = self.desktop_capture && self.desktop_glass && self.style == 0 && g.window.is_minimized() != Some(true) && !self.capture_failed;
         let pos = g.window.inner_position().unwrap_or_default();
         let size = g.window.inner_size();
         let centre = (pos.x + size.width as i32 / 2, pos.y + size.height as i32 / 2);
-        // On another monitor now: look at that one.
+        // On another monitor now (or monitor handle became stale after disconnect/resize): reopen.
         let moved_away = self.capture.as_ref().is_some_and(|c| {
-            c.stopped() || !(centre.0 >= c.origin[0] && centre.0 < c.origin[0] + c.size[0] as i32 && centre.1 >= c.origin[1] && centre.1 < c.origin[1] + c.size[1] as i32)
+            c.needs_restart()
+                || !(centre.0 >= c.origin[0] && centre.0 < c.origin[0] + c.size[0] as i32 && centre.1 >= c.origin[1] && centre.1 < c.origin[1] + c.size[1] as i32)
         });
+        let restarting = want && moved_away;
         if (!want || moved_away) && self.capture.is_some() {
             trace(format_args!("capture stop: want {want}, moved_away {moved_away}, switch {}, failed {}, minimized {:?}, style {}, desktop_glass {}", self.desktop_capture, self.capture_failed, g.window.is_minimized(), self.style, self.desktop_glass));
             self.capture = None;
@@ -4301,6 +4346,9 @@ impl App {
             }
         }
         if !want {
+            return;
+        }
+        if self.capture_retry_at.is_some_and(|t| Instant::now() < t) {
             return;
         }
         if self.capture.is_none() {
@@ -4330,14 +4378,19 @@ impl App {
                     if let Some(tb) = &self.taskbar {
                         tb.set_acrylic(false);
                     }
+                    self.capture_retry_at = None;
                 }
                 Err(e) => {
                     trace(format_args!("capture failed: {e}"));
-                    self.capture_failed = true;
                     // A restart (other monitor) keeps the old hiding on; no capture, so show the window again.
                     if let Some(h) = hwnd {
                         let _ = capture::hide_from_capture(h, false);
                     }
+                    if restarting || self.capture_retry_at.is_some() {
+                        self.capture_retry_at = Some(Instant::now() + std::time::Duration::from_secs(2));
+                        return;
+                    }
+                    self.capture_failed = true;
                     let msg = if ar { format!("ما اشتغل التقاط سطح المكتب: {e}") } else { format!("Desktop capture did not start: {e}") };
                     self.status = Some((msg, Instant::now()));
                     return;
@@ -4355,18 +4408,10 @@ impl App {
     #[cfg(not(windows))]
     fn sync_capture(&mut self) {}
 
-    /// The glass is bending a real picture of the screen right now.
-    fn capture_live(&self) -> bool {
-        #[cfg(windows)]
-        return self.capture.as_ref().is_some_and(|c| c.total() > 0);
-        #[cfg(not(windows))]
-        false
-    }
-
     fn draw(&mut self) {
         let t0 = Instant::now();
-        // At most one draw per screen refresh, but never hold back a resize or settle.
-        let resizing = self.gpu.as_ref().is_some_and(|g| g.force_fit || g.resize_at.is_some());
+        // At most one draw per screen refresh, but never hold back a resize.
+        let resizing = self.gpu.as_ref().is_some_and(|g| g.force_fit || [g.config.width, g.config.height] != g.desired);
         if !resizing && self.bench.is_none() && t0 < self.last + self.gap {
             self.due = Some(self.last + self.gap);
             return;
@@ -4491,6 +4536,16 @@ impl App {
                         _ => {}
                     }
                 }
+                Got::Screenshot(res, copied) => {
+                    let ar = self.config.arabic;
+                    let msg = match (res, copied) {
+                        (Ok(name), true) => if ar { format!("تم حفظ ونسخ السكرين شوت (Ctrl+V): {name} 📸") } else { format!("Screenshot saved & copied (Ctrl+V): {name} 📸") },
+                        (Ok(name), false) => if ar { format!("تم حفظ السكرين شوت: {name} 📸") } else { format!("Screenshot saved: {name} 📸") },
+                        (Err(_), true) => if ar { "تم نسخ السكرين شوت للحافظة (Ctrl+V) لكن فشل الحفظ 📸".into() } else { "Copied to clipboard (Ctrl+V), but saving PNG failed 📸".into() },
+                        (Err(e), false) => if ar { format!("تعذّر حفظ السكرين شوت: {e}") } else { format!("Screenshot failed: {e}") },
+                    };
+                    self.toast(msg);
+                }
                 Got::Theme(text) if text != self.saved => {
                     self.apply_theme(&text);
                     self.title();
@@ -4610,15 +4665,12 @@ impl App {
         }
         self.follow_lyrics();
         self.tell_media();
-        if let Some(g) = &mut self.gpu {
-            let settled = g.resize_at.is_some_and(|t| t.elapsed() >= RESIZE_SETTLE);
-            if g.force_fit || (settled && [g.config.width, g.config.height] != g.desired) {
-                g.config.width = g.desired[0];
-                g.config.height = g.desired[1];
-                g.fit();
-            } else if settled {
-                g.resize_at = None;
-            }
+        if let Some(g) = &mut self.gpu
+            && (g.force_fit || [g.config.width, g.config.height] != g.desired)
+        {
+            g.config.width = g.desired[0];
+            g.config.height = g.desired[1];
+            g.fit();
         }
         let Some(g) = &self.gpu else { return };
         let (bar, centres, size) = self.bar(g);
@@ -4664,12 +4716,6 @@ impl App {
             let [top, low, tab] = self.pills;
             rects = vec![top, low, tab];
             info = vec![[top[3] / 2.0, 0.0, 0.0, 0.0], [low[3] / 2.0, 0.0, 0.0, 0.0], [tab[3] / 2.0, if tab[2] > 0.0 { 1.0 } else { -1.0 }, 0.0, 0.0]];
-            // The page's card (kind 9 for the shader); shapes this close must not flow together.
-            if let Some(c) = self.page_card {
-                rects.push(c);
-                info.push([28.0 * k, 0.0, 9.0, 0.0]);
-                u[11] = 8.0 * k;
-            }
         } else {
             for (i, c) in centres.iter().enumerate() {
                 let s = size * (1.0 + 0.2 * self.hover[i].x);
@@ -4762,6 +4808,50 @@ impl App {
         let (glass0, on_bar, glass1, on_panel) = if flat { (none, none, none, none) } else { (glass0, on_bar, glass1, on_panel) };
         pass(&mut enc, &g.targets[1], &g.binds[1], &[(&g.copy, 0, whole), (&g.glass, 0, glass0), (&g.bar, 0, on_bar)]);
         pass(&mut enc, &view, &g.binds[2], &[(&g.copy, 0, whole), (&g.glass, 1, glass1), (&g.text, 0, on_panel)]);
+        let shot_readback = if self.take_screenshot {
+            self.take_screenshot = false;
+            let is_8bit = matches!(
+                g.config.format,
+                wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb
+            );
+            if !is_8bit {
+                let msg = if self.config.arabic { "صيغة الشاشة غير مدعومة للسكرين شوت" } else { "Unsupported surface format for screenshot" };
+                self.status = Some((msg.to_string(), Instant::now()));
+                None
+            } else {
+                let (tw, th) = (g.config.width.max(1), g.config.height.max(1));
+                let shot_tex = g.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("screenshot"),
+                    size: wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: g.config.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+                let shot_view = shot_tex.create_view(&Default::default());
+                pass(&mut enc, &shot_view, &g.binds[2], &[(&g.copy, 0, whole), (&g.glass, 1, glass1), (&g.text, 0, on_panel)]);
+                if let Some(ui) = &mut self.ui {
+                    ui.render(&g.device, &g.queue, &mut enc, &shot_view, [sw, sh], ui::OVER);
+                }
+                let bpr = (tw * 4).div_ceil(256) * 256;
+                let buf = g.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("screenshot-buf"),
+                    size: (bpr as u64) * (th as u64),
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                enc.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo { texture: &shot_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: Some(th) } },
+                    wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
+                );
+                Some((buf, tw, th, bpr, matches!(g.config.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb)))
+            }
+        } else {
+            None
+        };
         if let Some(ui) = &mut self.ui {
             ui.render(&g.device, &g.queue, &mut enc, &view, [sw, sh], ui::OVER);
             ui.end();
@@ -4769,6 +4859,44 @@ impl App {
         g.queue.submit([enc.finish()]);
         let t1 = Instant::now();
         g.queue.present(frame);
+        if let Some((buf, tw, th, bpr, is_bgra)) = shot_readback {
+            buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+            let _ = g.device.poll(wgpu::PollType::wait_indefinitely());
+            if let Ok(mapped) = buf.slice(..).get_mapped_range() {
+                let mut rgba = Vec::with_capacity((tw * th * 4) as usize);
+                for y in 0..th as usize {
+                    let row = &mapped[y * bpr as usize..y * bpr as usize + (tw * 4) as usize];
+                    for px in row.as_chunks::<4>().0 {
+                        if is_bgra {
+                            rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                        } else {
+                            rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                        }
+                    }
+                }
+                drop(mapped);
+                buf.unmap();
+                let copied = win::copy_rgba_to_clipboard(&rgba, tw, th);
+                let dir = std::env::var_os("USERPROFILE")
+                    .or_else(|| std::env::var_os("HOME"))
+                    .map(|h| std::path::PathBuf::from(h).join("Pictures"))
+                    .unwrap_or_else(|| std::path::PathBuf::from("."));
+                let name = format!("RyM-{}.png", chrono::Local::now().format("%Y%m%d-%H%M%S-%3f"));
+                let path = dir.join(&name);
+                let (tx, wake) = (self.tx.clone(), self.wake.clone());
+                // Encode PNG on a background worker and report the real result back to the toast.
+                self.rt.spawn_blocking(move || {
+                    let res = std::fs::create_dir_all(&dir)
+                        .map_err(|e| e.to_string())
+                        .and_then(|()| image::save_buffer(&path, &rgba, tw, th, image::ColorType::Rgba8).map_err(|e| e.to_string()))
+                        .map(|()| name);
+                    let _ = tx.send(Got::Screenshot(res, copied));
+                    if let Some(w) = wake {
+                        let _ = w.send_event(UserEvent::Wake);
+                    }
+                });
+            }
+        }
         trace(format_args!("frame {:.1} ms, present {:.1} ms", t1.duration_since(t0).as_secs_f64() * 1e3, t1.elapsed().as_secs_f64() * 1e3));
         if let Some((start, frames)) = &mut self.bench {
             *frames += 1;
@@ -4955,7 +5083,6 @@ fn main() {
         config_moved: false,
         content_off: [0.0, 0.0],
         page_rect: [0.0; 4],
-        page_card: None,
         thumbs_asked: Default::default(),
         window_size: [1100.0, 720.0],
         media: None,
@@ -4970,6 +5097,8 @@ fn main() {
         #[cfg(windows)]
         capture: None,
         capture_failed: false,
+        capture_retry_at: None,
+        take_screenshot: false,
         grid_view: true,
         now_expanded: false,
         auto_radio: true,
@@ -5048,6 +5177,28 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use rymplayer::api::Track;
+
+    #[test]
+    fn average_favours_vivid_cover_colour_over_dark_borders() {
+        let mut img = image::RgbaImage::new(16, 16);
+        for (x, _, p) in img.enumerate_pixels_mut() {
+            *p = if x < 8 { image::Rgba([240, 60, 160, 255]) } else { image::Rgba([10, 10, 10, 255]) };
+        }
+        let c = super::average(&img);
+        // Vivid pink should dominate over the black half.
+        assert!(c[0] > 200 && c[2] > 130 && c[1] < 80, "got {c:?}");
+    }
+
+    #[test]
+    fn an_older_session_save_never_writes_over_a_newer_one() {
+        let old = super::next_session_ticket();
+        let new = super::next_session_ticket();
+        let mut wrote = Vec::new();
+        // The newer save runs first (threads can do that); the older one must then be dropped.
+        assert!(super::write_if_newest(new, || wrote.push("new")));
+        assert!(!super::write_if_newest(old, || wrote.push("old")));
+        assert_eq!(wrote, ["new"]);
+    }
 
     fn track(id: &str) -> Track {
         Track {

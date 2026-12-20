@@ -64,6 +64,8 @@ pub struct Capture {
     total: Arc<AtomicUsize>,
     /// Where the window is, in this monitor's pixels: x, y, width, height.
     window: Arc<[AtomicI32; 4]>,
+    /// Set when the captured monitor handle stays invalid (unplugged / resolution changed).
+    restart: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
     handles: [usize; RING],
     pub size: [u32; 2],
@@ -92,16 +94,17 @@ impl Capture {
         let stop = Arc::new(AtomicBool::new(false));
         let published = Arc::new(AtomicUsize::new(0));
         let window = Arc::new([AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0)]);
+        let restart = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel::<Result<Started, String>>();
         let total = Arc::new(AtomicUsize::new(0));
-        let (s, p, w, n) = (stop.clone(), published.clone(), window.clone(), total.clone());
+        let (s, p, w, n, r) = (stop.clone(), published.clone(), window.clone(), total.clone(), restart.clone());
         let join = std::thread::Builder::new()
             .name("rym-capture".into())
             .spawn(move || unsafe {
                 match Worker::new(luid, at) {
                     Ok(mut worker) => {
                         let _ = tx.send(Ok(Started { handles: worker.handles, size: worker.size, origin: worker.origin }));
-                        worker.run(&s, &p, &n, &w, &wake);
+                        worker.run(&s, &p, &n, &w, &r, &wake);
                     }
                     Err(e) => {
                         let _ = tx.send(Err(e));
@@ -110,7 +113,7 @@ impl Capture {
             })
             .map_err(|e| e.to_string())?;
         match rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(started)) => Ok(Capture { stop, published, total, window, join: Some(join), handles: started.handles, size: started.size, origin: started.origin }),
+            Ok(Ok(started)) => Ok(Capture { stop, published, total, window, restart, join: Some(join), handles: started.handles, size: started.size, origin: started.origin }),
             Ok(Err(e)) => {
                 let _ = join.join();
                 Err(e)
@@ -130,9 +133,9 @@ impl Capture {
         }
     }
 
-    /// The capture thread gave up (too many failures, e.g. a long full-screen game): start again.
-    pub fn stopped(&self) -> bool {
-        self.join.as_ref().is_none_or(|j| j.is_finished())
+    /// True if the monitor handle became stale (resolution change or disconnect) and should be reopened.
+    pub fn needs_restart(&self) -> bool {
+        self.restart.load(Ordering::Relaxed)
     }
 
     /// How many pictures have been published since the start.
@@ -210,11 +213,9 @@ impl Worker {
         let mut i = 0;
         while let Ok(o) = adapter.EnumOutputs(i) {
             let desc = o.GetDesc().map_err(e("output desc"))?;
-            if rect_contains(&desc.DesktopCoordinates, at) || found.is_none() && i == 0 {
+            if rect_contains(&desc.DesktopCoordinates, at) {
                 found = Some((o.cast::<IDXGIOutput1>().map_err(e("IDXGIOutput1"))?, desc.DesktopCoordinates));
-                if rect_contains(&desc.DesktopCoordinates, at) {
-                    break;
-                }
+                break;
             }
             i += 1;
         }
@@ -226,6 +227,9 @@ impl Worker {
         D3D11CreateDevice(&adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut ctx))
             .map_err(e("D3D11CreateDevice"))?;
         let (device, ctx) = (device.ok_or("no D3D11 device")?, ctx.ok_or("no D3D11 context")?);
+        // First, because it is the one that fails while a full-screen game holds the screen, and a
+        // failure after the handles below would leak the whole ring (they are only closed in Drop).
+        let dupl = Self::duplicate(&output, &device)?;
 
         // The pictures the glass reads: one per ring place, shared by NT handle.
         let desc = D3D11_TEXTURE2D_DESC {
@@ -253,7 +257,6 @@ impl Worker {
         let mut query = None;
         device.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut query)).map_err(e("CreateQuery"))?;
         let query = query.ok_or("no query")?;
-        let dupl = Self::duplicate(&output, &device)?;
         Ok(Worker { device, ctx, output, dupl, ring, query, handles, size, origin: [rc.left, rc.top] })
     }
 
@@ -267,15 +270,16 @@ impl Worker {
         output.DuplicateOutput(device).map_err(|e| format!("DuplicateOutput: {e} (is another program already duplicating this screen?)"))
     }
 
-    unsafe fn run(&mut self, stop: &AtomicBool, published: &AtomicUsize, total: &AtomicUsize, window: &[AtomicI32; 4], wake: &(dyn Fn() + Send)) {
+    unsafe fn run(&mut self, stop: &AtomicBool, published: &AtomicUsize, total: &AtomicUsize, window: &[AtomicI32; 4], restart: &AtomicBool, wake: &(dyn Fn() + Send)) {
         let mut rects = vec![RECT::default(); 64];
-        let mut failures = 0u32;
+        let mut lost = 0u32;
+        // Never gives up on its own: after a long full-screen game the screen comes back, and so does the glass.
         while !stop.load(Ordering::Relaxed) {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res: Option<IDXGIResource> = None;
             match self.dupl.AcquireNextFrame(100, &mut info, &mut res) {
                 Ok(()) => {
-                    failures = 0;
+                    lost = 0;
                     // 0: only the pointer moved. The pointer is not in the picture anyway.
                     if info.LastPresentTime != 0
                         && let Some(frame) = res.as_ref().and_then(|r| r.cast::<ID3D11Texture2D>().ok())
@@ -312,18 +316,20 @@ impl Worker {
                 Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
                     // A mode change, the lock screen, a full-screen game: look again in a moment.
                     std::thread::sleep(Duration::from_millis(250));
-                    match Self::duplicate(&self.output, &self.device) {
-                        Ok(d) => self.dupl = d,
-                        Err(_) => failures += 1,
+                    if let Ok(d) = Self::duplicate(&self.output, &self.device) {
+                        self.dupl = d;
+                        lost = 0;
+                    } else {
+                        lost += 1;
+                        if lost >= 5 {
+                            // Monitor may have disconnected or resized in place: ask sync_capture to reopen it.
+                            restart.store(true, Ordering::Relaxed);
+                            wake();
+                        }
+                        std::thread::sleep(Duration::from_millis(750));
                     }
                 }
-                Err(_) => {
-                    failures += 1;
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            }
-            if failures > 100 {
-                break;
+                Err(_) => std::thread::sleep(Duration::from_millis(100)),
             }
         }
     }

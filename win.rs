@@ -27,7 +27,9 @@ mod imp {
     const THB_FLAGS: u32 = 0x8;
     const THBF_ENABLED: u32 = 0x0;
 
+    const WM_ERASEBKGND: u32 = 0x0014;
     const WM_COMMAND: u32 = 0x0111;
+    const BLACK_BRUSH: i32 = 4;
     const THBN_CLICKED: u16 = 0x1800;
 
     const BTN_PREV: u32 = 101;
@@ -35,11 +37,27 @@ mod imp {
     const BTN_NEXT: u32 = 103;
 
     #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
     struct Margins {
         left: i32,
         right: i32,
         top: i32,
         bottom: i32,
+    }
+
+    #[repr(C)]
+    struct DwmBlurBehind {
+        flags: u32,
+        enable: i32,
+        rgn: *mut c_void,
+        transition_on_max: i32,
     }
 
     #[repr(C)]
@@ -103,6 +121,7 @@ mod imp {
     unsafe extern "system" {
         fn DwmSetWindowAttribute(hwnd: Hwnd, attr: u32, val: *const c_void, size: u32) -> Hresult;
         fn DwmExtendFrameIntoClientArea(hwnd: Hwnd, margins: *const Margins) -> Hresult;
+        fn DwmEnableBlurBehindWindow(hwnd: Hwnd, bb: *const DwmBlurBehind) -> Hresult;
     }
 
     #[link(name = "ole32")]
@@ -115,6 +134,28 @@ mod imp {
     unsafe extern "system" {
         fn CreateIcon(inst: *mut c_void, w: i32, h: i32, planes: u8, bpp: u8, and_bits: *const u8, xor_bits: *const u8) -> Hicon;
         fn DestroyIcon(icon: Hicon) -> i32;
+        fn GetClientRect(hwnd: Hwnd, rc: *mut Rect) -> i32;
+        fn FillRect(hdc: *mut c_void, rc: *const Rect, brush: *mut c_void) -> i32;
+        fn InvalidateRect(hwnd: Hwnd, rc: *const Rect, erase: i32) -> i32;
+        fn OpenClipboard(hwnd: Hwnd) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn GetClipboardData(format: u32) -> *mut c_void;
+        fn SetClipboardData(format: u32, mem: *mut c_void) -> *mut c_void;
+        fn CloseClipboard() -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn GetStockObject(i: i32) -> *mut c_void;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+        fn GlobalLock(mem: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(mem: *mut c_void) -> i32;
+        fn GlobalFree(mem: *mut c_void) -> *mut c_void;
+        fn GlobalSize(mem: *mut c_void) -> usize;
     }
 
     type SubclassProc = unsafe extern "system" fn(Hwnd, u32, usize, isize, usize, usize) -> isize;
@@ -128,6 +169,17 @@ mod imp {
     static CALLBACK: OnceLock<Box<dyn Fn(u8) + Send + Sync>> = OnceLock::new();
 
     unsafe extern "system" fn subclass_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize, _id: usize, _data: usize) -> isize {
+        // Fill client GDI surface with BLACK_BRUSH (alpha 0 under DwmExtendFrameIntoClientArea)
+        // so Windows 11 Acrylic shows through cleanly and the window never flashes or washes white.
+        if msg == WM_ERASEBKGND {
+            let mut rc = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+            unsafe {
+                if GetClientRect(hwnd, &mut rc) != 0 {
+                    FillRect(wparam as *mut c_void, &rc, GetStockObject(BLACK_BRUSH));
+                    return 1;
+                }
+            }
+        }
         if msg == WM_COMMAND {
             let hi = ((wparam >> 16) & 0xffff) as u16;
             let lo = (wparam & 0xffff) as u32;
@@ -254,6 +306,9 @@ mod imp {
         fn apply_backdrop(&self) {
             let (desktop_glass, acrylic) = (self.glass.get(), self.acrylic.get());
             unsafe {
+                // Turn off legacy Vista blur-behind so it never conflicts with Win11 Acrylic.
+                let bb = DwmBlurBehind { flags: 1, enable: 0, rgn: std::ptr::null_mut(), transition_on_max: 0 };
+                let _ = DwmEnableBlurBehindWindow(self.hwnd, &bb);
                 let dark: u32 = 1;
                 let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const u32 as *const c_void, 4);
                 // The glass frame covers the window only with Acrylic behind it; without, Windows would fill it white.
@@ -265,6 +320,7 @@ mod imp {
                 let _ = DwmExtendFrameIntoClientArea(self.hwnd, &m);
                 let backdrop: u32 = if desktop_glass && acrylic { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
                 let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop as *const u32 as *const c_void, 4);
+                let _ = InvalidateRect(self.hwnd, std::ptr::null(), 1);
             }
         }
 
@@ -303,6 +359,69 @@ mod imp {
             }
         }
     }
+    pub fn copy_text_to_clipboard(s: &str) {
+        const CF_UNICODETEXT: u32 = 13;
+        let bytes: Vec<u8> = s.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect();
+        set_clipboard(CF_UNICODETEXT, &bytes);
+    }
+
+    pub fn paste_text_from_clipboard() -> Option<String> {
+        const CF_UNICODETEXT: u32 = 13;
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return None;
+            }
+            let mut out = None;
+            let mem = GetClipboardData(CF_UNICODETEXT);
+            if !mem.is_null() {
+                let ptr = GlobalLock(mem) as *const u16;
+                if !ptr.is_null() {
+                    // Bounded by the block's size: a text without its closing zero must not read past it.
+                    let max = GlobalSize(mem) / 2;
+                    let mut len = 0;
+                    while len < max && *ptr.add(len) != 0 {
+                        len += 1;
+                    }
+                    out = Some(String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len)));
+                    GlobalUnlock(mem);
+                }
+            }
+            CloseClipboard();
+            out
+        }
+    }
+
+    pub fn copy_rgba_to_clipboard(rgba: &[u8], w: u32, h: u32) -> bool {
+        const CF_DIB: u32 = 8;
+        let dib = super::rgba_to_dib(rgba, w, h);
+        !dib.is_empty() && set_clipboard(CF_DIB, &dib)
+    }
+
+    /// Puts `data` on the clipboard as `format`; Windows owns the memory once it is set.
+    fn set_clipboard(format: u32, data: &[u8]) -> bool {
+        const GMEM_MOVEABLE: u32 = 0x0002;
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return false;
+            }
+            EmptyClipboard();
+            let mem = GlobalAlloc(GMEM_MOVEABLE, data.len());
+            let mut ok = false;
+            if !mem.is_null() {
+                let ptr = GlobalLock(mem) as *mut u8;
+                if !ptr.is_null() {
+                    std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
+                    GlobalUnlock(mem);
+                    ok = !SetClipboardData(format, mem).is_null();
+                }
+                if !ok {
+                    GlobalFree(mem);
+                }
+            }
+            CloseClipboard();
+            ok
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -317,6 +436,57 @@ mod imp {
         pub fn set_acrylic(&self, _on: bool) {}
         pub fn update(&mut self, _playing: bool, _frac: f32) {}
     }
+    pub fn copy_rgba_to_clipboard(_rgba: &[u8], _w: u32, _h: u32) -> bool {
+        false
+    }
+    pub fn copy_text_to_clipboard(_s: &str) {}
+    pub fn paste_text_from_clipboard() -> Option<String> {
+        None
+    }
 }
 
-pub use imp::Taskbar;
+/// Encodes opaque RGBA pixels into a 32-bpp bottom-up Windows DIB (`BITMAPINFOHEADER` + BGRX rows).
+pub fn rgba_to_dib(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let expected = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    if w == 0 || h == 0 || rgba.len() < expected {
+        return Vec::new();
+    }
+    let img_bytes = expected as u32;
+    let mut out = Vec::with_capacity(40 + expected);
+    out.extend_from_slice(&40u32.to_le_bytes()); // biSize
+    out.extend_from_slice(&(w as i32).to_le_bytes()); // biWidth
+    out.extend_from_slice(&(h as i32).to_le_bytes()); // biHeight (positive = bottom-up)
+    out.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+    out.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
+    out.extend_from_slice(&0u32.to_le_bytes()); // biCompression = BI_RGB
+    out.extend_from_slice(&img_bytes.to_le_bytes()); // biSizeImage
+    out.extend_from_slice(&[0u8; 16]); // XPels, YPels, ClrUsed, ClrImportant
+    let row = w as usize * 4;
+    for y in (0..h as usize).rev() {
+        let src = &rgba[y * row..(y + 1) * row];
+        for px in src.as_chunks::<4>().0 {
+            out.extend_from_slice(&[px[2], px[1], px[0], 255]);
+        }
+    }
+    out
+}
+
+pub use imp::{Taskbar, copy_rgba_to_clipboard, copy_text_to_clipboard, paste_text_from_clipboard};
+
+#[cfg(test)]
+mod tests {
+    use super::rgba_to_dib;
+
+    #[test]
+    fn rgba_to_dib_flips_rows_and_swaps_rb() {
+        // 1x2 image: top row red, bottom row blue.
+        let rgba = [255, 0, 0, 255, 0, 0, 255, 128];
+        let dib = rgba_to_dib(&rgba, 1, 2);
+        assert_eq!(dib.len(), 40 + 8);
+        assert_eq!(u32::from_le_bytes(dib[0..4].try_into().unwrap()), 40);
+        // Bottom row (blue) comes first in BGRA: [255, 0, 0, 255].
+        assert_eq!(&dib[40..44], &[255, 0, 0, 255]);
+        // Top row (red) comes second in BGRA: [0, 0, 255, 255].
+        assert_eq!(&dib[44..48], &[0, 0, 255, 255]);
+    }
+}
