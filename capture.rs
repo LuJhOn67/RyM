@@ -57,6 +57,22 @@ struct Started {
     origin: [i32; 2],
 }
 
+// A message nobody takes (the start timed out) still owns its handles.
+impl Drop for Started {
+    fn drop(&mut self) {
+        close(&self.handles);
+    }
+}
+
+/// An open NT handle keeps its texture alive: without this each start leaks the whole ring.
+fn close(handles: &[usize; RING]) {
+    for &h in handles.iter().filter(|&&h| h != 0) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(HANDLE(h as *mut c_void));
+        }
+    }
+}
+
 pub struct Capture {
     stop: Arc<AtomicBool>,
     published: Arc<AtomicUsize>,
@@ -78,12 +94,7 @@ impl Drop for Capture {
         if let Some(j) = self.join.take() {
             let _ = j.join();
         }
-        // An open NT handle keeps its texture alive: without this each start leaks the whole ring.
-        for h in self.handles {
-            unsafe {
-                let _ = windows::Win32::Foundation::CloseHandle(HANDLE(h as *mut c_void));
-            }
-        }
+        close(&self.handles);
     }
 }
 
@@ -112,15 +123,16 @@ impl Capture {
                 }
             })
             .map_err(|e| e.to_string())?;
-        match rx.recv_timeout(Duration::from_millis(800)) {
-            Ok(Ok(started)) => Ok(Capture { stop, published, total, window, restart, join: Some(join), handles: started.handles, size: started.size, origin: started.origin }),
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            // The handles move to the Capture; zeros are left behind for Started's drop.
+            Ok(Ok(mut started)) => Ok(Capture { stop, published, total, window, restart, join: Some(join), handles: std::mem::take(&mut started.handles), size: started.size, origin: started.origin }),
             Ok(Err(e)) => {
                 let _ = join.join();
                 Err(e)
             }
             Err(_) => {
                 stop.store(true, Ordering::Relaxed);
-                Err("capture did not start in 0.8 s".into())
+                Err("capture did not start in 5 s".into())
             }
         }
     }
@@ -441,5 +453,25 @@ pub fn hide_from_capture(hwnd: isize, hide: bool) -> Result<(), String> {
             return Err(format!("the window's capture setting is {got} after setting it to {}", if hide { "exclude" } else { "none" }));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_start_nobody_waited_for_closes_its_handles() {
+        use windows::Win32::System::Threading::{CreateEventW, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE};
+        use windows::core::HSTRING;
+        // Named, so the check asks about the object: a closed handle's number is soon reused elsewhere.
+        let names: [HSTRING; RING] = std::array::from_fn(|i| HSTRING::from(format!("rym-capture-test-{}-{i}", std::process::id())));
+        let handles: [usize; RING] = std::array::from_fn(|i| unsafe { CreateEventW(None, false, false, &names[i]) }.unwrap().0 as usize);
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(rx);
+        let _ = tx.send(Started { handles, size: [0; 2], origin: [0; 2] });
+        for name in &names {
+            assert!(unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, name) }.is_err(), "{name} was left open");
+        }
     }
 }

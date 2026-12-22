@@ -68,6 +68,9 @@ struct Gpu {
     /// The visible drops: one quad each.
     bead: wgpu::RenderPipeline,
     bead_buf: wgpu::Buffer,
+    /// The context menu's pane of glass, and the first half of its blur.
+    menu: wgpu::RenderPipeline,
+    menu_blur: wgpu::RenderPipeline,
     /// The song on the bar (views[4]), drawn again when the song changes.
     now: wgpu::Texture,
     bg_size: [f32; 2],
@@ -135,6 +138,26 @@ fn bead_pipeline(device: &wgpu::Device, pl: &wgpu::PipelineLayout, shader: &wgpu
             module: shader,
             entry_point: Some("fs_bead"),
             targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+            compilation_options: Default::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// A pipeline that shades the window with `fs` (one triangle covering it).
+fn screen_pipeline(device: &wgpu::Device, pl: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, format: wgpu::TextureFormat, fs: &str, blend: Option<wgpu::BlendState>) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: Some(pl),
+        vertex: wgpu::VertexState { module: shader, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fs),
+            targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
             compilation_options: Default::default(),
         }),
         multiview_mask: None,
@@ -301,13 +324,57 @@ fn rains(on: bool, style: usize, amount: f32, water: bool) -> bool {
     on && style <= 1 && (amount > 0.0 || water)
 }
 
-/// The least time between two frames. When only the rain moves it needs no more than 60 a second,
-/// and 30 behind another window (a game keeps the card to itself).
-fn frame_gap(screen: std::time::Duration, rain_only: bool, focused: bool) -> std::time::Duration {
-    if !rain_only {
-        return screen;
+/// The least time between two frames. `limit` is the user's frames a second (0: auto), never
+/// faster than the screen. On auto, when only the rain moves: a whole number of screen
+/// refreshes, so the drops move evenly (every one up to 100 Hz, every second one above).
+/// Rain behind another window gets 30 a second at most (a game keeps the card to itself).
+fn frame_gap(screen: std::time::Duration, rain_only: bool, focused: bool, limit: u32) -> std::time::Duration {
+    let second = std::time::Duration::from_secs(1);
+    let chosen = (limit > 0).then(|| screen.max(second / limit));
+    if rain_only && !focused {
+        return chosen.unwrap_or(screen).max(second / 30);
     }
-    screen.max(std::time::Duration::from_secs(1) / if focused { 60 } else { 30 })
+    chosen.unwrap_or(if rain_only && screen < second / 100 { screen * 2 } else { screen })
+}
+
+/// The frame limits Settings offers: auto (0), then the screen's rate over 2, 3... down to 30,
+/// so each of them moves evenly.
+fn fps_choices(hz: u32) -> Vec<f32> {
+    let mut list: Vec<f32> = (2..).map(|n| (hz as f32 / n as f32).round()).take_while(|f| *f >= 30.0).collect();
+    list.push(0.0);
+    list.reverse();
+    list
+}
+
+/// A frame limit from the theme file or a screen reader: 0 is auto; under 30 the springs would
+/// run in slow motion.
+fn fps_from(v: f32) -> u32 {
+    if v < 1.0 { 0 } else { v.clamp(30.0, 500.0) as u32 }
+}
+
+/// A screen reader moved the limit: stepping down past the lowest goes back to auto.
+fn fps_step(now: u32, v: f32) -> u32 {
+    if v < 30.0 && v < now as f32 { 0 } else { fps_from(v) }
+}
+
+/// What the next frame counts from. A frame that wakes a little late counts from when it was
+/// due, so the lateness doesn't add up; after a stall, or drawn early (a resize), from now.
+fn pace(slot: Instant, now: Instant, gap: std::time::Duration) -> Instant {
+    if now >= slot + gap && now < slot + gap * 2 { slot + gap } else { now }
+}
+
+/// The first artist of "A, B" or "A & B": how RyM's listening stats name them.
+fn first_artist(artist: &str) -> &str {
+    artist.split([',', '&']).next().unwrap_or_default().trim()
+}
+
+/// The user's own numbers for an artist: songs of theirs liked, and plays.
+// shortcut: plays come from the play history, which keeps 300 songs; count them in RyM's stats if that falls short.
+fn artist_numbers(name: &str, liked: &[rymplayer::api::Track], played: &[rymplayer::recent::Played]) -> (usize, u32) {
+    let name = first_artist(name);
+    let likes = liked.iter().filter(|t| first_artist(&t.artist) == name).count();
+    let plays = played.iter().filter(|p| first_artist(&p.track.artist) == name).map(|p| p.plays).sum();
+    (likes, plays)
 }
 
 /// How long a new list's entrance lasts, in seconds.
@@ -350,6 +417,8 @@ struct App {
     song: usize,
     fonts: Option<FontSystem>,
     last: Instant,
+    /// When the last frame was due; the next one is one gap after it.
+    slot: Instant,
     /// RyM's recently played songs (empty: the made-up SONGS, silent).
     tracks: Vec<Track>,
     audio: Option<rymplayer::audio::Audio>,
@@ -428,6 +497,8 @@ struct App {
     rain_on: bool,
     /// How much of it (0 to 1; 1 is `RAIN_RATE` drops a second), and the drops themselves.
     rain_amount: f32,
+    /// Frames a second at most (0: the screen's own rate).
+    fps_limit: u32,
     drops: drops::Drops,
     /// The last frame asked for the next one because of the rain alone.
     rain_only: bool,
@@ -1154,9 +1225,7 @@ impl App {
         } else {
             self.liked_tracks.retain(|t| t.video_id != track.video_id);
         }
-        let liked_snap = self.liked_tracks.clone();
-        let likes_snap = self.likes.clone();
-        self.rt.spawn_blocking(move || rymplayer::likes::save(&liked_snap, &likes_snap));
+        rymplayer::likes::save(&self.liked_tracks, &self.likes);
         self.toast(match (liked, self.config.arabic) { (true, true) => format!("انضاف للمعجبة ♥ {}", track.title), (false, true) => format!("انشال من المعجبة: {}", track.title), (true, false) => format!("Added to liked ♥ {}", track.title), (false, false) => format!("Removed from liked: {}", track.title) });
         if rymplayer::is_youtube(&track.video_id) && rymplayer::secret::has_cookie() {
             let vid = track.video_id;
@@ -1180,9 +1249,9 @@ impl App {
 
     /// Opens an artist's full catalogue page (falls back to searching their tracks if they
     /// don't have a dedicated YouTube Music artist channel).
-    fn open_artist(&mut self, track: Track) {
-        let name = track.artist.clone();
-        let id = track.artist_id.clone();
+    /// An artist's songs, under their name and the user's own numbers for them.
+    fn open_artist(&mut self, name: String, id: Option<String>) {
+        let liked = self.liked_tracks.clone();
         let ar = self.config.arabic;
         self.now_expanded = false;
         self.page = Page::Songs;
@@ -1190,14 +1259,19 @@ impl App {
         self.toast(if ar { format!("جاي يفتح صفحة الفنان: {name}…") } else { format!("Opening artist: {name}…") });
         let header = if ar { format!("الفنان: {name}") } else { format!("Artist: {name}") };
         self.ask(async move {
+            let played = rymplayer::recent::load();
+            let (likes, plays) = artist_numbers(&name, &liked, &played);
+            let numbers = if ar { format!("إعجاباتك: {likes} · تشغيلاتك: {plays}") } else { format!("Your likes: {likes} · Your plays: {plays}") };
+            // Failing an id, the one on a song of theirs played before: a name cut at "&" still finds the right page.
+            let id = id.filter(|c| !c.is_empty()).or_else(|| played.iter().filter(|p| first_artist(&p.track.artist) == first_artist(&name)).find_map(|p| p.track.artist_id.clone()));
             let res = async {
                 let api = match signed().await {
                     Ok(a) => a,
                     Err(_) => rymplayer::api::Api::guest().await?,
                 };
                 let cid = match id {
-                    Some(c) if !c.is_empty() => Some(c),
-                    _ => api.clone().artist_id_for(name.clone()).await.ok().flatten(),
+                    Some(c) => Some(c),
+                    None => api.clone().artist_id_for(name.clone()).await.ok().flatten(),
                 };
                 if let Some(c) = cid
                     && let Ok(list) = api.clone().artist_page(c).await
@@ -1213,7 +1287,7 @@ impl App {
                 Ok(found)
             }
             .await;
-            Got::Page(header, res)
+            Got::Page(format!("{header}\n{numbers}"), res)
         });
     }
 
@@ -2021,6 +2095,8 @@ impl App {
         ui.light = self.is_light_bg();
         // A menu opened by this frame's click (the ••• button) must not be closed by that same click.
         let menu_before = self.menu.is_some();
+        // The mini player draws no menu, so one left open must not freeze it.
+        ui.modal = menu_before && !self.mini_mode;
         let fonts = &mut font_system;
         let (y, h, gap) = (14.0 * k, 34.0 * k, 10.0 * k);
         let mut go = None;
@@ -2214,7 +2290,7 @@ impl App {
             } else {
                 ["Play now", "Play next (Queue)", "Start Radio 📻", like_label, "Watch Video 🎬", "Download Video 🎬", "Artist page", "Album page", "Download offline", "Copy title", "Copy link", "Recommend more 👍", "Don't recommend 👎"]
             };
-            let picked = ui.menu(fonts, pos, [sw, sh], &items);
+            let picked = ui.menu(fonts, pos, [sw, sh], &items, self.style <= 1 && !self.mini_mode);
             if !menu_before {
                 // Just opened: it stays until a later click or Escape.
             } else if let Some(choice) = picked {
@@ -2257,7 +2333,7 @@ impl App {
                 }
                 6 => {
                     if let Some(t) = self.tracks.get(row).cloned() {
-                        self.open_artist(t);
+                        self.open_artist(t.artist, t.artist_id);
                     }
                 }
                 7 => {
@@ -2378,8 +2454,8 @@ impl App {
         // A held button (a drag) counts as movement too.
         self.rain_only = raining && !moving && !self.ui.as_ref().is_some_and(|u| u.down);
         if moving || raining {
-            let gap = frame_gap(self.gap, self.rain_only, g.window.has_focus());
-            let target = self.last + gap;
+            let gap = frame_gap(self.gap, self.rain_only, g.window.has_focus(), self.fps_limit);
+            let target = self.slot + gap;
             if self.bench.is_some() || Instant::now() >= target {
                 g.window.request_redraw();
             } else {
@@ -2664,9 +2740,8 @@ impl App {
             home::Kind::Songs => self.play_from(row.cards.iter().filter_map(|c| c.track.clone()).collect(), ci),
             home::Kind::Artists => {
                 if let Some(c) = row.cards.get(ci) {
-                    self.query = c.label.clone();
                     self.set_page(Page::Songs);
-                    self.search();
+                    self.open_artist(c.label.clone(), None);
                 }
             }
         }
@@ -2690,7 +2765,13 @@ impl App {
             if ui.button(fonts, back_r, if ar { "← رجوع" } else { "← Back" }) {
                 self.open_shelf(self.shelf);
             }
-            ui.text(fonts, &title, x + 110.0 * k, 66.0 * k, 18.0, [1.0, 1.0, 1.0, 0.9], 420.0 * k);
+            match title.split_once('\n') {
+                Some((name, numbers)) => {
+                    ui.text(fonts, name, x + 110.0 * k, 59.0 * k, 17.0, [1.0, 1.0, 1.0, 0.9], 420.0 * k);
+                    ui.text(fonts, numbers, x + 110.0 * k, 83.0 * k, 12.0, [1.0, 1.0, 1.0, 0.55], 420.0 * k);
+                }
+                None => ui.text(fonts, &title, x + 110.0 * k, 66.0 * k, 18.0, [1.0, 1.0, 1.0, 0.9], 420.0 * k),
+            }
             x += 540.0 * k;
         } else {
             let shelves = if self.style == EXPRESSIVE { &[][..] } else { &Shelf::ALL[..] };
@@ -2945,7 +3026,7 @@ impl App {
                 1 => { self.shuffle = !self.shuffle; let msg = if self.shuffle { self.tr("الخلط: شغال", "Shuffle: On") } else { self.tr("الخلط: طافي", "Shuffle: Off") }.to_string(); self.toast(msg); }
                 2 => { self.repeat = self.repeat.next(); let lbl = self.repeat.label(self.config.arabic); self.toast(lbl); }
                 3 => if let Some(t) = cur_track.clone() { self.download_track(t); },
-                4 => if let Some(t) = cur_track.clone() { self.open_artist(t); },
+                4 => if let Some(t) = cur_track.clone() { self.open_artist(t.artist, t.artist_id); },
                 5 => if let Some(t) = cur_track.clone() && let Some(aid) = t.album_id {
                     let lbl = if t.album.is_empty() { t.title } else { t.album };
                     self.open_album(lbl, aid);
@@ -3270,6 +3351,12 @@ impl App {
         // Discord RPC, Auto-Radio, Desktop Glass toggles + Last.fm status.
         y += 46.0 * k;
         let mut tx = x;
+        let fps_lbl = match (self.fps_limit, ar) {
+            (0, true) => "الفريمات: تلقائي".to_string(),
+            (0, false) => "Frames: Auto".to_string(),
+            (n, true) => format!("الفريمات: {n} بالثانية"),
+            (n, false) => format!("Frames: {n} fps"),
+        };
         let toggles = [
             (if self.config.discord { if ar { "Discord RPC: شغال" } else { "Discord RPC: On" } } else if ar { "Discord RPC: طافي" } else { "Discord RPC: Off" }, self.config.discord, 0u8),
             (if self.auto_radio { if ar { "راديو تلقائي: شغال" } else { "Auto-Radio: On" } } else if ar { "راديو تلقائي: طافي" } else { "Auto-Radio: Off" }, self.auto_radio, 1u8),
@@ -3278,6 +3365,7 @@ impl App {
             (if self.light_mode { if ar { "وضع النهار: شغال" } else { "Light Mode: On" } } else if ar { "وضع النهار: طافي" } else { "Light Mode: Off" }, self.light_mode, 5u8),
             (if self.rain_on { if ar { "مطر على الزجاج: شغال" } else { "Rain on glass: On" } } else if ar { "مطر على الزجاج: طافي" } else { "Rain on glass: Off" }, self.rain_on, 6u8),
             (if self.desktop_capture { if ar { "انكسار سطح المكتب: شغال" } else { "Desktop Refraction: On" } } else if ar { "انكسار سطح المكتب: طافي" } else { "Desktop Refraction: Off" }, self.desktop_capture, 3u8),
+            (&fps_lbl, self.fps_limit > 0, 7u8),
         ];
         for (lbl, on, code) in toggles {
             let w = ui.measure(fonts, lbl, 14.0)[0] + 24.0 * k;
@@ -3331,6 +3419,11 @@ impl App {
                     }
                     6 => {
                         self.rain_on = !self.rain_on;
+                        self.save_theme();
+                    }
+                    7 => {
+                        let hz = (1.0 / self.gap.as_secs_f32()).round() as u32;
+                        self.fps_limit = next_choice(self.fps_limit as f32, &fps_choices(hz)) as u32;
                         self.save_theme();
                     }
                     _ => {}
@@ -3618,6 +3711,7 @@ impl App {
                 ("rain", _) => self.rain_on = value == "true",
                 ("rain_amount", _) => self.rain_amount = value.parse().map_or(self.rain_amount, |v: f32| v.clamp(0.0, 1.0)),
                 ("grid_view", _) => self.grid_view = value == "true",
+                ("fps_limit", Some(v)) => self.fps_limit = fps_from(v),
                 _ => {}
             }
         }
@@ -3679,7 +3773,7 @@ impl App {
 
     fn save_theme(&mut self) {
         let text = format!(
-            "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\ndesktop_glass = {}\ndesktop_capture = {}\nsong_color = {}\nlight_mode = {}\nrain = {}\nrain_amount = {}\ngrid_view = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n# the window's size when it was last closed\nwindow_width = {}\nwindow_height = {}\n",
+            "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\ndesktop_glass = {}\ndesktop_capture = {}\nsong_color = {}\nlight_mode = {}\nrain = {}\nrain_amount = {}\ngrid_view = {}\nfps_limit = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n# the window's size when it was last closed\nwindow_width = {}\nwindow_height = {}\n",
             STYLES.join(", "),
             STYLES[self.style],
             self.blur,
@@ -3692,6 +3786,7 @@ impl App {
             self.rain_on,
             self.rain_amount,
             self.grid_view,
+            self.fps_limit,
             self.rect[0],
             self.rect[1],
             self.window_size[0],
@@ -3966,6 +4061,7 @@ impl App {
             (l("السرعة", "Speed"), self.config.speed as f64, 0.5, 2.0),
             (l("الصدى", "Reverb"), self.config.reverb as f64, 0.0, 1.0),
             (l("كمية المطر", "Rain amount"), self.rain_amount as f64, 0.0, 1.0),
+            (l("حد الفريمات (0 تلقائي)", "Frame limit (0 is auto)"), self.fps_limit as f64, 0.0, 500.0),
         ]
     }
 
@@ -3988,9 +4084,10 @@ impl App {
                 self.save_config();
             }
             5 => self.rain_amount = v.clamp(0.0, 1.0),
+            6 => self.fps_limit = fps_step(self.fps_limit, v),
             _ => return,
         }
-        if i < 3 || i == 5 {
+        if matches!(i, 0..=2 | 5 | 6) {
             self.save_theme();
         }
         self.title();
@@ -4471,27 +4568,11 @@ impl ApplicationHandler<UserEvent> for App {
         let layout = glass_layout(&device);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("glass.wgsl").into()) });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let pipeline = |fs: &str, blend: Option<wgpu::BlendState>| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: None,
-                layout: Some(&pl),
-                vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fs),
-                    targets: &[Some(wgpu::ColorTargetState { format: config.format, blend, write_mask: wgpu::ColorWrites::ALL })],
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
+        let pipeline = |fs: &str, blend| screen_pipeline(&device, &pl, &shader, config.format, fs, blend);
         let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
         let (scene, copy, glass, text) = (pipeline("fs_scene", None), pipeline("fs_copy", None), pipeline("fs_glass", over), pipeline("fs_text", over));
         let bar = pipeline("fs_bar", over);
+        let (menu_blur, menu) = (pipeline("fs_menu_blur", None), pipeline("fs_menu", over));
         let bead = bead_pipeline(&device, &pl, &shader, config.format);
         let bead_buf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (drops::MAX_INSTANCES * 16) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         // Until `resize` makes the in-between textures, every pass reads the stand-in.
@@ -4520,6 +4601,8 @@ impl ApplicationHandler<UserEvent> for App {
             bar,
             bead,
             bead_buf,
+            menu,
+            menu_blur,
             now: now_tex,
             bg_size: [pw as f32, ph as f32],
             desk_tex: Vec::new(),
@@ -4736,22 +4819,14 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn new_events(&mut self, _: &ActiveEventLoop, cause: winit::event::StartCause) {
-        if let winit::event::StartCause::ResumeTimeReached { .. } = cause {
-            // Keep tracking listening time even while minimized (when Windows pauses WM_PAINT).
-            self.tick_listened();
-            if let Some(g) = &self.gpu {
-                g.window.request_redraw();
-            }
+        if let (winit::event::StartCause::ResumeTimeReached { .. }, Some(g)) = (cause, &self.gpu) {
+            g.window.request_redraw();
         }
     }
 }
 
 impl App {
-    /// While a song plays, the next time the window looks different: the progress line moves
-    /// a pixel, or the next lyrics line starts. Between a 20th of a second and one second, so
-    /// a laptop isn't woken ten times a second for nothing.
-    /// Records elapsed listening time since the previous tick; safe to call both from `draw()`
-    /// and from `ResumeTimeReached` so minimized playback never drops listening stats.
+    /// Adds the time heard since the last call to RyM's stats; nothing while paused or loading.
     fn tick_listened(&mut self) {
         let elapsed = self.listen_at.elapsed().as_secs_f32();
         self.listen_at = Instant::now();
@@ -4763,6 +4838,9 @@ impl App {
         }
     }
 
+    /// While a song plays, the next time the window looks different: the progress line moves
+    /// a pixel, or the next lyrics line starts. Between a 20th of a second and one second, so
+    /// a laptop isn't woken ten times a second for nothing.
     fn next_change(&self) -> std::time::Duration {
         let width = self.gpu.as_ref().map_or(1000.0, |g| self.progress_width(g)).max(1.0);
         let pixel = self.length() / width;
@@ -4875,9 +4953,9 @@ impl App {
         // At most one draw per screen refresh, but never hold back a resize.
         let resizing = self.gpu.as_ref().is_some_and(|g| g.force_fit || [g.config.width, g.config.height] != g.desired);
         let focused = self.gpu.as_ref().is_some_and(|g| g.window.has_focus());
-        let gap = frame_gap(self.gap, self.rain_only, focused);
-        if !resizing && self.bench.is_none() && t0 < self.last + gap {
-            self.due = Some(self.last + gap);
+        let gap = frame_gap(self.gap, self.rain_only, focused, self.fps_limit);
+        if !resizing && self.bench.is_none() && t0 < self.slot + gap {
+            self.due = Some(self.slot + gap);
             return;
         }
         self.due = None;
@@ -4885,6 +4963,7 @@ impl App {
         let real = self.last.elapsed().as_secs_f32().min(1.0);
         let dt = real.min(1.0 / 30.0);
         self.last = Instant::now();
+        self.slot = pace(self.slot, t0, gap);
         while let Ok(got) = self.rx.try_recv() {
             match got {
                 Got::Song(t, song) if t == self.ticket => {
@@ -5093,6 +5172,8 @@ impl App {
                 _ => {}
             }
         }
+        // Before the match: a finished song gives way to the next one there.
+        self.tick_listened();
         match &mut self.audio {
             // A real song: its own clock, and the next one when it ends.
             Some(a) if a.is_loaded() => {
@@ -5122,8 +5203,6 @@ impl App {
             }
             _ => {}
         }
-        // The time heard, added to RyM's stats (tracked with its own clock so minimized playback never drops time).
-        self.tick_listened();
         if self.last_flush.elapsed().as_secs() >= 30 {
             self.last_flush = Instant::now();
             self.rt.spawn_blocking(rymplayer::stats::flush);
@@ -5216,6 +5295,12 @@ impl App {
         }
         rects.resize(8, [0.0; 4]);
         info.resize(8, [0.0, -1.0, 0.0, 0.0]);
+        // The context menu's pane: the last shape, on a layer only its own shader reads.
+        let menu = self.ui.as_ref().and_then(|u| u.menu_card);
+        if let Some(card) = menu {
+            rects[7] = card;
+            info[7] = [18.0 * k, 2.0, 0.0, 0.0];
+        }
         // The screen behind the window: its corner in the monitor's pixels, and whether a picture is in.
         let flags = cap_flags(g.config.format.is_srgb(), self.song_color, self.is_light_bg());
         #[cfg(windows)]
@@ -5230,12 +5315,12 @@ impl App {
         let cap = [0.0, 0.0, 0.0, flags];
         // The drops fall on the glass shapes and on what the UI drew this frame (covers, buttons).
         if rains(self.rain_on, self.style, self.rain_amount, self.drops.wet()) {
-            let mut shapes: Vec<drops::Shape> = rects.iter().zip(&info).filter(|(r, i)| i[1] >= 0.0 && r[2] > 0.0).map(|(r, i)| (*r, i[0].min(r[3] / 2.0))).collect();
+            let mut shapes: Vec<drops::Shape> = rects.iter().zip(&info).filter(|(r, i)| (0.0..2.0).contains(&i[1]) && r[2] > 0.0).map(|(r, i)| (*r, i[0].min(r[3] / 2.0))).collect();
             if let Some(ui) = &self.ui {
                 shapes.extend(ui.obstacles.iter().filter(|(r, _)| r[2] * r[3] < sw * sh * 0.6));
             }
             let pointer = if self.cursor_in { self.mouse } else { [-9999.0; 2] };
-            self.drops.update(dt, self.rain_amount * RAIN_RATE, [sw, sh], k, &shapes, pointer);
+            self.drops.update(real, self.rain_amount * RAIN_RATE, [sw, sh], k, &shapes, pointer);
         } else {
             self.drops = Default::default();
         }
@@ -5296,27 +5381,44 @@ impl App {
         let none = [0.0; 4];
         let (glass0, on_bar, glass1, on_panel) = if flat { (none, none, none, none) } else { (glass0, on_bar, glass1, on_panel) };
         pass(&mut enc, &g.targets[1], &g.binds[1], &[(&g.copy, 0, whole), (&g.glass, 0, glass0), (&g.bar, 0, on_bar)]);
-        // With rain the frame is put together in the first in-between texture, so a drop can show
-        // what is under it, buttons and covers included; without, straight onto the window.
+        // A drop shows what is under it, and the menu's glass what is under the menu (buttons and
+        // covers included): with either, the frame is put together in the first in-between
+        // texture; without, straight onto the window.
         let wet = drop_count > 0;
-        pass(&mut enc, if wet { &g.targets[0] } else { &view }, &g.binds[2], &[(&g.copy, 0, whole), (&g.glass, 1, glass1), (&g.text, 0, on_panel)]);
-        if wet && let Some(ui) = &mut self.ui {
+        let offscreen = wet || menu.is_some();
+        pass(&mut enc, if offscreen { &g.targets[0] } else { &view }, &g.binds[2], &[(&g.copy, 0, whole), (&g.glass, 1, glass1), (&g.text, 0, on_panel)]);
+        if offscreen && let Some(ui) = &mut self.ui {
             ui.render(&g.device, &g.queue, &mut enc, &g.targets[0], room, ui::OVER);
         }
-        let rain_drops = |enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView| {
-            if !wet {
+        // The menu's blur across, into the second texture (nothing reads it after this).
+        if let Some([x, y, w, h]) = menu {
+            let m = self.bend + 24.0 * k;
+            pass(&mut enc, &g.targets[1], &g.binds[1], &[(&g.menu_blur, 0, [x - m, y - m, x + w + m, y + h + m])]);
+        }
+        // From the frame off screen onto `target`: the frame, the drops on it, the menu's pane
+        // (over the drops, which would show what's under it sharp).
+        let compose = |enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView| {
+            if !offscreen {
                 return;
             }
-            pass(enc, target, &g.binds[1], &[(&g.copy, 0, whole)]);
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: target, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: target, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })],
                 ..Default::default()
             });
             pass.set_bind_group(0, &g.binds[1], &[]);
-            pass.set_pipeline(&g.bead);
-            pass.set_vertex_buffer(0, g.bead_buf.slice(..));
-            pass.draw(0..6, 0..drop_count);
+            pass.set_pipeline(&g.copy);
+            pass.draw(0..3, 0..1);
+            if wet {
+                pass.set_pipeline(&g.bead);
+                pass.set_vertex_buffer(0, g.bead_buf.slice(..));
+                pass.draw(0..6, 0..drop_count);
+            }
+            if menu.is_some() {
+                pass.set_bind_group(0, &g.binds[2], &[]);
+                pass.set_pipeline(&g.menu);
+                pass.draw(0..3, 0..1);
+            }
         };
         let shot_readback = if self.take_screenshot {
             self.take_screenshot = false;
@@ -5341,13 +5443,16 @@ impl App {
                     view_formats: &[],
                 });
                 let shot_view = shot_tex.create_view(&Default::default());
-                if !wet {
+                if !offscreen {
                     pass(&mut enc, &shot_view, &g.binds[2], &[(&g.copy, 0, whole), (&g.glass, 1, glass1), (&g.text, 0, on_panel)]);
                     if let Some(ui) = &mut self.ui {
                         ui.render(&g.device, &g.queue, &mut enc, &shot_view, [sw, sh], ui::OVER);
                     }
                 }
-                rain_drops(&mut enc, &shot_view);
+                compose(&mut enc, &shot_view);
+                if let Some(ui) = &mut self.ui {
+                    ui.render(&g.device, &g.queue, &mut enc, &shot_view, [sw, sh], ui::MENU);
+                }
                 let bpr = (tw * 4).div_ceil(256) * 256;
                 let buf = g.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("screenshot-buf"),
@@ -5365,13 +5470,14 @@ impl App {
         } else {
             None
         };
+        if !offscreen && let Some(ui) = &mut self.ui {
+            ui.render(&g.device, &g.queue, &mut enc, &view, [sw, sh], ui::OVER);
+        }
+        compose(&mut enc, &view);
         if let Some(ui) = &mut self.ui {
-            if !wet {
-                ui.render(&g.device, &g.queue, &mut enc, &view, [sw, sh], ui::OVER);
-            }
+            ui.render(&g.device, &g.queue, &mut enc, &view, [sw, sh], ui::MENU);
             ui.end();
         }
-        rain_drops(&mut enc, &view);
         g.queue.submit([enc.finish()]);
         let t1 = Instant::now();
         g.queue.present(frame);
@@ -5587,6 +5693,7 @@ fn main() {
         song: song0,
         fonts: None,
         last: Instant::now(),
+        slot: Instant::now(),
         gap: std::time::Duration::from_secs(1) / 60,
         due: None,
         lyrics: Vec::new(),
@@ -5619,6 +5726,7 @@ fn main() {
         light_mode: false,
         rain_on: false,
         rain_amount: 0.5,
+        fps_limit: 0,
         drops: Default::default(),
         rain_only: false,
         cursor_in: false,
@@ -5782,11 +5890,167 @@ mod tests {
         use super::frame_gap;
         use std::time::Duration;
         let (fast, slow) = (Duration::from_secs(1) / 240, Duration::from_secs(1) / 30);
-        assert_eq!(frame_gap(fast, false, true), fast, "anything else moving keeps the screen's own rate");
-        assert_eq!(frame_gap(fast, false, false), fast);
-        assert_eq!(frame_gap(fast, true, true), Duration::from_secs(1) / 60);
-        assert_eq!(frame_gap(fast, true, false), Duration::from_secs(1) / 30, "another window is in front");
-        assert_eq!(frame_gap(slow, true, true), slow, "never faster than the screen");
+        assert_eq!(frame_gap(fast, false, true, 0), fast, "anything else moving keeps the screen's own rate");
+        assert_eq!(frame_gap(fast, false, false, 0), fast);
+        // A whole number of refreshes, so the drops move evenly.
+        for (hz, fps) in [(60, 60), (75, 75), (90, 90), (120, 60), (144, 72), (180, 90), (240, 120)] {
+            let screen = Duration::from_secs(1) / hz;
+            let gap = frame_gap(screen, true, true, 0);
+            assert_eq!(gap, screen * (hz / fps), "{hz} Hz");
+        }
+        assert_eq!(frame_gap(fast, true, false, 0), Duration::from_secs(1) / 30, "another window is in front");
+        assert_eq!(frame_gap(slow, true, true, 0), slow, "never faster than the screen");
+    }
+
+    /// The glass context menu, drawn off screen over rows of white words. Nothing sharp may come
+    /// through it, and it stays dark enough for its own white words (light enough in Light Mode).
+    /// `MENU_PREVIEW=out.png cargo test --release glass_menu` saves a picture of it.
+    #[test]
+    fn a_glass_menu_hides_what_is_under_it() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else { return };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let (w, h, format) = (640u32, 768u32, wgpu::TextureFormat::Rgba8UnormSrgb);
+        let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
+        let tex = || device.create_texture(&wgpu::TextureDescriptor { label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[] });
+        let (frame, across, out) = (tex(), tex(), tex());
+        let (frame_view, across_view, out_view) = (frame.create_view(&Default::default()), across.create_view(&Default::default()), out.create_view(&Default::default()));
+        let read = |t: &wgpu::Texture| {
+            let buf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (w * h * 4) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+            let mut enc = device.create_command_encoder(&Default::default());
+            enc.copy_texture_to_buffer(t.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) } }, size);
+            queue.submit([enc.finish()]);
+            buf.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            image::RgbaImage::from_raw(w, h, buf.slice(..).get_mapped_range().unwrap().to_vec()).unwrap()
+        };
+        let dummy = crate::texture(&device, &queue, 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0; 4]);
+        let mut ui = super::ui::Ui::new(&device, format, &dummy);
+        let mut fonts = cosmic_text::FontSystem::new();
+        ui.begin(1.5);
+        ui.layer = super::ui::CONTENT;
+        for i in 0..20 {
+            ui.text(&mut fonts, "أغنية عنوانها طويل — A SONG WITH A LONG TITLE 1234567890", 12.0, 8.0 + 38.0 * i as f32, 24.0, [1.0; 4], 620.0);
+        }
+        let items = ["تشغيل الآن", "تشغيل تالي (انتظار)", "بدء راديو", "إعجاب ♥", "مشاهدة الفيديو", "صفحة الفنان", "صفحة الألبوم", "تنزيل للأوفلاين", "نسخ الاسم", "Recommend more", "Don't recommend"];
+        ui.menu(&mut fonts, [90.0, 60.0], [w as f32, h as f32], &items, true);
+        let card = ui.menu_card.expect("a glass menu says where its pane goes");
+
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 336, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        let layout = crate::glass_layout(&device);
+        let views = std::array::from_fn(|_| dummy.clone());
+        let [bind, bind_across] = [&frame_view, &across_view].map(|under| crate::make_bind((&device, &layout, &uniforms, &sampler, &views, &dummy), under));
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("glass.wgsl").into()) });
+        let copy = crate::screen_pipeline(&device, &pl, &shader, format, "fs_copy", None);
+        let blur = crate::screen_pipeline(&device, &pl, &shader, format, "fs_menu_blur", None);
+        let glass = crate::screen_pipeline(&device, &pl, &shader, format, "fs_menu", Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING));
+        let draw = |enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, clear: wgpu::Color, pipelines: &[(&wgpu::RenderPipeline, &wgpu::BindGroup)]| {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: target, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store } })],
+                ..Default::default()
+            });
+            for (p, bind) in pipelines {
+                pass.set_bind_group(0, *bind, &[]);
+                pass.set_pipeline(p);
+                pass.draw(0..3, 0..1);
+            }
+        };
+        // The dark window with its words.
+        let mut enc = device.create_command_encoder(&Default::default());
+        draw(&mut enc, &frame_view, wgpu::Color { r: 0.01, g: 0.012, b: 0.02, a: 1.0 }, &[]);
+        ui.render(&device, &queue, &mut enc, &frame_view, [w as f32, h as f32], super::ui::CONTENT);
+        queue.submit([enc.finish()]);
+        let behind = read(&frame);
+        // Inside the pane, away from its rim.
+        let inside = |img: &image::RgbaImage| {
+            let (x0, y0) = ((card[0] + 30.0) as u32, (card[1] + 30.0) as u32);
+            let (x1, y1) = ((card[0] + card[2] - 30.0) as u32, (card[1] + card[3] - 30.0) as u32);
+            let lum: Vec<(u32, u32)> = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| {
+                let p = img.get_pixel(x, y).0;
+                (((p[0] as u32 * 2 + p[1] as u32 * 5 + p[2] as u32) / 8), p[3] as u32)
+            }).collect();
+            let min = lum.iter().map(|l| l.0).min().unwrap();
+            let max = lum.iter().map(|l| l.0).max().unwrap();
+            let mean = lum.iter().map(|l| l.0).sum::<u32>() / lum.len() as u32;
+            (min, max, mean, lum.iter().map(|l| l.1).min().unwrap())
+        };
+        let (min, max, ..) = inside(&behind);
+        assert!(max - min > 150, "the words behind are bright on dark ({min}..{max})");
+        for (flags, light) in [(0.0f32, false), (4.0, true)] {
+            let mut u = [0.0f32; 84];
+            (u[0], u[1], u[2], u[3], u[4], u[5]) = (w as f32, h as f32, 1.0, 1.0, -1000.0, -1000.0);
+            (u[6], u[7], u[13], u[14], u[19]) = (1.83, 17.0, 1.5, 10.0, flags);
+            u[20 + 7 * 4..20 + 8 * 4].copy_from_slice(&card);
+            u[52 + 7 * 4..52 + 7 * 4 + 2].copy_from_slice(&[27.0, 2.0]);
+            queue.write_buffer(&uniforms, 0, bytemuck::cast_slice(&u));
+            let mut enc = device.create_command_encoder(&Default::default());
+            draw(&mut enc, &across_view, wgpu::Color::TRANSPARENT, &[(&blur, &bind)]);
+            draw(&mut enc, &out_view, wgpu::Color::TRANSPARENT, &[(&copy, &bind), (&glass, &bind_across)]);
+            queue.submit([enc.finish()]);
+            let pane = read(&out);
+            let (min, max, mean, alpha) = inside(&pane);
+            assert_eq!(alpha, 255, "nothing shows through sharp");
+            assert!(max - min < 48, "the words behind are only a soft shade ({min}..{max}, light {light})");
+            assert!(if light { mean > 200 } else { mean < 90 }, "the pane suits its words (mean {mean}, light {light})");
+            assert_eq!(pane.get_pixel(w - 2, h - 2), behind.get_pixel(w - 2, h - 2), "far from the menu nothing changes");
+            // The finished menu, words and all, to look at.
+            if let Some(path) = std::env::var_os("MENU_PREVIEW").filter(|_| !light) {
+                let mut enc = device.create_command_encoder(&Default::default());
+                ui.render(&device, &queue, &mut enc, &out_view, [w as f32, h as f32], super::ui::MENU);
+                queue.submit([enc.finish()]);
+                read(&out).save(path).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn an_artists_numbers_are_the_users_own() {
+        use super::artist_numbers;
+        use rymplayer::{api::Track, recent::Played};
+        let t = |artist: &str| Track { video_id: artist.into(), title: String::new(), artist: artist.into(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None };
+        let liked = [t("Fairuz"), t("Fairuz, Ziad Rahbani"), t("Amr Diab")];
+        let played = [Played { track: t("Fairuz & Ziad"), plays: 3, last: 0 }, Played { track: t("Amr Diab"), plays: 5, last: 0 }];
+        // Named as RyM's stats name them: the first of "A, B" and of "A & B".
+        assert_eq!(artist_numbers("Fairuz", &liked, &played), (2, 3));
+        assert_eq!(artist_numbers("Fairuz, Ziad Rahbani", &liked, &played), (2, 3));
+        assert_eq!(artist_numbers("Nobody", &liked, &played), (0, 0));
+    }
+
+    #[test]
+    fn a_chosen_frame_limit_is_kept() {
+        use super::{fps_choices, fps_step, frame_gap};
+        assert_eq!((fps_step(30, 5.0), fps_step(0, 25.0), fps_step(60, 35.0)), (0, 30, 35), "down past 30 is auto again");
+        use std::time::Duration;
+        let at = |hz: u32| Duration::from_secs(1) / hz;
+        assert_eq!(frame_gap(at(240), false, true, 60), at(60));
+        assert_eq!(frame_gap(at(240), true, true, 120), at(120), "a chosen number wins over the rain's own halving");
+        assert_eq!(frame_gap(at(60), false, true, 144), at(60), "never faster than the screen");
+        assert_eq!(frame_gap(at(180), true, false, 90), at(30), "rain behind another window stays at 30");
+        // What Settings offers: auto, then the screen's rate over 2, 3... down to 30, so each moves evenly.
+        assert_eq!(fps_choices(180), [0.0, 30.0, 36.0, 45.0, 60.0, 90.0]);
+        assert_eq!(fps_choices(60), [0.0, 30.0]);
+        assert_eq!(fps_choices(144), [0.0, 36.0, 48.0, 72.0]);
+    }
+
+    #[test]
+    fn late_wake_ups_do_not_add_up() {
+        use super::pace;
+        use std::time::{Duration, Instant};
+        let (gap, late) = (Duration::from_micros(11_111), Duration::from_micros(500));
+        let start = Instant::now();
+        let mut slot = start;
+        for _ in 0..100 {
+            slot = pace(slot, slot + gap + late, gap);
+        }
+        assert_eq!(slot - start, gap * 100, "a frame counts from when it was due, not from when it woke");
+        // After a stall the next frame counts from now: no burst to catch up.
+        assert_eq!(pace(slot, slot + gap * 30, gap), slot + gap * 30);
+        // Drawn early (a resize): from now too, or the count would run ahead of the clock.
+        assert_eq!(pace(slot, slot + gap / 4, gap), slot + gap / 4);
     }
 
     #[test]

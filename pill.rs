@@ -28,6 +28,19 @@ pub(super) fn fit_size(width_at_68: f32, max_w: f32) -> f32 {
     (68.0 * (max_w / width_at_68.max(1.0)).min(1.0)).max(34.0)
 }
 
+/// The size a line is cut at and how much it is drawn scaled, `w` being how much it is the line
+/// sung now (0 to 1). On its way it is cut at the big size and scaled: cutting a new size for each
+/// step made the line jump and shake.
+fn lyric_size(w: f32, big: f32) -> (f32, f32) {
+    if w <= 0.001 {
+        (26.0, 1.0)
+    } else if w >= 0.999 {
+        (big, 1.0)
+    } else {
+        (big, (26.0 + (big - 26.0) * w) / big)
+    }
+}
+
 /// Shared geometry for the expanded Now-Playing view so the gliding glass capsule in `pill_shell`
 /// locks pixel-perfectly between the seek bar and quick action pills at every window size.
 struct ExpandedLayout {
@@ -216,6 +229,7 @@ impl App {
             let prev_fade = ui.fade;
             ui.fade = va;
             ui.claim(pop);
+            ui.shield |= ui.hovered(pop);
             ui.rect(pop, pop[3] / 2.0, [0.05, 0.055, 0.07, 0.82]);
             ui.border(pop, pop[3] / 2.0, 1.0 * k, white(0.16));
             let mut v = volume;
@@ -299,7 +313,7 @@ impl App {
                     if i == 0 {
                         self.now_expanded = false;
                         if let Some(t) = self.tracks.get(self.song).cloned() {
-                            self.open_artist(t);
+                            self.open_artist(t.artist, t.artist_id);
                             *go = Some(Page::Songs);
                         }
                     } else {
@@ -352,7 +366,8 @@ impl App {
         ui.layer = ui::OVER;
         ui.fade = a;
         ui.claim(pop);
-        ui.rect(pop, 20.0 * k, [0.06, 0.065, 0.085, 0.94]);
+        ui.shield |= ui.hovered(pop);
+        ui.rect(pop, 20.0 * k, [0.06, 0.065, 0.085, 0.99]);
         ui.border(pop, 20.0 * k, 1.0 * k, [1.0, 1.0, 1.0, 0.16]);
 
         let clear_w = if self.query.is_empty() { 0.0 } else { 32.0 * k };
@@ -750,16 +765,15 @@ impl App {
                 let w = (1.0 - d.abs()).clamp(0.0, 1.0);
                 let text = self.lyrics[j].1.clone();
                 let big = fit_size(ui.measure(fonts, &text, 68.0)[0], max_w);
-                // The size moves in steps of two points, so the glyph atlas isn't filled by every frame.
-                let size = ((26.0 + (big - 26.0) * w) / 2.0).round() * 2.0;
-                let [tw, th] = ui.measure(fonts, &text, size);
+                let (size, scale) = lyric_size(w, big);
+                let [tw, th] = ui.measure(fonts, &text, size).map(|v| v * scale);
                 let y = mid + d * 92.0 * k - th / 2.0;
                 let x = ((sw - tw) / 2.0).max(16.0 * k);
                 let a = (0.2 + 0.8 * w) * (2.2 - d.abs()).clamp(0.0, 1.0);
                 if w > 0.2 {
-                    glow(ui, fonts, &text, x, y, size, k, a, w * w, max_w);
+                    glow(ui, fonts, &text, x, y, size, scale, k, a, w * w, max_w);
                 } else {
-                    ui.text(fonts, &text, x, y, size, [1.0, 1.0, 1.0, a], max_w);
+                    ui.text_scaled(fonts, &text, x, y, size, scale, [1.0, 1.0, 1.0, a], max_w);
                 }
                 let hit = [x, y, tw.min(max_w), th];
                 ui.claim(hit);
@@ -775,7 +789,7 @@ impl App {
             // No line yet (or no lyrics): the song's name, big, with the same glow.
             let size = fit_size(ui.measure(fonts, title, 68.0)[0], max_w).min(56.0);
             let [w, h] = ui.measure(fonts, title, size);
-            glow(ui, fonts, title, (sw - w) / 2.0, mid - h, size, k, 1.0, 1.0, max_w);
+            glow(ui, fonts, title, (sw - w) / 2.0, mid - h, size, 1.0, k, 1.0, 1.0, max_w);
             centred(ui, fonts, artist, mid + 8.0 * k, 22.0, 0.6);
             if self.lyrics.is_empty() {
                 centred(ui, fonts, if ar { "ماكو كلمات متزامنة لهالأغنية" } else { "No synced lyrics for this song" }, mid + 56.0 * k, 16.0, 0.4);
@@ -806,11 +820,11 @@ impl App {
 
 /// Crisp white text with a subtle drop shadow (no ghosted multi-ring copies).
 #[allow(clippy::too_many_arguments)]
-fn glow(ui: &mut ui::Ui, fonts: &mut FontSystem, text: &str, x: f32, y: f32, size: f32, k: f32, a: f32, halo: f32, max_w: f32) {
+fn glow(ui: &mut ui::Ui, fonts: &mut FontSystem, text: &str, x: f32, y: f32, size: f32, scale: f32, k: f32, a: f32, halo: f32, max_w: f32) {
     if halo > 0.05 {
-        ui.text(fonts, text, x, y + 2.0 * k, size, [0.0, 0.0, 0.0, 0.28 * halo * a], max_w);
+        ui.text_scaled(fonts, text, x, y + 2.0 * k, size, scale, [0.0, 0.0, 0.0, 0.28 * halo * a], max_w);
     }
-    ui.text(fonts, text, x, y, size, [1.0, 1.0, 1.0, a], max_w);
+    ui.text_scaled(fonts, text, x, y, size, scale, [1.0, 1.0, 1.0, a], max_w);
 }
 
 /// The ✕ on a search-history row. A row that exists in the YouTube account is deleted from it for
@@ -857,6 +871,23 @@ fn merge_search_items(suggestions: &[rymplayer::api::Suggestion], local: &[Strin
 
 #[cfg(test)]
 mod tests {
+    /// A new size for each step made the line jump sideways on its way to the middle: it shook.
+    #[test]
+    fn a_lyric_line_changes_size_without_stepping() {
+        let big = 68.0;
+        let size = |w: f32| {
+            let (cut, scale) = super::lyric_size(w, big);
+            assert!(cut == 26.0 || cut == big, "cut at {cut}: another size on the way");
+            cut * scale
+        };
+        for i in 1..=200 {
+            let (a, b) = (size((i - 1) as f32 / 200.0), size(i as f32 / 200.0));
+            assert!((b - a).abs() < 0.5, "jumps from {a} to {b}");
+        }
+        // At rest it is drawn as it was cut, so it stays sharp.
+        assert_eq!((super::lyric_size(0.0, big), super::lyric_size(1.0, big)), ((26.0, 1.0), (big, 1.0)));
+    }
+
     use super::{confirm_forget, expanded_layout, fit_size, merge_search_items};
 
     #[test]

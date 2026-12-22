@@ -3,8 +3,8 @@
 //! All on the processor (a few hundred things at most); `glass.wgsl` draws one quad for each.
 
 /// The most of each at once; together they size the buffer the drops are drawn from.
-const MAX_FAR: usize = 260;
-const MAX_PANE: usize = 260;
+const MAX_FAR: usize = 520;
+const MAX_PANE: usize = 1000;
 pub const MAX_BEADS: usize = 350;
 pub const MAX_FALLING: usize = 150;
 pub const MAX_SPRAY: usize = 200;
@@ -89,12 +89,12 @@ impl Drops {
         let rng = &mut self.rng;
         self.pane.retain_mut(|p| {
             p.life -= dt;
-            if p.r > 4.6 * k {
-                let v = (p.r - 4.6 * k) * 45.0;
+            if p.r > 3.4 * k {
+                let v = (p.r - 3.4 * k) * 60.0;
                 p.y += v * dt;
                 p.x += (next(rng) - 0.5) * v * dt * 0.7;
                 if next(rng) < dt * v / (9.0 * k) {
-                    let r = k * (0.9 + 1.0 * next(rng));
+                    let r = k * (0.9 + 0.6 * next(rng));
                     trail.push(Speck { x: p.x, y: p.y - p.r - r, r, life: 1.0 + 2.0 * next(rng) });
                     p.r -= 0.12 * r;
                 }
@@ -119,7 +119,10 @@ impl Drops {
         let mut i = 0;
         while i < self.falling.len() {
             let mut f = self.falling[i];
-            f.vy += 900.0 * k * dt;
+            // The air holds it back: any faster and it would jump further between frames than it is long.
+            if f.vy < 720.0 * k {
+                f.vy += 900.0 * k * dt;
+            }
             let steps = ((f.vx.hypot(f.vy) * dt) / (f.r * 2.0)).ceil().max(1.0);
             let step = dt / steps;
             // What it starts inside (just dripped off it) doesn't stop it.
@@ -141,7 +144,7 @@ impl Drops {
                 self.throw(at[0], at[1], n, count, k);
                 // The water stays, unless it hit the pointer.
                 if s != pointer && self.beads.len() < MAX_BEADS {
-                    let r = k * (2.5 + 3.5 * next(&mut self.rng));
+                    let r = k * (1.8 + 1.4 * next(&mut self.rng));
                     let (d, n) = distance(at, s);
                     self.beads.push(Bead { x: at[0] + n[0] * (r * 0.7 - d), y: at[1] + n[1] * (r * 0.7 - d), r, v: 0.0, top: n[1] < -0.5 });
                 }
@@ -160,27 +163,29 @@ impl Drops {
         while self.owed >= 1.0 {
             self.owed -= 1.0;
             let x = (next(&mut self.rng) * 1.1 - 0.05) * size[0];
-            let vy = k * (700.0 + 300.0 * next(&mut self.rng));
-            let r = k * (1.1 + 0.7 * next(&mut self.rng));
+            let vy = k * (550.0 + 170.0 * next(&mut self.rng));
+            let r = k * (1.7 + 0.5 * next(&mut self.rng));
             if self.falling.len() < MAX_FALLING {
                 self.falling.push(Flying { x, y: -30.0 * k, vx: 50.0 * k, vy, r, life: 0.0 });
             }
-            // For each drop that lands: several further off (thinner is farther, so slower), and one
-            // droplet on the glass, nearly always a tiny one.
-            for _ in 0..6 {
+            // For each drop that lands: a few further off (smaller is farther, so slower), and two
+            // droplets on the glass.
+            for _ in 0..3 {
                 if self.far.len() < MAX_FAR {
                     let near = next(&mut self.rng);
                     let x = (next(&mut self.rng) * 1.1 - 0.05) * size[0];
                     let y = -(30.0 + 300.0 * next(&mut self.rng)) * k;
-                    let vy = k * (380.0 + 420.0 * near);
-                    self.far.push(Flying { x, y, vx: vy * 0.06, vy, r: k * (0.35 + 0.55 * near), life: 0.0 });
+                    let vy = k * (320.0 + 260.0 * near);
+                    self.far.push(Flying { x, y, vx: vy * 0.06, vy, r: k * (0.9 + 0.5 * near), life: 0.0 });
                 }
             }
-            if self.pane.len() < MAX_PANE {
-                let (x, y) = (next(&mut self.rng) * size[0], next(&mut self.rng) * size[1]);
-                let big = next(&mut self.rng);
-                let r = k * (1.0 + 5.5 * big * big * big * big);
-                self.pane.push(Speck { x, y, r, life: 4.0 + 6.0 * next(&mut self.rng) });
+            for _ in 0..2 {
+                if self.pane.len() < MAX_PANE {
+                    let (x, y) = (next(&mut self.rng) * size[0], next(&mut self.rng) * size[1]);
+                    let big = next(&mut self.rng);
+                    let r = k * (1.6 + 2.4 * big * big);
+                    self.pane.push(Speck { x, y, r, life: 4.0 + 6.0 * next(&mut self.rng) });
+                }
             }
         }
 
@@ -208,7 +213,7 @@ impl Drops {
                     // On top: the bigger ones drain off the nearer end.
                     b.v = 0.0;
                     b.top = true;
-                    if b.r > 4.5 * k {
+                    if b.r > 3.2 * k {
                         let side = if b.x < s.0[0] + s.0[2] / 2.0 { -1.0 } else { 1.0 };
                         b.x += side * 14.0 * b.r * dt;
                     }
@@ -219,14 +224,14 @@ impl Drops {
                 } else {
                     // Underneath: a small one hangs, a heavy one drops.
                     b.v = 0.0;
-                    falls = b.r > 2.6 * k;
+                    falls = b.r > 2.0 * k;
                 }
             }
-            if b.r < 1.3 * k || b.y - b.r > size[1] {
+            if b.r < 0.8 * k || b.y - b.r > size[1] {
                 self.beads.swap_remove(i);
             } else if falls {
                 if self.falling.len() < MAX_FALLING {
-                    self.falling.push(Flying { x: b.x, y: b.y, vx: 0.0, vy: b.v.max(60.0 * k), r: (b.r * 0.6).max(1.1 * k), life: 0.0 });
+                    self.falling.push(Flying { x: b.x, y: b.y, vx: 0.0, vy: b.v.max(60.0 * k), r: (b.r * 0.7).max(1.7 * k), life: 0.0 });
                 }
                 self.beads.swap_remove(i);
             } else {
@@ -246,7 +251,7 @@ impl Drops {
                     let (wa, wb) = (a.r * a.r, b.r * b.r);
                     let big = if a.r >= b.r { a } else { b };
                     let t = wb / (wa + wb);
-                    self.beads[i] = Bead { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, r: (wa + wb).sqrt().min(10.0 * k), v: big.v, top: big.top };
+                    self.beads[i] = Bead { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, r: (wa + wb).sqrt().min(5.0 * k), v: big.v, top: big.top };
                     self.beads.swap_remove(j);
                 } else {
                     j += 1;
@@ -270,19 +275,21 @@ impl Drops {
         }
     }
 
-    /// What to draw, back to front: x, y, radius, and the shape: above 3 a falling streak that many
-    /// times longer than wide, below 0 a drop sitting on top of something, else a round (running) drop.
+    /// What to draw, back to front: x, y, radius, and the shape: below 0 a drop sitting on top of
+    /// something, else a drop that many times longer than wide.
     pub fn instances(&self, k: f32) -> Vec<[f32; 4]> {
-        let far = self.far.iter().map(|f| [f.x, f.y, f.r, 22.0]);
+        // In the air it is still a drop: speed draws it out a little, its tip staying where the drop
+        // is, so it enters nothing before it lands.
+        let air = |f: &Flying| {
+            let (r, long) = (f.r.min(2.2 * k), (1.0 + f.vy.max(0.0) / k / 350.0).min(3.0));
+            [f.x, f.y - r * (long - 1.0), r, long]
+        };
+        let far = self.far.iter().map(air);
         // A droplet shrinks away in its last second.
         let pane = self.pane.iter().map(|p| [p.x, p.y, p.r * p.life.min(1.0), 1.0]);
         let beads = self.beads.iter().map(|b| [b.x, b.y, b.r, if b.top { -1.0 } else { 1.0 + (b.v / (500.0 * k)).min(0.5) }]);
         let spray = self.spray.iter().map(|s| [s.x, s.y, s.r, 1.0]);
-        // Speed draws a drop out into a streak; a drip that has only just let go is still a drop.
-        let falling = self.falling.iter().map(|f| {
-            let speed = f.vy.max(0.0) / k;
-            if speed < 350.0 { [f.x, f.y, f.r, 1.0 + speed / 700.0] } else { [f.x, f.y, (f.r * 0.6).min(1.1 * k), (speed / 25.0).min(24.0)] }
-        });
+        let falling = self.falling.iter().map(air);
         far.chain(pane).chain(beads).chain(spray).chain(falling).take(MAX_INSTANCES).collect()
     }
 }
@@ -473,24 +480,78 @@ mod tests {
         assert!(above > below + 0.15 * r, "{above} px above its middle, {below} px below");
     }
 
-    /// A streak's tip is where the drop is: it must not reach into what it has not hit yet.
+    /// Speed draws a falling drop out a little, never into a line, and it stays long enough to cover
+    /// what it moves between two frames (90 a second), or it would blink its way down.
     #[test]
-    fn a_streak_ends_at_the_drop_not_beyond_it() {
-        let (w, h, at) = (128u32, 192u32, 120.0f32);
-        let back = [40u8, 44, 52, 255].repeat((w * h) as usize);
-        let Some(all) = draw(w, h, 1.0, &back, &[[64.0, at, 2.0, 24.0]]) else { return };
-        let lowest = all.enumerate_pixels().filter(|(_, _, p)| p.0[..3].iter().zip([40u8, 44, 52]).any(|(a, b)| a.abs_diff(b) > 2)).map(|(_, y, _)| y).max().unwrap();
-        assert!(lowest as f32 <= at + 2.0, "drawn down to {lowest}, the drop is at {at}");
+    fn a_falling_drop_stays_a_drop_and_covers_its_own_way() {
+        let mut d = Drops::default();
+        for _ in 0..120 {
+            d.update(DT, 100.0, [1000.0, 4000.0], 1.0, &[], AWAY); // tall: they reach their top speed
+        }
+        let drawn = d.instances(1.0);
+        assert!(!d.falling.is_empty());
+        for (f, &[_, y, r, long]) in d.falling.iter().zip(&drawn[drawn.len() - d.falling.len()..]) {
+            assert!(long <= 3.0 && r <= 2.2, "a line, or a rod: {r} wide, {long} times as long");
+            assert!(2.0 * r * long >= f.vy / 90.0, "moves {} a frame, {} long", f.vy / 90.0, 2.0 * r * long);
+            assert!((y + r * long - (f.y + r)).abs() < 0.01, "its tip is not where the drop is");
+        }
     }
 
     #[test]
-    fn a_drip_that_just_let_go_is_still_a_drop() {
-        let long = |vy| Drops { falling: vec![Flying { x: 0.0, y: 0.0, vx: 0.0, vy, r: 2.0, life: 0.0 }], ..Default::default() }.instances(1.0)[0][3];
-        assert!(long(60.0) < 3.0, "a slow drip drawn as a streak {} long", long(60.0));
-        assert!(long(900.0) > 20.0);
-        // A heavy drip at speed is no wider a streak than the rain, or it looks like a glass rod.
-        let fat = Drops { falling: vec![Flying { x: 0.0, y: 0.0, vx: 0.0, vy: 900.0, r: 6.0, life: 0.0 }], ..Default::default() }.instances(1.0)[0][2];
-        assert!(fat <= 1.1, "{fat}");
+    fn a_drip_that_just_let_go_is_still_round() {
+        let one = |vy| Drops { falling: vec![Flying { x: 0.0, y: 0.0, vx: 0.0, vy, r: 6.0, life: 0.0 }], ..Default::default() }.instances(1.0)[0];
+        assert!(one(60.0)[3] < 1.3, "a slow drip drawn {} times as long", one(60.0)[3]);
+        // A heavy drip is no wider in the air than the rain, or it looks like a glass rod.
+        assert!(one(900.0)[2] <= 2.2);
+    }
+
+    /// Real droplets are small and many: none on the window grows past a few pixels.
+    #[test]
+    fn resting_water_stays_in_many_small_drops() {
+        let mut d = Drops::default();
+        let (mut bead, mut pane) = (0.0f32, 0.0f32);
+        for _ in 0..600 {
+            d.update(DT, 200.0, SIZE, 1.0, &[CAPSULE, LEDGE], AWAY);
+            bead = d.beads.iter().fold(bead, |m, b| m.max(b.r));
+            pane = d.pane.iter().fold(pane, |m, p| m.max(p.r));
+        }
+        assert!(bead <= 5.0 && pane <= 4.0, "beads up to {bead}, droplets up to {pane}");
+        assert!(d.pane.len() > 300, "only {} droplets", d.pane.len());
+    }
+
+    /// The amount slider still does something in its upper half.
+    #[test]
+    fn twice_the_rain_leaves_clearly_more_droplets() {
+        let after = |rate| {
+            let mut d = Drops::default();
+            for _ in 0..900 {
+                d.update(DT, rate, [1600.0, 1100.0], 1.25, &[], AWAY);
+            }
+            (d.pane.len(), d.far.len())
+        };
+        let (half, full) = (after(30.0), after(60.0));
+        assert!(full.0 * 2 >= half.0 * 3 && full.1 * 2 >= half.1 * 3, "on the glass and far: {half:?} at half, {full:?} at full");
+    }
+
+    /// On a see-through window there is nothing behind a drop for it to show: it stays clear.
+    #[test]
+    fn a_drop_on_a_see_through_window_is_not_a_dark_disc() {
+        let (w, h) = (64u32, 64u32);
+        let back = vec![0u8; (w * h * 4) as usize];
+        let Some(all) = draw(w, h, 1.0, &back, &[[32.0, 32.0, 3.0, 1.0]]) else { return };
+        let middle = all.get_pixel(32, 32).0;
+        assert!(middle[3] < 128, "its middle hides {} parts in 255 of what is behind", middle[3]);
+    }
+
+    /// A falling drop's tip is where the drop is: it must not reach into what it has not hit yet.
+    #[test]
+    fn a_falling_drop_is_drawn_no_lower_than_where_it_is() {
+        let (w, h, at) = (128u32, 192u32, 120.0f32);
+        let back = [40u8, 44, 52, 255].repeat((w * h) as usize);
+        let drop = Drops { falling: vec![Flying { x: 64.0, y: at, vx: 0.0, vy: 720.0, r: 1.9, life: 0.0 }], ..Default::default() }.instances(1.0);
+        let Some(all) = draw(w, h, 1.0, &back, &drop) else { return };
+        let lowest = all.enumerate_pixels().filter(|(_, _, p)| p.0[..3].iter().zip([40u8, 44, 52]).any(|(a, b)| a.abs_diff(b) > 4)).map(|(_, y, _)| y).max().unwrap();
+        assert!(lowest as f32 <= at + 3.5, "drawn down to {lowest}, the drop is at {at}");
     }
 
     /// A picture of the rain to look at, over a made-up window (a dark scene, a capsule, a cover):
@@ -499,30 +560,32 @@ mod tests {
     #[ignore = "writes a picture for the eyes, checks nothing"]
     fn preview() {
         let Some(out) = std::env::var_os("RAIN_PREVIEW") else { return };
-        const W: u32 = 1024; // a multiple of 64, so the rows read back without padding
-        const H: u32 = 640;
+        const W: u32 = 1600; // a multiple of 64, so the rows read back without padding
+        const H: u32 = 1088;
         let k = 1.25f32;
-        let capsule: Shape = ([120.0, 90.0, 780.0, 76.0], 38.0);
-        let player: Shape = ([80.0, 520.0, 864.0, 88.0], 44.0);
-        let cover: Shape = ([372.0, 220.0, 280.0, 250.0], 26.0);
-        let shapes = [capsule, player, cover];
+        let mut shapes: Vec<Shape> = vec![([450.0, 32.0, 700.0, 68.0], 34.0), ([312.0, 968.0, 976.0, 88.0], 44.0)];
+        let cover: Shape = ([660.0, 210.0, 280.0, 280.0], 26.0);
+        shapes.push(cover);
+        shapes.extend((0..4).map(|i| ([330.0 + 244.0 * i as f32, 660.0, 208.0, 220.0], 22.0)));
         let mut back = Vec::with_capacity((W * H * 4) as usize);
         for y in 0..H {
             for x in 0..W {
                 let (fx, fy) = (x as f32 / W as f32, y as f32 / H as f32);
                 let mut c = [20.0 + 40.0 * fx, 24.0 + 30.0 * (1.0 - fy), 34.0 + 55.0 * fy];
                 let p = [x as f32, y as f32];
-                if distance(p, capsule).0 < 0.0 || distance(p, player).0 < 0.0 {
+                if shapes.iter().any(|&s| distance(p, s).0 < 0.0) {
                     c = [c[0] + 34.0, c[1] + 36.0, c[2] + 40.0];
                 }
                 if distance(p, cover).0 < 0.0 {
                     // Stripes and a sun: something with detail to bend.
                     let stripe = if (x + y) / 22 % 2 == 0 { 1.0 } else { 0.55 };
-                    let sun = (1.0 - (p[0] - 560.0).hypot(p[1] - 290.0) / 90.0).max(0.0);
+                    let sun = (1.0 - (p[0] - 850.0).hypot(p[1] - 280.0) / 90.0).max(0.0);
                     c = [210.0 * stripe + 45.0 * sun, 90.0 * stripe + 140.0 * sun, 120.0 * stripe];
                 }
-                // Lines of "text" in the player.
-                if (548..556).contains(&y) && (150..430).contains(&x) && x / 14 % 4 != 0 || (572..578).contains(&y) && (150..330).contains(&x) && x / 11 % 5 != 0 {
+                // Lines of "text" in the player and under the cards.
+                let player = (996..1004).contains(&y) && (400..700).contains(&x) && x / 14 % 4 != 0 || (1020..1026).contains(&y) && (400..580).contains(&x) && x / 11 % 5 != 0;
+                let names = (846..853).contains(&y) && (350..1250).contains(&x) && (x - 350) % 244 < 150 && x / 12 % 4 != 0;
+                if player || names {
                     c = [235.0, 235.0, 240.0];
                 }
                 back.extend([c[0] as u8, c[1] as u8, c[2] as u8, 255]);
@@ -538,7 +601,7 @@ mod tests {
         // The top capsule's right end, four times the size.
         let close = image::imageops::crop_imm(&all, 640, 40, 256, 160).to_image();
         image::imageops::resize(&close, 1024, 640, image::imageops::FilterType::Nearest).save(std::path::Path::new(&out).with_extension("zoom.png")).unwrap();
-        println!("{} beads, {} falling, {} spray", d.beads.len(), d.falling.len(), d.spray.len());
+        println!("{} beads, {} falling, {} spray, {} on the glass, {} far", d.beads.len(), d.falling.len(), d.spray.len(), d.pane.len(), d.far.len());
     }
 
     // ---- The shader, on the real card (skipped where the machine has none) ----

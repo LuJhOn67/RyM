@@ -32,26 +32,34 @@ struct Glyph {
     h: f32,
 }
 
-/// What's drawn under the glass (so the glass bends it), and what's drawn over everything.
+/// What's drawn under the glass (so the glass bends it), what's drawn over it, and the context
+/// menu, over everything (its pane of glass is drawn between the last two).
 pub const CONTENT: usize = 0;
 pub const OVER: usize = 1;
+pub const MENU: usize = 2;
 
 pub struct Ui {
     pipeline: wgpu::RenderPipeline,
     /// Per layer: its bind group, screen size buffer, quad buffer and its room, its quads.
-    bind: [wgpu::BindGroup; 2],
-    screen: [wgpu::Buffer; 2],
+    bind: [wgpu::BindGroup; 3],
+    screen: [wgpu::Buffer; 3],
     atlas: wgpu::Texture,
     /// The songs' small covers, one tile each; which song is in which tile, and the next
     /// tile to fill (round and round: the oldest goes first).
     thumbs: wgpu::Texture,
     thumb_of: HashMap<String, u32>,
     next_thumb: u32,
-    buf: [wgpu::Buffer; 2],
-    cap: [usize; 2],
-    quads: [Vec<Quad>; 2],
+    buf: [wgpu::Buffer; 3],
+    cap: [usize; 3],
+    quads: [Vec<Quad>; 3],
     /// The layer being built, and a shift and fade applied to what's added (page transitions).
     pub layer: usize,
+    /// A context menu is open: nothing but the menu hovers or takes the click.
+    pub modal: bool,
+    /// Where the context menu's pane of glass goes this frame (`None`: no menu, or a solid one).
+    pub menu_card: Option<[f32; 4]>,
+    /// The mouse is on a floating panel (volume, search): the page under it doesn't react.
+    pub shield: bool,
     pub shift: [f32; 2],
     pub fade: f32,
     /// When true (Light Mode on pure white background), neutral white ink/surfaces flip to dark slate
@@ -116,7 +124,7 @@ impl Ui {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let screen = [(); 2].map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }));
+        let screen = [(); 3].map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty, count: None };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -141,7 +149,7 @@ impl Ui {
         });
         let thumbs_view = thumbs.create_view(&Default::default());
         let view = atlas.create_view(&Default::default());
-        let bind = [0, 1].map(|i| {
+        let bind = [0, 1, 2].map(|i| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &layout,
@@ -178,7 +186,7 @@ impl Ui {
             multiview_mask: None,
             cache: None,
         });
-        let cap = [1024; 2];
+        let cap = [1024; 3];
         let buf = cap.map(|c| quad_buffer(device, c));
         Ui {
             pipeline,
@@ -190,8 +198,11 @@ impl Ui {
             next_thumb: 0,
             buf,
             cap,
-            quads: [Vec::new(), Vec::new()],
+            quads: [Vec::new(), Vec::new(), Vec::new()],
             layer: OVER,
+            modal: false,
+            menu_card: None,
+            shield: false,
             shift: [0.0; 2],
             fade: 1.0,
             light: false,
@@ -244,6 +255,7 @@ impl Ui {
         self.quads.iter_mut().for_each(Vec::clear);
         self.rects.clear();
         self.obstacles.clear();
+        (self.modal, self.shield, self.menu_card) = (false, false, None);
         (self.layer, self.shift, self.fade, self.light, self.clip) = (OVER, [0.0; 2], 1.0, false, None);
     }
 
@@ -255,8 +267,12 @@ impl Ui {
     /// Adds a quad to the current layer, shifted and faded.
     /// Snaps glyph/icon quads (kind 1) to exact physical pixels so text never blurs across texels.
     fn push(&mut self, r: [f32; 4], uv: [f32; 4], color: [f32; 4], extra: [f32; 4]) {
+        self.push_at(r, uv, color, extra, extra[1] > 0.5 && extra[1] < 1.5);
+    }
+
+    fn push_at(&mut self, r: [f32; 4], uv: [f32; 4], color: [f32; 4], extra: [f32; 4], snap: bool) {
         let (mut x, mut y) = (r[0] + self.shift[0], r[1] + self.shift[1]);
-        if extra[1] > 0.5 && extra[1] < 1.5 {
+        if snap {
             x = x.round();
             y = y.round();
         }
@@ -359,6 +375,16 @@ impl Ui {
     /// `text` with its top-left at (x, y) in physical pixels. Letters past `max_w` are left out.
     #[allow(clippy::too_many_arguments)]
     pub fn text(&mut self, fonts: &mut FontSystem, text: &str, x: f32, y: f32, size: f32, color: [f32; 4], max_w: f32) {
+        self.text_scaled(fonts, text, x, y, size, 1.0, color, max_w);
+    }
+
+    /// `text` with its letters cut at `size` and drawn `scale` times that. At 1 they sit on whole
+    /// pixels; otherwise the line is placed as one piece and unrounded, so it can grow smoothly.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_scaled(&mut self, fonts: &mut FontSystem, text: &str, x: f32, y: f32, size: f32, scale: f32, color: [f32; 4], max_w: f32) {
+        let whole = scale == 1.0;
+        let (ox, oy) = if whole { (x, y) } else { (0.0, 0.0) };
+        let max_w = max_w / scale;
         let mut pens = Vec::new();
         for run in self.layout(fonts, text, size).layout_runs() {
             // A right-to-left line starts on the right, so a too-long one keeps its right end.
@@ -367,13 +393,15 @@ impl Ui {
                 if g.x + off < 0.0 || g.x + off + g.w > max_w {
                     continue;
                 }
-                let p = g.physical((x + off, y), 1.0);
+                let p = g.physical((ox + off, oy), 1.0);
                 pens.push((p.cache_key, p.x as f32, p.y as f32 + run.line_y));
             }
         }
         for (key, px, py) in pens {
             let Some(g) = self.glyph(fonts, key) else { continue };
-            self.push([px + g.left, py - g.top, g.w, g.h], g.uv, color, [0.0, 1.0, 0.0, 0.0]);
+            let [qx, qy, qw, qh] = [px + g.left, py - g.top, g.w, g.h];
+            let quad = if whole { [qx, qy, qw, qh] } else { [x + qx * scale, y + qy * scale, qw * scale, qh * scale] };
+            self.push_at(quad, g.uv, color, [0.0, 1.0, 0.0, 0.0], whole);
         }
     }
 
@@ -431,7 +459,9 @@ impl Ui {
     }
 
     pub fn hovered(&self, r: [f32; 4]) -> bool {
-        self.clip.is_none_or(|c| inside(c, self.mouse))
+        !self.modal
+            && !(self.shield && self.layer == CONTENT)
+            && self.clip.is_none_or(|c| inside(c, self.mouse))
             && inside([r[0] + self.shift[0], r[1] + self.shift[1], r[2], r[3]], self.mouse)
     }
 
@@ -574,10 +604,12 @@ impl Ui {
 
     /// A popup menu drawn over everything at `pos`, kept inside `bounds` (`[sw, sh]`).
     /// Returns the index of the clicked item, if any.
-    pub fn menu(&mut self, fonts: &mut FontSystem, pos: [f32; 2], bounds: [f32; 2], items: &[&str]) -> Option<usize> {
+    pub fn menu(&mut self, fonts: &mut FontSystem, pos: [f32; 2], bounds: [f32; 2], items: &[&str], glass: bool) -> Option<usize> {
         if items.is_empty() {
             return None;
         }
+        // The menu is what the rest is standing still for.
+        self.modal = false;
         let k = self.k;
         let pad = 6.0 * k;
         let item_h = 34.0 * k;
@@ -588,8 +620,15 @@ impl Ui {
         let y = pos[1].clamp(8.0 * k, (bounds[1] - h - 8.0 * k).max(8.0 * k));
         let card = [x, y, w, h];
         self.claim(card);
-        self.rect(card, 12.0 * k, [0.10, 0.10, 0.12, 0.94]);
-        self.border(card, 12.0 * k, 1.0 * k, [1.0, 1.0, 1.0, 0.18]);
+        let layer = std::mem::replace(&mut self.layer, MENU);
+        if glass {
+            // The glass shader draws the pane, under these words.
+            self.menu_card = Some([x + self.shift[0], y + self.shift[1], w, h]);
+        } else {
+            // Nearly solid: blending is linear, so even 6% of a white title behind reads as text.
+            self.rect(card, 12.0 * k, [0.10, 0.10, 0.12, 0.99]);
+            self.border(card, 12.0 * k, 1.0 * k, [1.0, 1.0, 1.0, 0.18]);
+        }
         let mut picked = None;
         for (i, label) in items.iter().enumerate() {
             let ir = [x + pad, y + pad + i as f32 * item_h, w - 2.0 * pad, item_h];
@@ -603,6 +642,7 @@ impl Ui {
                 picked = Some(i);
             }
         }
+        self.layer = layer;
         picked
     }
 
@@ -921,6 +961,62 @@ mod tests {
         assert!(!super::step_slider(10, &mut active, true, false, 300.0, r[0] + 150.0, r[2], &mut val));
         assert_eq!(active, Some(10));
     }
+    #[test]
+    fn what_is_under_a_menu_or_panel_stays_still() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else { return };
+        let Ok((device, _)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())) else { return };
+        let picture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: 4, height: 4, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let mut ui = super::Ui::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb, &picture.create_view(&Default::default()));
+        let mut fonts = cosmic_text::FontSystem::new();
+        let card = [0.0, 0.0, 200.0, 200.0];
+        ui.mouse = [50.0, 40.0];
+        ui.begin(1.0);
+        assert!(ui.hovered(card));
+
+        ui.shield = true;
+        ui.layer = super::CONTENT;
+        assert!(!ui.hovered(card), "the page under a panel must not react");
+        ui.layer = super::OVER;
+        assert!(ui.hovered(card), "the panel's own widgets still do");
+
+        ui.begin(1.0);
+        ui.modal = true;
+        assert!(!ui.hovered(card), "nothing under an open menu may react");
+        ui.pressed = true;
+        assert_eq!(ui.menu(&mut fonts, [10.0, 10.0], [800.0, 600.0], &["a", "b"], false), Some(0), "the menu itself still works");
+    }
+
+    #[test]
+    fn a_scaled_line_is_the_same_line_around_its_own_corner() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else { return };
+        let Ok((device, _)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())) else { return };
+        let picture = device.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: 4, height: 4, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8UnormSrgb, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] });
+        let mut ui = super::Ui::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb, &picture.create_view(&Default::default()));
+        let mut fonts = cosmic_text::FontSystem::new();
+        // The box of the letters drawn: left, top, right, bottom.
+        let mut drawn = |scale: f32| {
+            ui.begin(1.0);
+            ui.text_scaled(&mut fonts, "Cigarettes out the window", 100.0, 50.0, 60.0, scale, [1.0; 4], 2000.0);
+            ui.quads[ui.layer].iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, q| [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0] + q[2]), b[3].max(q[1] + q[3])])
+        };
+        let (full, half) = (drawn(1.0), drawn(0.5));
+        for (i, corner) in [100.0, 50.0, 100.0, 50.0].into_iter().enumerate() {
+            let want = corner + (full[i] - corner) * 0.5;
+            assert!((half[i] - want).abs() <= 1.0, "side {i}: {} not {want}", half[i]);
+        }
+    }
+
     #[test]
     fn inside_includes_edges() {
         assert!(super::inside([10.0, 10.0, 5.0, 5.0], [15.0, 10.0]));

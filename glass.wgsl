@@ -402,6 +402,77 @@ fn fs_glass(v: V) -> @location(0) vec4f {
     return vec4f(col * a, a);
 }
 
+// The context menu's blur, in two straight passes (across here, then down in `fs_menu`), so it is
+// smooth: a Gaussian reaching 20 logical pixels each way. Its taps are 2 pixels apart from a texel
+// corner, so linear filtering takes in every texel once (wider steps leave stripes).
+fn menu_taps() -> i32 {
+    return i32(round(10.0 * u.k));
+}
+
+fn menu_weight(i: i32) -> f32 {
+    let sigma = 0.42 * f32(menu_taps());
+    return exp(-f32(i * i) / (2.0 * sigma * sigma));
+}
+
+@fragment
+fn fs_menu_blur(v: V) -> @location(0) vec4f {
+    var acc = vec3f(0.0);
+    var sum = 0.0;
+    let n = menu_taps();
+    for (var i = -n; i <= n; i++) {
+        let w = menu_weight(i);
+        acc += under(vec2f(floor(v.pos.x) + 2.0 * f32(i), v.pos.y)) * w;
+        sum += w;
+    }
+    return vec4f(acc / sum, 1.0);
+}
+
+// The context menu: a thick pane of glass over everything else, the last thing drawn before its
+// words. It blurs far more than the capsules and lets nothing through sharp, smoked dark (frosted
+// white in Light Mode, where the words are dark). The pane is rect 7, its corners info[7].x;
+// `under_t` here is what `fs_menu_blur` made.
+@fragment
+fn fs_menu(v: V) -> @location(0) vec4f {
+    let p = v.pos.xy;
+    let r = u.rect[7];
+    let radius = u.info[7].x;
+    let d = rounded(p, r, radius);
+    // Outside: a soft shadow under the pane, gone about 100 px out.
+    if (d > 0.5) {
+        let below = rounded(p - vec2f(0.0, 8.0 * u.k), r, radius);
+        return vec4f(0.0, 0.0, 0.0, select(0.45, 0.2, light_bg()) * exp(-max(below, 0.0) / (14.0 * u.k)));
+    }
+    let depth = -d;
+    let n = normalize(vec2f(rounded(p + vec2f(1.0, 0.0), r, radius) - rounded(p - vec2f(1.0, 0.0), r, radius),
+                            rounded(p + vec2f(0.0, 1.0), r, radius) - rounded(p - vec2f(0.0, 1.0), r, radius)) + vec2f(1e-5));
+    // The capsules' quarter-circle bevel, narrow: only the rim bends what is behind.
+    let band = 14.0 * u.k;
+    let t = clamp(depth / band, 0.0, 1.0);
+    let curve = 1.0 - sqrt(max(1.0 - (1.0 - t) * (1.0 - t), 0.0));
+    let pulled = p - n * curve * u.bend;
+    var acc = vec3f(0.0);
+    var sum = 0.0;
+    let taps = menu_taps();
+    for (var i = -taps; i <= taps; i++) {
+        let w = menu_weight(i);
+        acc += under(vec2f(pulled.x, floor(pulled.y) + 2.0 * f32(i))) * w;
+        sum += w;
+    }
+    var col = acc / sum;
+    if (light_bg()) {
+        col = mix(col, vec3f(0.86, 0.87, 0.91), 0.82);
+        col -= smoothstep(1.8 * u.k, 0.0, depth) * 0.12;
+    } else {
+        // The brighter what's behind, the darker the smoke.
+        col = mix(col, vec3f(0.012, 0.013, 0.019), mix(0.72, 0.9, luma(col)));
+        // The rim catches the light, most along the top.
+        col += smoothstep(1.8 * u.k, 0.0, depth) * (0.1 + 0.35 * max(-n.y, 0.0) + 0.1 * max(n.y, 0.0));
+        col += smoothstep(band, 0.0, depth) * max(-n.y, 0.0) * 0.012;
+    }
+    let a = clamp(0.5 - d, 0.0, 1.0);
+    return vec4f(col * a, a);
+}
+
 // On the player bar (shape 1), under the buttons' glass: the cover, the song, the progress.
 @fragment
 fn fs_bar(v: V) -> @location(0) vec4f {
@@ -467,11 +538,6 @@ fn vs_bead(@builtin(vertex_index) i: u32, @location(0) drop: vec4f) -> B {
     let local = corners[i] * 1.5;                  // room for the shadow
     // A negative `long` only says the drop rests on an edge; it must not mirror the quad.
     var p = drop.xy + local * vec2f(drop.z, drop.z * select(drop.w, 1.0, drop.w < 0.0));
-    if (drop.w > 3.0) {
-        // A streak trails behind the drop: its tip is where the drop is, so it enters nothing early.
-        p.y -= drop.z * drop.w;
-        p.x += (local.y - 1.0) * drop.z * drop.w * 0.06;    // the wind
-    }
     var out: B;
     out.pos = vec4f(p.x / u.screen.x * 2.0 - 1.0, 1.0 - p.y / u.screen.y * 2.0, 0.0, 1.0);
     out.local = local;
@@ -482,44 +548,37 @@ fn vs_bead(@builtin(vertex_index) i: u32, @location(0) drop: vec4f) -> B {
 
 @fragment
 fn fs_bead(b: B) -> @location(0) vec4f {
-    // A falling drop: a thin streak, brightest at its head. Thinner is farther, so fainter.
-    if (b.long > 3.0) {
-        let across = 1.0 - smoothstep(0.2, 1.0, abs(b.local.x));
-        let along = smoothstep(-1.0, 0.85, b.local.y) * (1.0 - smoothstep(0.85, 1.0, b.local.y));
-        let a = clamp(0.07 + (b.r / u.k - 0.35) * 0.3, 0.07, 0.42) * across * along;
-        return vec4f(vec3f(0.84, 0.89, 0.97) * a, a);
-    }
-    // Sitting on something: a wider dome with a flat underside. Running: narrower at the top.
+    // Sitting on something: a wider dome with a flat underside. Running or falling: narrower at the top.
     let sits = b.long < 0.0;
     var q = b.local;
     if (sits) {
         q.x *= 0.82;
     } else {
-        q.x *= 1.0 + max(-q.y, 0.0) * (b.long - 1.0) * 1.4;
+        q.x *= 1.0 + max(-q.y, 0.0) * (b.long - 1.0) * 0.6;
     }
-    // No two drops the same shape: the outline wanders a little.
-    let turn = atan2(q.y, q.x);
-    let seed = b.r * 17.0;
-    let d = length(q) * (1.0 + 0.07 * sin(turn * 2.0 + seed) + 0.045 * sin(turn * 3.0 + seed * 2.3));
-    var edge = 1.0 - smoothstep(0.86, 1.04, d);
-    var shade = 0.2 * (1.0 - smoothstep(0.7, 1.35, length(q - vec2f(0.0, 0.28)))) * (1.0 - edge);
+    let d = length(q);
+    // The outline is about a pixel soft whatever the size, so a tiny drop stays crisp.
+    let soft = clamp(0.75 / b.r, 0.03, 0.45);
+    var edge = 1.0 - smoothstep(1.0 - soft, 1.0 + soft, d);
+    // Its shadow, just below it; a drop in the air casts none.
+    var shade = 0.34 * (1.0 - smoothstep(0.75, 1.35, length(q - vec2f(0.0, 0.3)))) * (1.0 - edge) * select(0.0, 1.0, b.long <= 1.6);
     if (sits) {
-        let floor_ = 1.0 - smoothstep(0.62, 0.74, b.local.y);
+        let floor_ = 1.0 - smoothstep(0.68 - soft, 0.68 + soft, b.local.y);
         edge *= floor_;
         shade *= floor_;
     }
-    // A drop is a lens: what is behind it, upside down, small and brighter than around it.
-    let pulled = b.pos.xy - q * b.r * 2.4;
+    // A drop is a lens: it shows what is behind it upside down, from well beyond its own size.
+    let pulled = b.pos.xy - q * max(b.r * 2.4, 13.0 * u.k);
     let seen = textureSampleLevel(under_t, samp, pulled / vec2f(textureDimensions(under_t)), 0.0);
-    // Its upper rim is dark, the lower one gathers the light into a crescent, one sharp glint.
-    let rim = 1.0 - 0.7 * pow(min(d, 1.0), 3.0) * (0.75 - 0.25 * q.y);
-    let crescent = smoothstep(0.35, 0.68, d) * (1.0 - smoothstep(0.72, 0.98, d)) * smoothstep(0.1, 0.75, q.y);
-    let glint = smoothstep(0.22, 0.02, length(q - vec2f(-0.34, -0.42)));
-    let light = glint * 0.9 + crescent * 0.3;
-    // A tiny droplet is nearly clear; a fat one replaces what is under it with its own picture.
-    let fat = smoothstep(1.0, 4.0, b.r / u.k);
-    let body = mix(0.35, 0.92, max(fat, smoothstep(0.5, 1.0, d)));
-    let a = edge * clamp(body + light, 0.0, 1.0);
-    let rgb = (seen.rgb * rim * 1.22 + vec3f(0.035)) * edge * body + vec3f(light) * edge;
+    // Its upper edge is dark, and the light gathers in its lower half.
+    let tone = mix(0.75, 1.6, smoothstep(-0.7, 0.75, q.y));
+    let rim = 1.0 - smoothstep(0.5, 1.0, d) * (0.55 - 0.3 * q.y);
+    // The finer shine only shows where there is room for it.
+    let big = smoothstep(1.5, 3.5, b.r / u.k);
+    let glint = smoothstep(0.32, 0.05, length(q - vec2f(-0.3, -0.42))) * mix(0.35, 0.85, big);
+    let crescent = smoothstep(0.35, 0.68, d) * (1.0 - smoothstep(0.75, 0.98, d)) * smoothstep(0.1, 0.75, q.y);
+    // Clear in the middle, solid at its edge; with nothing behind it to show, clear all over.
+    let a = edge * mix(mix(0.65, 0.9, big), 0.94, smoothstep(0.5, 1.0, d)) * mix(0.35, 1.0, seen.a);
+    let rgb = (seen.rgb * tone * rim + vec3f(0.055)) * a + vec3f(glint + crescent * mix(0.2, 0.35, big)) * edge;
     return vec4f(rgb, a + shade);
 }
