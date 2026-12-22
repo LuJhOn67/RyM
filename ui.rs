@@ -60,6 +60,8 @@ pub struct Ui {
     /// What's added from now is cut to this rectangle (x, y, width, height, in window
     /// pixels, not shifted). `None`: not cut.
     pub clip: Option<[f32; 4]>,
+    /// Covers and buttons drawn this frame, in window pixels, with their corner radius: the rain lands on them.
+    pub obstacles: Vec<([f32; 4], f32)>,
     glyphs: HashMap<CacheKey, Option<Glyph>>,
     /// Icons cut into the atlas: (which icon, its size in pixels) to its uv.
     icons: HashMap<(usize, u32), Option<[f32; 4]>>,
@@ -194,6 +196,7 @@ impl Ui {
             fade: 1.0,
             light: false,
             clip: None,
+            obstacles: Vec::new(),
             glyphs: HashMap::new(),
             icons: HashMap::new(),
             uploads: Vec::new(),
@@ -240,6 +243,7 @@ impl Ui {
         }
         self.quads.iter_mut().for_each(Vec::clear);
         self.rects.clear();
+        self.obstacles.clear();
         (self.layer, self.shift, self.fade, self.light, self.clip) = (OVER, [0.0; 2], 1.0, false, None);
     }
 
@@ -272,6 +276,18 @@ impl Ui {
         let (fx, fy) = ((r[2] / r[3]) / (size[0] / size[1]), (r[3] / r[2]) / (size[1] / size[0]));
         let (w, h) = if fx < 1.0 { (fx, 1.0) } else { (1.0, fy) };
         self.push(r, [(1.0 - w) / 2.0, (1.0 - h) / 2.0, (1.0 + w) / 2.0, (1.0 + h) / 2.0], [1.0; 4], [radius, 2.0, 0.0, 0.0]);
+        self.solid(r, radius);
+    }
+
+    /// Notes something the rain can land on: what is seen of `r`, if it is big enough to hold water.
+    fn solid(&mut self, r: [f32; 4], radius: f32) {
+        let (x, y) = (r[0] + self.shift[0], r[1] + self.shift[1]);
+        let c = self.clip.unwrap_or(NO_CLIP);
+        let (x0, y0) = (x.max(c[0]), y.max(c[1]));
+        let (w, h) = ((x + r[2]).min(c[0] + c[2]) - x0, (y + r[3]).min(c[1] + c[3]) - y0);
+        if self.fade > 0.1 && w >= 20.0 * self.k && h >= 18.0 * self.k {
+            self.obstacles.push(([x0, y0, w, h], radius.min(w.min(h) / 2.0)));
+        }
     }
 
     /// Whether song `id`'s small cover is in the atlas.
@@ -307,6 +323,7 @@ impl Ui {
         // Half a pixel in from the tile's edge, so the neighbours don't bleed in.
         let e = 0.5 / (THUMB * THUMBS) as f32;
         self.push(r, [u + e, v + e, u + 1.0 / n - e, v + 1.0 / n - e], [1.0; 4], [radius, 3.0, 0.0, 0.0]);
+        self.solid(r, radius);
     }
 
     pub fn border(&mut self, r: [f32; 4], radius: f32, width: f32, color: [f32; 4]) {
@@ -440,6 +457,7 @@ impl Ui {
         let hover = self.hovered(r);
         let shade = if hover && self.down { 0.30 } else if hover { 0.22 } else { 0.14 };
         self.rect(r, 10.0 * self.k, [1.0, 1.0, 1.0, shade]);
+        self.solid(r, 10.0 * self.k);
         self.border(r, 10.0 * self.k, 1.0 * self.k, [1.0, 1.0, 1.0, 0.18]);
         let [w, h] = self.measure(fonts, label, 15.0);
         self.text(fonts, label, r[0] + (r[2] - w) / 2.0, r[1] + (r[3] - h) / 2.0, 15.0, [1.0; 4], f32::MAX);

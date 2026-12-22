@@ -173,6 +173,11 @@ impl App {
                 let ring_a = 0.35 * self.play_pop.x.clamp(0.0, 1.0);
                 ui.border([cx - ring_s / 2.0, cy - ring_s / 2.0, ring_s, ring_s], ring_s / 2.0, 1.5 * k, white(ring_a));
             }
+            if i == 1 && self.loading {
+                // The song is still opening: a ring breathes around the button.
+                let a = 0.35 + 0.25 * (self.loading_since.elapsed().as_secs_f32() * 5.0).sin();
+                ui.border([cx - 21.0 * k, cy - 21.0 * k, 42.0 * k, 42.0 * k], 21.0 * k, 2.0 * k, white(a));
+            }
             let scale = (1.0 + 0.16 * self.hover[i].x.max(0.0) + pop).max(0.7);
             if button(ui, cx, base_size * k * scale, icon, 0.88 + 0.12 * self.hover[i].x.clamp(0.0, 1.0)) {
                 *act = Some(i as u8);
@@ -200,7 +205,10 @@ impl App {
         // The volume slider glides smoothly above its icon while hovered, open, or dragging.
         let base_pop = [(vol_x - 140.0 * k).clamp(12.0 * k, (sw - 180.0 * k).max(12.0 * k)), bar[1] - 54.0 * k, 168.0 * k, 42.0 * k];
         let zone = [base_pop[0] - 8.0 * k, base_pop[1] - 6.0 * k, base_pop[2] + 16.0 * k, bar[1] + 24.0 * k - base_pop[1]];
-        let want_vol = self.vol_open || ui.hovered(zone) || ui.is_active(VOLUME);
+        // Only the icon opens it: the zone above lies over the seek bar when the player is expanded.
+        let vol_icon_zone = [vol_x - 22.0 * k, cy - 22.0 * k, 44.0 * k, 44.0 * k];
+        let hot = ui.hovered(if self.vol_anim.x > 0.5 { zone } else { vol_icon_zone });
+        let want_vol = self.vol_open || hot || ui.is_active(VOLUME);
         self.vol_anim.step_smooth(if want_vol { 1.0 } else { 0.0 }, dt);
         let va = self.vol_anim.x.clamp(0.0, 1.0);
         if va > 0.02 {
@@ -220,7 +228,7 @@ impl App {
             }
             ui.fade = prev_fade;
             // A press outside both closes it.
-            if self.vol_open && ui.pressed && !ui.is_active(VOLUME) && !ui.hovered(pop) && !ui.hovered([vol_x - 22.0 * k, cy - 22.0 * k, 44.0 * k, 44.0 * k]) {
+            if self.vol_open && ui.pressed && !ui.is_active(VOLUME) && !ui.hovered(pop) && !ui.hovered(vol_icon_zone) {
                 self.vol_open = false;
             }
         }
@@ -616,6 +624,7 @@ impl App {
             let hot = ui.hovered(rr);
             if hot {
                 ui.rect(rr, 12.0 * k, [1.0, 1.0, 1.0, 0.12]);
+                self.look_ahead(vec![t.video_id.clone()]);
             }
             let art = [rr[0] + 6.0 * k, ry + 6.0 * k, 40.0 * k, 40.0 * k];
             if ui.has_thumb(&t.video_id) {

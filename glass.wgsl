@@ -449,3 +449,77 @@ fn fs_text(v: V) -> @location(0) vec4f {
     let a = textureSampleLevel(txt, samp, uv, 0.0).a;
     return vec4f(vec3f(a), a);
 }
+
+// ---- Drops you can see: one quad each, a little lens over what is under it ----
+
+struct B {
+    @builtin(position) pos: vec4f,
+    @location(0) local: vec2f,                     // -1 to 1 across the drop
+    @location(1) @interpolate(flat) r: f32,
+    @location(2) @interpolate(flat) long: f32,
+};
+
+// `drop`: centre x, y, radius (pixels), and how much longer than wide it is.
+@vertex
+fn vs_bead(@builtin(vertex_index) i: u32, @location(0) drop: vec4f) -> B {
+    var corners = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0),
+                                  vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0));
+    let local = corners[i] * 1.5;                  // room for the shadow
+    // A negative `long` only says the drop rests on an edge; it must not mirror the quad.
+    var p = drop.xy + local * vec2f(drop.z, drop.z * select(drop.w, 1.0, drop.w < 0.0));
+    if (drop.w > 3.0) {
+        // A streak trails behind the drop: its tip is where the drop is, so it enters nothing early.
+        p.y -= drop.z * drop.w;
+        p.x += (local.y - 1.0) * drop.z * drop.w * 0.06;    // the wind
+    }
+    var out: B;
+    out.pos = vec4f(p.x / u.screen.x * 2.0 - 1.0, 1.0 - p.y / u.screen.y * 2.0, 0.0, 1.0);
+    out.local = local;
+    out.r = drop.z;
+    out.long = drop.w;
+    return out;
+}
+
+@fragment
+fn fs_bead(b: B) -> @location(0) vec4f {
+    // A falling drop: a thin streak, brightest at its head. Thinner is farther, so fainter.
+    if (b.long > 3.0) {
+        let across = 1.0 - smoothstep(0.2, 1.0, abs(b.local.x));
+        let along = smoothstep(-1.0, 0.85, b.local.y) * (1.0 - smoothstep(0.85, 1.0, b.local.y));
+        let a = clamp(0.07 + (b.r / u.k - 0.35) * 0.3, 0.07, 0.42) * across * along;
+        return vec4f(vec3f(0.84, 0.89, 0.97) * a, a);
+    }
+    // Sitting on something: a wider dome with a flat underside. Running: narrower at the top.
+    let sits = b.long < 0.0;
+    var q = b.local;
+    if (sits) {
+        q.x *= 0.82;
+    } else {
+        q.x *= 1.0 + max(-q.y, 0.0) * (b.long - 1.0) * 1.4;
+    }
+    // No two drops the same shape: the outline wanders a little.
+    let turn = atan2(q.y, q.x);
+    let seed = b.r * 17.0;
+    let d = length(q) * (1.0 + 0.07 * sin(turn * 2.0 + seed) + 0.045 * sin(turn * 3.0 + seed * 2.3));
+    var edge = 1.0 - smoothstep(0.86, 1.04, d);
+    var shade = 0.2 * (1.0 - smoothstep(0.7, 1.35, length(q - vec2f(0.0, 0.28)))) * (1.0 - edge);
+    if (sits) {
+        let floor_ = 1.0 - smoothstep(0.62, 0.74, b.local.y);
+        edge *= floor_;
+        shade *= floor_;
+    }
+    // A drop is a lens: what is behind it, upside down, small and brighter than around it.
+    let pulled = b.pos.xy - q * b.r * 2.4;
+    let seen = textureSampleLevel(under_t, samp, pulled / vec2f(textureDimensions(under_t)), 0.0);
+    // Its upper rim is dark, the lower one gathers the light into a crescent, one sharp glint.
+    let rim = 1.0 - 0.7 * pow(min(d, 1.0), 3.0) * (0.75 - 0.25 * q.y);
+    let crescent = smoothstep(0.35, 0.68, d) * (1.0 - smoothstep(0.72, 0.98, d)) * smoothstep(0.1, 0.75, q.y);
+    let glint = smoothstep(0.22, 0.02, length(q - vec2f(-0.34, -0.42)));
+    let light = glint * 0.9 + crescent * 0.3;
+    // A tiny droplet is nearly clear; a fat one replaces what is under it with its own picture.
+    let fat = smoothstep(1.0, 4.0, b.r / u.k);
+    let body = mix(0.35, 0.92, max(fat, smoothstep(0.5, 1.0, d)));
+    let a = edge * clamp(body + light, 0.0, 1.0);
+    let rgb = (seen.rgb * rim * 1.22 + vec3f(0.035)) * edge * body + vec3f(light) * edge;
+    return vec4f(rgb, a + shade);
+}

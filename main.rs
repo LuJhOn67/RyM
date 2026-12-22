@@ -12,6 +12,7 @@
 mod capture;
 mod home;
 mod pill;
+mod drops;
 mod ui;
 mod win;
 
@@ -64,6 +65,9 @@ struct Gpu {
     glass: wgpu::RenderPipeline,
     text: wgpu::RenderPipeline,
     bar: wgpu::RenderPipeline,
+    /// The visible drops: one quad each.
+    bead: wgpu::RenderPipeline,
+    bead_buf: wgpu::Buffer,
     /// The song on the bar (views[4]), drawn again when the song changes.
     now: wgpu::Texture,
     bg_size: [f32; 2],
@@ -90,6 +94,51 @@ fn make_bind(g: (&wgpu::Device, &wgpu::BindGroupLayout, &wgpu::Buffer, &wgpu::Sa
             view(6, &views[4]),
             view(7, desk),
         ],
+    })
+}
+
+/// What every pass of `glass.wgsl` binds: the numbers, the pictures and the sampler.
+fn glass_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
+    let texture = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[
+            // The drops' corners need the window's size, so the vertex stage reads the numbers too.
+            wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ..entry(0, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }) },
+            entry(1, texture),
+            entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            entry(3, texture),
+            entry(4, texture),
+            entry(5, texture),
+            entry(6, texture),
+            entry(7, texture),
+        ],
+    })
+}
+
+/// The visible drops: one instance (x, y, radius, stretch) each, drawn over what is there.
+fn bead_pipeline(device: &wgpu::Device, pl: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: Some(pl),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_bead"),
+            buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 16, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![0 => Float32x4] })],
+            compilation_options: Default::default(),
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_bead"),
+            targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+            compilation_options: Default::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
     })
 }
 
@@ -247,6 +296,29 @@ fn eval_cover_fly(from: [f32; 4], to: [f32; 4], from_r: f32, to_r: f32, t: f32, 
     (rect, rad, alpha)
 }
 
+/// Whether the rain has anything to show: on, over a glass look, and water coming or still there.
+fn rains(on: bool, style: usize, amount: f32, water: bool) -> bool {
+    on && style <= 1 && (amount > 0.0 || water)
+}
+
+/// The least time between two frames. When only the rain moves it needs no more than 60 a second,
+/// and 30 behind another window (a game keeps the card to itself).
+fn frame_gap(screen: std::time::Duration, rain_only: bool, focused: bool) -> std::time::Duration {
+    if !rain_only {
+        return screen;
+    }
+    screen.max(std::time::Duration::from_secs(1) / if focused { 60 } else { 30 })
+}
+
+/// How long a new list's entrance lasts, in seconds.
+const ENTRANCE: f32 = 0.85;
+
+/// How far the `n`th row on screen has come in, `t` seconds after a new list arrived: 0 to 1.
+fn entrance(t: f32, n: usize) -> f32 {
+    let x = ((t - n.min(14) as f32 * 0.035) / 0.3).clamp(0.0, 1.0);
+    1.0 - (1.0 - x).powi(3)
+}
+
 /// Exponentially eases `cur` toward `target` (frame-rate independent, zero overshoot).
 /// Snaps within `0.25` px and returns whether another frame is needed.
 fn smooth_approach(cur: &mut f32, target: f32, speed: f32, dt: f32) -> bool {
@@ -316,6 +388,8 @@ struct App {
     /// The page shown, and a spring that slides a new page in (1 just changed, 0 settled).
     page: Page,
     page_in: Spring,
+    /// Seconds since a new list (an artist, an album, a playlist) arrived: its rows come in one by one.
+    list_in: f32,
     /// A slider on the settings page moved: the theme is saved when it's let go.
     theme_moved: bool,
     /// A Speed or Reverb slider moved: RyM's config is saved when the mouse is let go, not every frame.
@@ -326,6 +400,10 @@ struct App {
     page_rect: [f32; 4],
     /// Songs whose small cover was asked for (once each).
     thumbs_asked: std::collections::HashSet<String>,
+    /// The songs whose links were last looked up ahead (a hover asks on every frame).
+    looked_ahead: Vec<String>,
+    /// When the song now opening was asked for (the ring around the play button).
+    loading_since: Instant,
     /// The window's size when it was last closed (logical pixels).
     window_size: [f32; 2],
     /// Windows' media controls, and what they were last told (opening, playing).
@@ -346,6 +424,15 @@ struct App {
     song_color: bool,
     /// Day / Light Mode: pure white background with dark charcoal UI ink when Song colour & Reflections are off.
     light_mode: bool,
+    /// Rain on the glass (tier C), off until switched on: it keeps the window drawing all the time.
+    rain_on: bool,
+    /// How much of it (0 to 1; 1 is `RAIN_RATE` drops a second), and the drops themselves.
+    rain_amount: f32,
+    drops: drops::Drops,
+    /// The last frame asked for the next one because of the rain alone.
+    rain_only: bool,
+    /// The pointer is over the window: away from it, it is no umbrella.
+    cursor_in: bool,
     /// The expanded Now-Playing's side panel shows the lyrics instead of the suggestions.
     panel_lyrics: bool,
     /// How far the lyrics list in that panel is scrolled (px), and when it was last scrolled by hand.
@@ -513,6 +600,8 @@ const BLUR0: f32 = 6.0;
 const BEND0: f32 = 34.0;
 const DISP0: f32 = 0.08;
 const SPEED_SLIDER: u64 = 13;
+const RAIN_SLIDER: u64 = 15;
+const RAIN_RATE: f32 = 60.0;
 const REVERB_SLIDER: u64 = 14;
 const EQ_SLIDER_BASE: u64 = 20;
 
@@ -951,6 +1040,7 @@ impl App {
         let (i, tx) = (self.ticket, self.tx.clone());
         let size = self.gpu.as_ref().map_or((544, 544), |g| (g.bg_size[0] as u32, g.bg_size[1] as u32));
         self.loading = true;
+        self.loading_since = Instant::now();
         let keep_playing_for_mix = self.ended_naturally && (self.config.automix || self.config.crossfade > 0 || self.config.gapless);
         if !keep_playing_for_mix && let Some(a) = &mut self.audio {
             a.stop();
@@ -1010,6 +1100,15 @@ impl App {
         self.rt.spawn(async move {
             let _ = tx.send(Got::Song(i, rymplayer::stream::open_track(t).await));
         });
+    }
+
+    /// Looks up the links of songs likely to play next, so pressing one doesn't wait for YouTube.
+    fn look_ahead(&mut self, ids: Vec<String>) {
+        if ids.is_empty() || self.looked_ahead == ids {
+            return;
+        }
+        self.looked_ahead.clone_from(&ids);
+        self.rt.spawn(rymplayer::stream::look_ahead(ids));
     }
 
     /// Picks Arabic or English string based on `self.config.arabic`.
@@ -1380,6 +1479,7 @@ impl App {
             if let Some(a) = &mut self.audio {
                 a.stop();
             }
+            self.loading = false;
             self.lyrics.clear();
             self.panel_lyric_scroll = 0.0;
             self.panel_lyric_hand = None;
@@ -1933,9 +2033,7 @@ impl App {
                 Some(3) => if let Some(t) = self.tracks.get(self.song).cloned() { self.toggle_like(t); },
                 _ => {}
             }
-            if atlas_full && let Some(g) = &self.gpu {
-                g.window.request_redraw();
-            }
+            self.next_frame(atlas_full);
             return;
         }
         // Step expand & search springs BEFORE pill_shell so capsules and popovers stay in lockstep.
@@ -2008,6 +2106,7 @@ impl App {
 
         // Subtle, shake-free vertical page glide (critically damped: zero overshoot/wobble).
         self.page_in.step_smooth(0.0, dt);
+        self.list_in = (self.list_in + dt.min(0.05)).min(ENTRANCE);
         ui.layer = ui::CONTENT;
         ui.shift = [self.content_off[0], self.content_off[1] + self.page_in.x * 12.0 * k];
         ui.fade = (1.0 - self.page_in.x * 0.6).clamp(0.0, 1.0);
@@ -2255,9 +2354,16 @@ impl App {
                 || self.hover.iter().any(|h| h.v.abs() > 0.01)
                 || (self.now_expanded && self.panel_lyrics && (self.panel_lyric_target - self.panel_lyric_scroll).abs() > 0.25)
                 || (self.page == Page::Playing && self.lyric_pos.moving(self.lyric_line.map_or(0.0, |l| l as f32))));
-        if (self.page_in.moving(0.0) || self.cover_fly.is_some() || scroll_moving || atlas_full || pill_anim)
-            && let Some(g) = &self.gpu
-        {
+        self.next_frame(self.page_in.moving(0.0) || self.list_in < ENTRANCE || self.cover_fly.is_some() || scroll_moving || atlas_full || pill_anim || self.loading);
+    }
+
+    /// Asks for the next frame while something is `moving` or it rains; rain alone sets a slower pace.
+    fn next_frame(&mut self, moving: bool) {
+        let Some(g) = &self.gpu else { return };
+        let raining = rains(self.rain_on, self.style, self.rain_amount, self.drops.wet()) && g.window.is_minimized() != Some(true);
+        // A held button (a drag) counts as movement too.
+        self.rain_only = raining && !moving && !self.ui.as_ref().is_some_and(|u| u.down);
+        if moving || raining {
             g.window.request_redraw();
         }
     }
@@ -2640,6 +2746,8 @@ impl App {
         }
         let names = self.names();
         let hover = self.row_at(k);
+        // Where rows are drawn once they are in; a new list's rows rise to it one after another.
+        let (base_y, base_fade) = (ui.shift[1], ui.fade);
         if self.grid_view {
             let (cols, card_w, cell_h, gap, x0) = grid_metrics(self.page_rect[2], k);
             let step_y = cell_h + gap;
@@ -2656,6 +2764,8 @@ impl App {
                 if top > draw_bottom {
                     break;
                 }
+                let e = entrance(self.list_in, i - first);
+                (ui.shift[1], ui.fade) = (base_y + (1.0 - e) * 26.0 * k, base_fade * e);
                 let cx = x0 + c_idx as f32 * (card_w + gap);
                 let playing_here = i == self.song && !self.tracks.is_empty();
                 let is_hot = hover == Some(i);
@@ -2699,6 +2809,7 @@ impl App {
                     ui.text(fonts, &tag, badge[0] + (badge[2] - tw) / 2.0, badge[1] + (badge[3] - tth) / 2.0, 12.0, [1.0; 4], f32::MAX);
                 }
             }
+            (ui.shift[1], ui.fade) = (base_y, base_fade);
             return;
         }
         let first = (self.scroll / row).floor().max(0.0) as usize;
@@ -2711,6 +2822,8 @@ impl App {
             if top > draw_bottom {
                 break;
             }
+            let e = entrance(self.list_in, i - first);
+            (ui.shift[1], ui.fade) = (base_y + (1.0 - e) * 26.0 * k, base_fade * e);
             let r = [48.0 * k, top + 2.0 * k, 544.0 * k, row - 4.0 * k];
             if i == self.song && !self.tracks.is_empty() {
                 ui.rect(r, self.round(r[3]), self.picked(0.14));
@@ -2740,6 +2853,7 @@ impl App {
                 ui.text(fonts, &tag, r[0] + r[2] - 26.0 * k - tw / 2.0, top + 26.0 * k - tth / 2.0, 14.0, [1.0; 4], f32::MAX);
             }
         }
+        (ui.shift[1], ui.fade) = (base_y, base_fade);
     }
 
     /// The song's name big, and its lyrics around the line sung now.
@@ -3142,6 +3256,7 @@ impl App {
             (if self.desktop_glass { if ar { "زجاج على سطح المكتب: شغال" } else { "Desktop Glass: On" } } else if ar { "زجاج على سطح المكتب: طافي" } else { "Desktop Glass: Off" }, self.desktop_glass, 2u8),
             (if self.song_color { if ar { "لون الأغنية بالخلفية: شغال" } else { "Song colour: On" } } else if ar { "لون الأغنية بالخلفية: طافي" } else { "Song colour: Off" }, self.song_color, 4u8),
             (if self.light_mode { if ar { "وضع النهار: شغال" } else { "Light Mode: On" } } else if ar { "وضع النهار: طافي" } else { "Light Mode: Off" }, self.light_mode, 5u8),
+            (if self.rain_on { if ar { "مطر على الزجاج: شغال" } else { "Rain on glass: On" } } else if ar { "مطر على الزجاج: طافي" } else { "Rain on glass: Off" }, self.rain_on, 6u8),
             (if self.desktop_capture { if ar { "انكسار سطح المكتب: شغال" } else { "Desktop Refraction: On" } } else if ar { "انكسار سطح المكتب: طافي" } else { "Desktop Refraction: Off" }, self.desktop_capture, 3u8),
         ];
         for (lbl, on, code) in toggles {
@@ -3192,6 +3307,10 @@ impl App {
                             let msg = if ar { "وضع النهار يشتغل من تطفي لون الأغنية والريفلكشن" } else { "Light Mode applies when Song colour & Reflections are off" };
                             self.status = Some((msg.to_string(), Instant::now()));
                         }
+                        self.save_theme();
+                    }
+                    6 => {
+                        self.rain_on = !self.rain_on;
                         self.save_theme();
                     }
                     _ => {}
@@ -3430,6 +3549,15 @@ impl App {
             }
             y += 66.0 * k;
         }
+        if self.rain_on {
+            let drops = (self.rain_amount * RAIN_RATE).round();
+            let shown = if ar { format!("كمية المطر  {drops} قطرة بالثانية") } else { format!("Rain  {drops} drops a second") };
+            ui.text(fonts, &shown, x, y, 16.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
+            if ui.slider(RAIN_SLIDER, [x, y + 26.0 * k, 360.0 * k, 26.0 * k], &mut self.rain_amount) {
+                self.theme_moved = true;
+            }
+            y += 66.0 * k;
+        }
         let reset_lbl = if ar { "رجّع الزجاج للافتراضي" } else { "Reset glass" };
         let rw = ui.measure(fonts, reset_lbl, 14.0)[0] + 24.0 * k;
         if ui.button(fonts, [x, y, rw, 32.0 * k], reset_lbl) {
@@ -3467,6 +3595,8 @@ impl App {
                 ("desktop_capture", _) if !self.capture_forced => self.desktop_capture = value == "true",
                 ("song_color", _) => self.song_color = value != "false",
                 ("light_mode", _) => self.light_mode = value == "true",
+                ("rain", _) => self.rain_on = value == "true",
+                ("rain_amount", _) => self.rain_amount = value.parse().map_or(self.rain_amount, |v: f32| v.clamp(0.0, 1.0)),
                 ("grid_view", _) => self.grid_view = value == "true",
                 _ => {}
             }
@@ -3529,7 +3659,7 @@ impl App {
 
     fn save_theme(&mut self) {
         let text = format!(
-            "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\ndesktop_glass = {}\ndesktop_capture = {}\nsong_color = {}\nlight_mode = {}\ngrid_view = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n# the window's size when it was last closed\nwindow_width = {}\nwindow_height = {}\n",
+            "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\ndesktop_glass = {}\ndesktop_capture = {}\nsong_color = {}\nlight_mode = {}\nrain = {}\nrain_amount = {}\ngrid_view = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n# the window's size when it was last closed\nwindow_width = {}\nwindow_height = {}\n",
             STYLES.join(", "),
             STYLES[self.style],
             self.blur,
@@ -3539,6 +3669,8 @@ impl App {
             self.desktop_capture && !self.capture_forced,
             self.song_color,
             self.light_mode,
+            self.rain_on,
+            self.rain_amount,
             self.grid_view,
             self.rect[0],
             self.rect[1],
@@ -3811,6 +3943,7 @@ impl App {
             (l("تشتيت الألوان", "Dispersion"), self.disp as f64, 0.0, 0.5),
             (l("السرعة", "Speed"), self.config.speed as f64, 0.5, 2.0),
             (l("الصدى", "Reverb"), self.config.reverb as f64, 0.0, 1.0),
+            (l("كمية المطر", "Rain amount"), self.rain_amount as f64, 0.0, 1.0),
         ]
     }
 
@@ -3832,9 +3965,10 @@ impl App {
                 rymplayer::fx::set(self.config.fx());
                 self.save_config();
             }
+            5 => self.rain_amount = v.clamp(0.0, 1.0),
             _ => return,
         }
-        if i < 3 {
+        if i < 3 || i == 5 {
             self.save_theme();
         }
         self.title();
@@ -4312,21 +4446,7 @@ impl ApplicationHandler<UserEvent> for App {
             ..Default::default()
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 336, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
-        let texture = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: None,
-            entries: &[
-                entry(0, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
-                entry(1, texture),
-                entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-                entry(3, texture),
-                entry(4, texture),
-                entry(5, texture),
-                entry(6, texture),
-                entry(7, texture),
-            ],
-        });
+        let layout = glass_layout(&device);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("glass.wgsl").into()) });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let pipeline = |fs: &str, blend: Option<wgpu::BlendState>| {
@@ -4350,6 +4470,8 @@ impl ApplicationHandler<UserEvent> for App {
         let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
         let (scene, copy, glass, text) = (pipeline("fs_scene", None), pipeline("fs_copy", None), pipeline("fs_glass", over), pipeline("fs_text", over));
         let bar = pipeline("fs_bar", over);
+        let bead = bead_pipeline(&device, &pl, &shader, config.format);
+        let bead_buf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (drops::MAX_INSTANCES * 16) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         // Until `resize` makes the in-between textures, every pass reads the stand-in.
         let desk_dummy = crate::texture(&device, &queue, 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0, 0, 0, 0]);
         let stand_in = make_bind((&device, &layout, &uniforms, &sampler, &views, &desk_dummy), &views[3]);
@@ -4374,6 +4496,8 @@ impl ApplicationHandler<UserEvent> for App {
             glass,
             text,
             bar,
+            bead,
+            bead_buf,
             now: now_tex,
             bg_size: [pw as f32, ph as f32],
             desk_tex: Vec::new(),
@@ -4390,6 +4514,10 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        // Anything but the redraw itself (a drag of the window, a key, the pointer) wants the screen's own pace.
+        if !matches!(event, WindowEvent::RedrawRequested) {
+            self.rain_only = false;
+        }
         if let (Some(ak), Some(g)) = (&mut self.accesskit, &self.gpu) {
             ak.process_event(&g.window, &event);
         }
@@ -4442,7 +4570,12 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Moved(_) if self.desktop_capture => g.window.request_redraw(),
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor_in = false;
+                g.window.request_redraw();
+            }
             WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_in = true;
                 self.mouse = [position.x as f32, position.y as f32];
                 if let Some(ui) = &mut self.ui {
                     ui.mouse = self.mouse;
@@ -4466,6 +4599,9 @@ impl ApplicationHandler<UserEvent> for App {
                     let down = state == ElementState::Pressed;
                     ui.down = down;
                     ui.pressed |= down;
+                    if down && self.rain_on {
+                        self.drops.splash = Some(self.mouse);
+                    }
                     ui.released |= !down;
                     g.window.request_redraw();
                     // A press on a widget is the widget's, not the scene's.
@@ -4699,8 +4835,10 @@ impl App {
         let t0 = Instant::now();
         // At most one draw per screen refresh, but never hold back a resize.
         let resizing = self.gpu.as_ref().is_some_and(|g| g.force_fit || [g.config.width, g.config.height] != g.desired);
-        if !resizing && self.bench.is_none() && t0 < self.last + self.gap {
-            self.due = Some(self.last + self.gap);
+        let focused = self.gpu.as_ref().is_some_and(|g| g.window.has_focus());
+        let gap = frame_gap(self.gap, self.rain_only, focused);
+        if !resizing && self.bench.is_none() && t0 < self.last + gap {
+            self.due = Some(self.last + gap);
             return;
         }
         self.due = None;
@@ -4713,6 +4851,11 @@ impl App {
                 Got::Song(t, song) if t == self.ticket => {
                     let i = self.song;
                     self.loading = false;
+                    // The next two songs' links, now that this one has its own (shuffle picks later).
+                    if !self.shuffle || !self.queue.is_empty() {
+                        let next = home::up_next_indices(&self.queue, self.tracks.len(), self.song);
+                        self.look_ahead(next.iter().skip(1).take(2).map(|&n| self.tracks[n].video_id.clone()).collect());
+                    }
                     let known = self.tracks[i].duration.contains(':').then(|| self.length());
                     match (song, &mut self.audio) {
                         (Ok(p), Some(a)) => {
@@ -4856,6 +4999,7 @@ impl App {
                     self.reset_scroll();
                     self.kb_row = None;
                     self.song = keep_playing(&mut self.tracks, self.song, list);
+                    self.list_in = 0.0;
                 }
                 Got::Page(title, Ok(list)) if !list.is_empty() => {
                     self.view_title = Some(title);
@@ -4864,6 +5008,7 @@ impl App {
                     self.reset_scroll();
                     self.kb_row = None;
                     self.song = keep_playing(&mut self.tracks, self.song, list);
+                    self.list_in = 0.0;
                 }
                 Got::Page(_, r) => {
                     let why = r.err().map_or((if self.config.arabic { "فاضية" } else { "Empty" }).to_string(), |e| e.to_string());
@@ -5044,6 +5189,20 @@ impl App {
         };
         #[cfg(not(windows))]
         let cap = [0.0, 0.0, 0.0, flags];
+        // The drops fall on the glass shapes and on what the UI drew this frame (covers, buttons).
+        if rains(self.rain_on, self.style, self.rain_amount, self.drops.wet()) {
+            let mut shapes: Vec<drops::Shape> = rects.iter().zip(&info).filter(|(r, i)| i[1] >= 0.0 && r[2] > 0.0).map(|(r, i)| (*r, i[0].min(r[3] / 2.0))).collect();
+            if let Some(ui) = &self.ui {
+                shapes.extend(ui.obstacles.iter().filter(|(r, _)| r[2] * r[3] < sw * sh * 0.6));
+            }
+            let pointer = if self.cursor_in { self.mouse } else { [-9999.0; 2] };
+            self.drops.update(dt, self.rain_amount * RAIN_RATE, [sw, sh], k, &shapes, pointer);
+        } else {
+            self.drops = Default::default();
+        }
+        let drops = self.drops.instances(k);
+        let drop_count = drops.len() as u32;
+        g.queue.write_buffer(&g.bead_buf, 0, bytemuck::cast_slice(&drops));
         u.extend(cap);
         u.extend(rects.into_iter().flatten());
         u.extend(info.into_iter().flatten());
@@ -5098,7 +5257,28 @@ impl App {
         let none = [0.0; 4];
         let (glass0, on_bar, glass1, on_panel) = if flat { (none, none, none, none) } else { (glass0, on_bar, glass1, on_panel) };
         pass(&mut enc, &g.targets[1], &g.binds[1], &[(&g.copy, 0, whole), (&g.glass, 0, glass0), (&g.bar, 0, on_bar)]);
-        pass(&mut enc, &view, &g.binds[2], &[(&g.copy, 0, whole), (&g.glass, 1, glass1), (&g.text, 0, on_panel)]);
+        // With rain the frame is put together in the first in-between texture, so a drop can show
+        // what is under it, buttons and covers included; without, straight onto the window.
+        let wet = drop_count > 0;
+        pass(&mut enc, if wet { &g.targets[0] } else { &view }, &g.binds[2], &[(&g.copy, 0, whole), (&g.glass, 1, glass1), (&g.text, 0, on_panel)]);
+        if wet && let Some(ui) = &mut self.ui {
+            ui.render(&g.device, &g.queue, &mut enc, &g.targets[0], room, ui::OVER);
+        }
+        let rain_drops = |enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView| {
+            if !wet {
+                return;
+            }
+            pass(enc, target, &g.binds[1], &[(&g.copy, 0, whole)]);
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: target, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &g.binds[1], &[]);
+            pass.set_pipeline(&g.bead);
+            pass.set_vertex_buffer(0, g.bead_buf.slice(..));
+            pass.draw(0..6, 0..drop_count);
+        };
         let shot_readback = if self.take_screenshot {
             self.take_screenshot = false;
             let is_8bit = matches!(
@@ -5122,10 +5302,13 @@ impl App {
                     view_formats: &[],
                 });
                 let shot_view = shot_tex.create_view(&Default::default());
-                pass(&mut enc, &shot_view, &g.binds[2], &[(&g.copy, 0, whole), (&g.glass, 1, glass1), (&g.text, 0, on_panel)]);
-                if let Some(ui) = &mut self.ui {
-                    ui.render(&g.device, &g.queue, &mut enc, &shot_view, [sw, sh], ui::OVER);
+                if !wet {
+                    pass(&mut enc, &shot_view, &g.binds[2], &[(&g.copy, 0, whole), (&g.glass, 1, glass1), (&g.text, 0, on_panel)]);
+                    if let Some(ui) = &mut self.ui {
+                        ui.render(&g.device, &g.queue, &mut enc, &shot_view, [sw, sh], ui::OVER);
+                    }
                 }
+                rain_drops(&mut enc, &shot_view);
                 let bpr = (tw * 4).div_ceil(256) * 256;
                 let buf = g.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("screenshot-buf"),
@@ -5144,9 +5327,12 @@ impl App {
             None
         };
         if let Some(ui) = &mut self.ui {
-            ui.render(&g.device, &g.queue, &mut enc, &view, [sw, sh], ui::OVER);
+            if !wet {
+                ui.render(&g.device, &g.queue, &mut enc, &view, [sw, sh], ui::OVER);
+            }
             ui.end();
         }
+        rain_drops(&mut enc, &view);
         g.queue.submit([enc.finish()]);
         let t1 = Instant::now();
         g.queue.present(frame);
@@ -5342,6 +5528,8 @@ fn main() {
         tx,
         rx,
         loading: false,
+        looked_ahead: Vec::new(),
+        loading_since: Instant::now(),
         shelf: Shelf::Recent,
         playlists: Vec::new(),
         gpu: None,
@@ -5373,6 +5561,7 @@ fn main() {
         saved: String::new(),
         page: Page::Songs,
         page_in: Spring::default(),
+        list_in: ENTRANCE,
         theme_moved: false,
         config_moved: false,
         content_off: [0.0, 0.0],
@@ -5389,6 +5578,11 @@ fn main() {
         desktop_capture: std::env::var_os("RYM_ENGINE_CAPTURE").is_some(),
         song_color: true,
         light_mode: false,
+        rain_on: false,
+        rain_amount: 0.5,
+        drops: Default::default(),
+        rain_only: false,
+        cursor_in: false,
         panel_lyrics: false,
         panel_lyric_scroll: 0.0,
         panel_lyric_target: 0.0,
@@ -5464,6 +5658,8 @@ fn main() {
         Err(_) => app.save_theme(),
     }
     app.rt.spawn_blocking(|| prune_cover_cache(500));
+    // The connection to YouTube opened now, so the first song doesn't wait for it.
+    app.rt.spawn(rymplayer::innertube::warm_up());
     app.wake = Some(el.create_proxy());
     // A crash report from last time is waiting: say so once, the report itself is kept.
     if rymplayer::crash::pending().is_some() {
@@ -5529,6 +5725,38 @@ mod tests {
         assert_eq!(r1, to);
         assert_eq!(rad1, 10.0);
         assert_eq!(a1, 0.0);
+    }
+
+    #[test]
+    fn the_window_keeps_drawing_only_while_there_is_rain_to_see() {
+        use super::rains;
+        assert!(rains(true, 0, 0.5, false) && rains(true, 1, 0.5, false));
+        assert!(!rains(false, 0, 0.5, true), "switched off");
+        assert!(!rains(true, 2, 0.5, true), "a solid look shows no drops");
+        assert!(!rains(true, 0, 0.0, false), "no rain coming, none left");
+        assert!(rains(true, 0, 0.0, true), "the last drops still have to dry");
+    }
+
+    #[test]
+    fn rain_on_its_own_draws_no_faster_than_it_needs() {
+        use super::frame_gap;
+        use std::time::Duration;
+        let (fast, slow) = (Duration::from_secs(1) / 240, Duration::from_secs(1) / 30);
+        assert_eq!(frame_gap(fast, false, true), fast, "anything else moving keeps the screen's own rate");
+        assert_eq!(frame_gap(fast, false, false), fast);
+        assert_eq!(frame_gap(fast, true, true), Duration::from_secs(1) / 60);
+        assert_eq!(frame_gap(fast, true, false), Duration::from_secs(1) / 30, "another window is in front");
+        assert_eq!(frame_gap(slow, true, true), slow, "never faster than the screen");
+    }
+
+    #[test]
+    fn a_new_list_comes_in_one_row_after_another() {
+        use super::entrance;
+        assert_eq!(entrance(0.0, 0), 0.0);
+        assert!(entrance(0.1, 0) > entrance(0.1, 3), "the later row must lag");
+        assert_eq!(entrance(0.3, 0), 1.0);
+        // Over for every row once the window stops redrawing for it, however long the list.
+        assert_eq!(entrance(super::ENTRANCE, 500), 1.0);
     }
 
     #[test]
