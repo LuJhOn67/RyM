@@ -210,9 +210,53 @@ impl Spring {
         self.v += (k * (target - self.x) - c * self.v) * dt;
         self.x += self.v * dt;
     }
+    /// Critically damped spring (zero overshoot, zero shake) for page, tab, and popover transitions.
+    fn step_smooth(&mut self, target: f32, dt: f32) {
+        let (k, c, h) = (280.0, 34.0, dt * 0.5);
+        for _ in 0..2 {
+            self.v += (k * (target - self.x) - c * self.v) * h;
+            self.x += self.v * h;
+        }
+    }
     fn moving(&self, target: f32) -> bool {
         (self.x - target).abs() > 0.001 || self.v.abs() > 0.001
     }
+}
+
+/// A clicked song cover flying from its card/row along a soft arc into the bottom player bar.
+struct CoverFly {
+    thumb_id: String,
+    from: [f32; 4],
+    from_r: f32,
+    t: Spring,
+}
+
+/// Evaluates the flying cover's screen rect, corner radius, and opacity at progress `t` (0..1).
+fn eval_cover_fly(from: [f32; 4], to: [f32; 4], from_r: f32, to_r: f32, t: f32, k: f32) -> ([f32; 4], f32, f32) {
+    let p = t.clamp(0.0, 1.0);
+    let dist = (to[0] - from[0]).hypot(to[1] - from[1]);
+    let arc = (dist * 0.14).clamp(16.0 * k, 64.0 * k) * 4.0 * p * (1.0 - p);
+    let rect = [
+        from[0] + (to[0] - from[0]) * p,
+        from[1] + (to[1] - from[1]) * p - arc,
+        from[2] + (to[2] - from[2]) * p,
+        from[3] + (to[3] - from[3]) * p,
+    ];
+    let rad = from_r + (to_r - from_r) * p;
+    let alpha = if p > 0.86 { ((1.0 - p) / 0.14).clamp(0.0, 1.0) } else { 1.0 };
+    (rect, rad, alpha)
+}
+
+/// Exponentially eases `cur` toward `target` (frame-rate independent, zero overshoot).
+/// Snaps within `0.25` px and returns whether another frame is needed.
+fn smooth_approach(cur: &mut f32, target: f32, speed: f32, dt: f32) -> bool {
+    let diff = target - *cur;
+    if diff.abs() < 0.25 {
+        *cur = target;
+        return false;
+    }
+    *cur += diff * (1.0 - (-speed * dt.clamp(0.0, 0.05)).exp());
+    true
 }
 
 struct App {
@@ -225,6 +269,7 @@ struct App {
     blur: f32,
     bend: f32,
     scroll: f32,
+    scroll_to: f32,
     mods: ModifiersState,
     hover: [Spring; BUTTONS],
     playing: bool,
@@ -296,6 +341,17 @@ struct App {
     desktop_glass: bool,
     /// The glass bends the live screen behind the window (opt in, Windows: see capture.rs).
     desktop_capture: bool,
+    /// The cover's colour glows in the window's background (off: plain black). Over the live
+    /// desktop (Reflections) it is not used anyway, so the desktop shows clear.
+    song_color: bool,
+    /// Day / Light Mode: pure white background with dark charcoal UI ink when Song colour & Reflections are off.
+    light_mode: bool,
+    /// The expanded Now-Playing's side panel shows the lyrics instead of the suggestions.
+    panel_lyrics: bool,
+    /// How far the lyrics list in that panel is scrolled (px), and when it was last scrolled by hand.
+    panel_lyric_scroll: f32,
+    panel_lyric_target: f32,
+    panel_lyric_hand: Option<Instant>,
     /// Switched on by `RYM_ENGINE_CAPTURE` for a test run: never written to the theme file.
     capture_forced: bool,
     #[cfg(windows)]
@@ -331,8 +387,23 @@ struct App {
     play_pop: Spring,
     /// Smooth spring (0..1) for expanding/collapsing the Now-Playing split view.
     expand_anim: Spring,
-    /// The volume slider above the bottom capsule was opened by a press.
+    /// The volume slider above the bottom capsule was opened by a press, and its smooth glide spring.
     vol_open: bool,
+    vol_anim: Spring,
+    /// Flying album cover animation from a clicked card/row into the bottom player bar.
+    cover_fly: Option<CoverFly>,
+    /// Subtle tactile landing bounce on the player bar cover when a track lands or changes.
+    cover_pop: Spring,
+    /// Last drawn screen-space rect of the player bar's (or expanded) cover art — target for `cover_fly`.
+    bar_cover_rect: [f32; 4],
+    /// Floating search popover opened from the top capsule's 🔍 button (with search history & suggestions).
+    search_open: bool,
+    search_anim: Spring,
+    search_suggestions: Vec<rymplayer::api::Suggestion>,
+    search_history: Vec<String>,
+    search_asked_for: Option<String>,
+    /// The account search-history row whose ✕ was pressed once and now asks "Delete?".
+    search_forget_armed: Option<String>,
     /// How wide the song's progress line is (for how often to wake), and the lyric line shown.
     pill_progress_w: f32,
     lyric_line: Option<usize>,
@@ -359,6 +430,7 @@ struct App {
     home: Option<home::HomeData>,
     /// How far the Home page is scrolled, and how tall its content was last drawn.
     home_scroll: f32,
+    home_scroll_to: f32,
     home_h: f32,
     /// The Home cards drawn last (row, card, what a screen reader says), for a screen reader's clicks.
     home_cards: Vec<(usize, usize, String)>,
@@ -386,6 +458,7 @@ struct App {
     config_base: rymplayer::config::Config,
     /// Scroll offset for the settings page.
     settings_scroll: f32,
+    settings_scroll_to: f32,
     /// Header title when viewing an artist, album, or playlist page inside Songs.
     view_title: Option<String>,
     /// Temporary status toast message and when it was set.
@@ -420,10 +493,21 @@ fn write_if_newest(ticket: u64, write: impl FnOnce()) -> bool {
     true
 }
 
+/// The shader's flags (`u.cap.w`): 1 = sRGB surface, 2 = song colour off, 4 = light background.
+fn cap_flags(srgb: bool, song_color: bool, light_bg: bool) -> f32 {
+    (srgb as u8 + 2 * (!song_color) as u8 + 4 * (light_bg) as u8) as f32
+}
+
+/// The song-time a lyric line is sung at, as a 0..1 position in the song (what `seek_to` takes).
+fn lyric_frac(time: f32, offset: f32, length: f32) -> f32 {
+    ((time - offset) / length.max(1.0)).clamp(0.0, 1.0)
+}
+
 /// Widget IDs (widgets that keep state across frames need one).
 const SEARCH: u64 = 1;
 const VOLUME: u64 = 2;
 const SEEK_BAR: u64 = 3;
+const SEARCH_POP: u64 = 4;
 /// The glass as it starts, and what "Reset glass" goes back to.
 const BLUR0: f32 = 6.0;
 const BEND0: f32 = 34.0;
@@ -560,6 +644,27 @@ impl Shelf {
 }
 
 /// The signed-in YouTube Music, from the cookie RyM saved when you signed in there.
+/// The Api the search popover asks with, built once and kept: building one is a round trip to
+/// YouTube, and the popover asks on every key. Rebuilt when signing in or out changes what it is.
+async fn suggest_api() -> anyhow::Result<rymplayer::api::Api> {
+    // Kept with the cookie it was built from: a cookie that no longer signs in leaves a guest Api, and
+    // asking the Api itself "are you signed in" would rebuild it on every key.
+    static KEPT: std::sync::Mutex<Option<(Option<String>, rymplayer::api::Api)>> = std::sync::Mutex::new(None);
+    let cookie = rymplayer::secret::read_cookie();
+    let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some((c, api)) = kept
+        && c == cookie
+    {
+        return Ok(api);
+    }
+    let api = match signed().await {
+        Ok(a) => a,
+        Err(_) => rymplayer::api::Api::guest().await?,
+    };
+    *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some((cookie, api.clone()));
+    Ok(api)
+}
+
 async fn signed() -> anyhow::Result<rymplayer::api::Api> {
     let cookie = rymplayer::secret::read_cookie().ok_or_else(|| anyhow::anyhow!("سجّل دخول بـ RyM أول"))?;
     rymplayer::api::Api::with_cookie(cookie).await
@@ -701,6 +806,8 @@ enum Got {
     SignedIn(anyhow::Result<String>),
     /// RyM's `config.json` changed on disk: reload audio/EQ/speed live.
     ConfigChanged,
+    /// YouTube Music search history & live suggestions for the search popover.
+    SearchSuggestions(String, Vec<rymplayer::api::Suggestion>),
     /// Result of background PNG screenshot save (`Ok(filename)` / `Err(reason)`) + whether clipboard copy succeeded.
     Screenshot(Result<String, String>, bool),
     /// The theme file changed: its text.
@@ -860,6 +967,9 @@ impl App {
         self.romaji.clear();
         self.lyric_alts.clear();
         self.lyric_asked = false;
+        self.panel_lyric_scroll = 0.0;
+        self.panel_lyric_target = 0.0;
+        self.panel_lyric_hand = None;
         self.skip_segments = Default::default();
         self.lyrics_offset = rymplayer::lyrics_offset::get(&t.video_id);
         // Apply per-song saved volume override if present, and restore Talk Place for long tracks.
@@ -1271,6 +1381,8 @@ impl App {
                 a.stop();
             }
             self.lyrics.clear();
+            self.panel_lyric_scroll = 0.0;
+            self.panel_lyric_hand = None;
             self.show(PANEL);
         }
         let (Some(g), Some(fonts)) = (&self.gpu, &mut self.fonts) else { return };
@@ -1347,10 +1459,40 @@ impl App {
         };
         let visible = (self.page_rect[3] - LIST_TOP * k).max(row_h);
         let bot = top + row_h;
-        if top < self.scroll {
-            self.scroll = top;
-        } else if bot > self.scroll + visible {
-            self.scroll = (bot - visible).min(self.max_scroll(k));
+        if top < self.scroll_to {
+            self.scroll_to = top;
+        } else if bot > self.scroll_to + visible {
+            self.scroll_to = (bot - visible).min(self.max_scroll(k));
+        }
+    }
+
+    fn reset_scroll(&mut self) {
+        self.scroll = 0.0;
+        self.scroll_to = 0.0;
+    }
+
+    /// Launches the cover-art flight animation from `from` (screen coords) into the bottom player bar.
+    pub(crate) fn launch_cover_fly(&mut self, thumb_id: String, from: [f32; 4], from_r: f32) {
+        if from[2] > 4.0 && from[3] > 4.0 {
+            self.cover_fly = Some(CoverFly { thumb_id, from, from_r, t: Spring { x: 0.0, v: 0.9 } });
+        }
+    }
+
+    /// Screen-space cover rect & corner radius of `row` on the Songs page (grid or list).
+    fn song_cover_rect(&self, row: usize, k: f32) -> Option<([f32; 4], f32)> {
+        if self.page != Page::Songs || !self.playlists.is_empty() || row >= self.list_len() {
+            return None;
+        }
+        if self.grid_view {
+            let (cols, card_w, cell_h, gap, x0) = grid_metrics(self.page_rect[2], k);
+            let r_idx = row / cols;
+            let c_idx = row % cols;
+            let top = LIST_TOP * k + r_idx as f32 * (cell_h + gap) - self.scroll;
+            let cx = x0 + c_idx as f32 * (card_w + gap);
+            Some(([self.content_off[0] + cx, self.content_off[1] + top, card_w, card_w], 14.0 * k))
+        } else {
+            let top = LIST_TOP * k + row as f32 * 52.0 * k - self.scroll;
+            Some(([self.content_off[0] + 60.0 * k, self.content_off[1] + top + 6.0 * k, 40.0 * k, 40.0 * k], 8.0 * k))
         }
     }
 
@@ -1384,10 +1526,15 @@ impl App {
                         return;
                     }
                     "f" => {
-                        if self.pill_mode() && self.page != Page::Songs {
-                            self.set_page(Page::Songs);
-                        }
-                        if let Some(ui) = &mut self.ui {
+                        if self.pill_mode() {
+                            self.search_open = true;
+                            self.request_search_suggestions(self.query.clone());
+                            if let Some(ui) = &mut self.ui {
+                                ui.focus = Some(SEARCH_POP);
+                                ui.anchor = 0;
+                                ui.caret = self.query.len();
+                            }
+                        } else if let Some(ui) = &mut self.ui {
                             ui.focus = Some(SEARCH);
                             ui.anchor = 0;
                             ui.caret = self.query.len();
@@ -1433,7 +1580,10 @@ impl App {
                     // Do not cycle style on Tab while a text field is focused.
                     Key::Named(NamedKey::Tab) => return,
                     Key::Named(NamedKey::Enter) => ui.enter = true,
-                    Key::Named(NamedKey::Escape) => ui.focus = None,
+                    Key::Named(NamedKey::Escape) => {
+                        ui.focus = None;
+                        self.search_open = false;
+                    }
                     Key::Named(NamedKey::Backspace) => ui.backspace = true,
                     Key::Named(NamedKey::Delete) => ui.delete = true,
                     Key::Named(NamedKey::ArrowLeft) => ui.key_left = true,
@@ -1455,7 +1605,9 @@ impl App {
         // Unfocused keyboard navigation & shortcuts.
         match &key.logical_key {
             Key::Named(NamedKey::Escape) => {
-                if self.now_expanded {
+                if self.search_open {
+                    self.search_open = false;
+                } else if self.now_expanded {
                     self.now_expanded = false;
                 } else if self.menu.take().is_none() {
                     self.kb_row = None;
@@ -1587,12 +1739,27 @@ impl App {
         }
     }
 
+    /// Fetches YouTube Music account search history & live suggestions for `input`.
+    fn request_search_suggestions(&mut self, input: String) {
+        self.search_asked_for = Some(input.clone());
+        self.ask(async move {
+            let Ok(api) = suggest_api().await else { return Got::SearchSuggestions(input, Vec::new()) };
+            let list = api.search_suggestions(input.clone()).await.unwrap_or_default();
+            Got::SearchSuggestions(input, list)
+        });
+    }
+
     /// Searches YouTube Music — or opens Spotify, SoundCloud, YouTube song/album/playlist/artist links directly.
     fn search(&mut self) {
         let q = self.query.trim().to_string();
         if q.is_empty() {
             return;
         }
+        // Keep recent searches locally so newly searched terms show immediately in the search popover.
+        self.search_history.retain(|s| !s.eq_ignore_ascii_case(&q));
+        self.search_history.insert(0, q.clone());
+        self.search_history.truncate(12);
+        self.search_open = false;
         if let Some(target) = rymplayer::links::parse(&q) {
             use rymplayer::links::Target;
             match target {
@@ -1675,6 +1842,7 @@ impl App {
         self.page_in = Spring { x: 1.0, v: 0.0 };
         if page == Page::Home {
             self.home_scroll = 0.0;
+            self.home_scroll_to = 0.0;
             // Back and forth between the lyrics and Home shouldn't read the files each time.
             if self.home_at.is_none_or(|t| t.elapsed().as_secs() > 30) {
                 self.request_home();
@@ -1737,6 +1905,7 @@ impl App {
         self.page = page_for_style(self.page, self.style);
         let (Some(mut ui), Some(mut font_system)) = (self.ui.take(), self.fonts.take()) else { return };
         ui.begin(k);
+        ui.light = self.is_light_bg();
         // A menu opened by this frame's click (the ••• button) must not be closed by that same click.
         let menu_before = self.menu.is_some();
         let fonts = &mut font_system;
@@ -1769,6 +1938,12 @@ impl App {
             }
             return;
         }
+        // Step expand & search springs BEFORE pill_shell so capsules and popovers stay in lockstep.
+        let exp_target = if self.pill_mode() && self.now_expanded { 1.0 } else { 0.0 };
+        self.expand_anim.step_smooth(exp_target, dt);
+        let search_target = if self.pill_mode() && self.search_open { 1.0 } else { 0.0 };
+        self.search_anim.step_smooth(search_target, dt);
+        let search_was_open = self.search_open;
         if let Some(r) = self.roles() {
             let card = self.expressive_shell(&mut ui, fonts, &r, sw, sh, k, &mut go, &mut shelf, &mut act);
             entered = card.1;
@@ -1782,7 +1957,7 @@ impl App {
             ui.layer = ui::OVER;
         } else if self.pill_mode() {
             let room = self.pill_shell(&mut ui, fonts, sw, sh, k, dt, &mut go, &mut act);
-            entered = false;
+            entered = self.pill_search_popover(&mut ui, fonts, sw, k, !search_was_open && self.search_open, &mut go);
             // The pages sit in the middle, centred; lyrics, Home, Expanded Now-Playing, and Grid view use the whole width.
             let x = if self.now_expanded || matches!(self.page, Page::Playing | Page::Home) || (self.page == Page::Songs && self.grid_view && self.playlists.is_empty()) {
                 0.0
@@ -1826,23 +2001,25 @@ impl App {
         entered = ui.field(fonts, SEARCH, [x, y, field_w, h], &mut self.query, search_hint);
         }
 
-        // The page, sliding in from the right as it fades in.
-        self.page_in.step(0.0, dt);
+        // Smoothly glide all page scroll positions toward their wheel/keyboard targets.
+        let scroll_moving = smooth_approach(&mut self.scroll, self.scroll_to, 18.0, dt)
+            | smooth_approach(&mut self.home_scroll, self.home_scroll_to, 18.0, dt)
+            | smooth_approach(&mut self.settings_scroll, self.settings_scroll_to, 18.0, dt);
+
+        // Subtle, shake-free vertical page glide (critically damped: zero overshoot/wobble).
+        self.page_in.step_smooth(0.0, dt);
         ui.layer = ui::CONTENT;
-        ui.shift = [self.content_off[0] + self.page_in.x * 80.0 * k, self.content_off[1]];
-        ui.fade = (1.0 - self.page_in.x).clamp(0.0, 1.0);
+        ui.shift = [self.content_off[0], self.content_off[1] + self.page_in.x * 12.0 * k];
+        ui.fade = (1.0 - self.page_in.x * 0.6).clamp(0.0, 1.0);
         ui.clip = Some(self.page_rect);
         if self.roles().is_some() && !matches!(self.page, Page::Playing | Page::Home) {
             ui.text(fonts, self.page.label(self.config.arabic), 48.0 * k, 26.0 * k, 40.0, [1.0; 4], page_w - 96.0 * k);
         }
-        // Smooth spring expand/collapse for the Now-Playing split view.
-        let exp_target = if self.pill_mode() && self.now_expanded { 1.0 } else { 0.0 };
-        self.expand_anim.step(exp_target, dt);
         let show_expanded = self.pill_mode() && (self.now_expanded || self.expand_anim.x > 0.02);
         if show_expanded {
-            ui.shift = [0.0, self.content_off[1] + (1.0 - self.expand_anim.x) * 44.0 * k];
+            ui.shift = [0.0, self.content_off[1] + (1.0 - self.expand_anim.x) * 32.0 * k];
             ui.fade = self.expand_anim.x.clamp(0.0, 1.0);
-            self.pill_now_expanded(&mut ui, fonts, page_w, page_h - self.content_off[1], k);
+            self.pill_now_expanded(&mut ui, fonts, page_w, page_h - self.content_off[1], k, dt);
         } else {
             match self.page {
                 Page::Home => self.home_page(&mut ui, fonts, k),
@@ -1850,10 +2027,46 @@ impl App {
                 Page::Playing if self.pill_mode() => self.pill_lyrics(&mut ui, fonts, page_w, page_h - self.content_off[1], k, dt),
                 Page::Playing => self.playing_page(&mut ui, fonts, page_w, page_h - self.content_off[1], k),
                 Page::Queue => self.queue_page(&mut ui, fonts, k),
-                Page::Settings => self.settings_page(&mut ui, fonts, page_h - self.content_off[1], k),
+                Page::Settings => self.settings_page(&mut ui, fonts, page_w, page_h - self.content_off[1], k),
             }
         }
-        (ui.shift, ui.clip) = ([0.0, 0.0], None);
+        (ui.shift, ui.clip, ui.fade) = ([0.0, 0.0], None, 1.0);
+
+        // Flying cover art overlay: glides from clicked song card/row straight into the bottom bar cover.
+        let mut landed = false;
+        if let Some(fly) = &mut self.cover_fly {
+            fly.t.step_smooth(1.0, dt);
+            let target = if self.bar_cover_rect[2] > 4.0 {
+                self.bar_cover_rect
+            } else {
+                [(sw - 44.0 * k) / 2.0, sh - 80.0 * k, 44.0 * k, 44.0 * k]
+            };
+            let to_r = if self.now_expanded { 24.0 * k } else { 10.0 * k };
+            let (rect, rad, alpha) = eval_cover_fly(fly.from, target, fly.from_r, to_r, fly.t.x, k);
+            if alpha > 0.01 {
+                let prev_layer = ui.layer;
+                let prev_fade = ui.fade;
+                ui.layer = ui::OVER;
+                ui.fade = alpha;
+                let lift = (1.0 - fly.t.x.clamp(0.0, 1.0)) * 8.0 * k;
+                ui.rect([rect[0] - 2.0 * k, rect[1] + lift + 2.0 * k, rect[2] + 4.0 * k, rect[3] + 4.0 * k], rad + 2.0 * k, [0.0, 0.0, 0.0, 0.28 * (1.0 - 0.5 * fly.t.x.clamp(0.0, 1.0))]);
+                if ui.has_thumb(&fly.thumb_id) {
+                    ui.thumb(rect, rad, &fly.thumb_id);
+                } else {
+                    ui.picture(rect, rad, [COVER as f32; 2]);
+                }
+                ui.border(rect, rad, 1.5 * k, [1.0, 1.0, 1.0, 0.42]);
+                ui.layer = prev_layer;
+                ui.fade = prev_fade;
+            }
+            if fly.t.x >= 0.985 {
+                landed = true;
+            }
+        }
+        if landed {
+            self.cover_fly = None;
+            self.cover_pop = Spring { x: 1.0, v: 3.5 };
+        }
 
         // Brief status toast at top center.
         if let Some((msg, at)) = &self.status {
@@ -2030,8 +2243,19 @@ impl App {
             self.theme_moved = false;
             self.save_theme();
         }
-        let animating = self.pill_mode() && (tab_moving(self.style, self.page, &self.tab_x) || (self.page == Page::Playing && self.lyric_pos.moving(self.lyric_line.map_or(0.0, |l| l as f32))));
-        if (self.page_in.moving(0.0) || atlas_full || animating)
+        let vol_moving = self.vol_anim.v.abs() > 0.01 || (self.vol_anim.x > 0.002 && self.vol_anim.x < 0.998);
+        let pill_anim = self.pill_mode()
+            && (tab_moving(self.style, self.page, &self.tab_x)
+                || self.expand_anim.moving(exp_target)
+                || self.search_anim.moving(search_target)
+                || vol_moving
+                || self.play_pop.moving(0.0)
+                || self.like_pop.moving(0.0)
+                || self.cover_pop.moving(0.0)
+                || self.hover.iter().any(|h| h.v.abs() > 0.01)
+                || (self.now_expanded && self.panel_lyrics && (self.panel_lyric_target - self.panel_lyric_scroll).abs() > 0.25)
+                || (self.page == Page::Playing && self.lyric_pos.moving(self.lyric_line.map_or(0.0, |l| l as f32))));
+        if (self.page_in.moving(0.0) || self.cover_fly.is_some() || scroll_moving || atlas_full || pill_anim)
             && let Some(g) = &self.gpu
         {
             g.window.request_redraw();
@@ -2104,7 +2328,7 @@ impl App {
         self.queue.clear();
         self.view_title = None;
         self.playlists.clear();
-        self.scroll = 0.0;
+        self.reset_scroll();
         self.song = i;
         self.playing = true;
         self.skip(0);
@@ -2124,7 +2348,9 @@ impl App {
         let pr = self.page_rect;
         let (m, gap, card) = (48.0 * k, 12.0 * k, 140.0 * k);
         let cw = (pr[2] - 2.0 * m).max(card);
-        self.home_scroll = self.home_scroll.min((self.home_h - pr[3]).max(0.0));
+        let max_home = (self.home_h - pr[3]).max(0.0);
+        self.home_scroll_to = self.home_scroll_to.clamp(0.0, max_home);
+        self.home_scroll = self.home_scroll.clamp(0.0, max_home);
         let (ink, dim) = (rgba(r.on_surface, 1.0), rgba(r.on_surface_variant, 1.0));
         let mut y = 26.0 * k - self.home_scroll;
         ui.text(fonts, home::greeting(home::local_hour(), ar), m, y, 40.0, ink, cw);
@@ -2198,10 +2424,11 @@ impl App {
                 let cell = [x, y, card, cell_h];
                 ui.claim(cell);
                 let hot = in_page && ui.hovered(cell);
+                let lift = if hot { -3.0 * k } else { 0.0 };
                 if hot {
-                    ui.rect([x - 6.0 * k, y - 6.0 * k, card + 12.0 * k, cell_h + 12.0 * k], 20.0 * k, rgba(r.on_surface, 0.08));
+                    ui.rect([x - 6.0 * k, y - 6.0 * k, card + 12.0 * k, cell_h + 12.0 * k], 20.0 * k, rgba(r.on_surface, 0.09));
                 }
-                let pic = [x, y, card, card];
+                let pic = [x, y + lift, card, card];
                 // A song's own cover or an artist's real photo when loaded; else a tinted tile with initial.
                 let thumb_key = match &c.track {
                     Some(t) => t.video_id.clone(),
@@ -2210,6 +2437,9 @@ impl App {
                 let radius = if c.track.is_some() { 16.0 * k } else { card / 2.0 };
                 if ui.has_thumb(&thumb_key) {
                     ui.thumb(pic, radius, &thumb_key);
+                    if hot {
+                        ui.border(pic, radius, 1.5 * k, [1.0, 1.0, 1.0, 0.34]);
+                    }
                 } else {
                     let hash = c.label.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
                     let (bg, fg) = match hash % 3 {
@@ -2266,14 +2496,20 @@ impl App {
                     ui.text(fonts, &c.sub, x, y + card + 32.0 * k, 13.0, dim, card);
                 }
                 if hot && ui.pressed {
-                    hit = Some((ri, ci));
+                    let screen_pic = [pic[0] + ui.shift[0], pic[1] + ui.shift[1], pic[2], pic[3]];
+                    hit = Some((ri, ci, c.track.as_ref().map(|t| (t.video_id.clone(), screen_pic, radius))));
                 }
             }
             y += cell_h + 28.0 * k;
         }
         self.home_h = y + self.home_scroll + 40.0 * k;
 
-        if let Some((ri, ci)) = hit {
+        if let Some((ri, ci, fly)) = hit {
+            if let Some((tid, rect, rad)) = fly
+                && !(ri == 0 && ci == 0)
+            {
+                self.launch_cover_fly(tid, rect, rad);
+            }
             self.home_click(ri, ci);
         }
     }
@@ -2359,7 +2595,7 @@ impl App {
             ui.rect(tr, self.round(tr[3]), self.picked(0.14));
             if ui.button(fonts, tr, toggle_lbl) {
                 self.grid_view = !self.grid_view;
-                self.scroll = 0.0;
+                self.reset_scroll();
                 self.save_theme();
             }
         }
@@ -2422,11 +2658,13 @@ impl App {
                 }
                 let cx = x0 + c_idx as f32 * (card_w + gap);
                 let playing_here = i == self.song && !self.tracks.is_empty();
-                if hover == Some(i) {
-                    ui.rect([cx - 6.0 * k, top - 6.0 * k, card_w + 12.0 * k, cell_h + 12.0 * k], 18.0 * k, [1.0, 1.0, 1.0, 0.09]);
+                let is_hot = hover == Some(i);
+                let lift = if is_hot { -3.0 * k } else { 0.0 };
+                if is_hot {
+                    ui.rect([cx - 6.0 * k, top - 6.0 * k, card_w + 12.0 * k, cell_h + 12.0 * k], 18.0 * k, [1.0, 1.0, 1.0, 0.10]);
                 }
                 let art_s = card_w;
-                let art = [cx, top, art_s, art_s];
+                let art = [cx, top + lift, art_s, art_s];
                 if let Some(t) = self.tracks.get(i) {
                     if ui.has_thumb(&t.video_id) {
                         ui.thumb(art, 14.0 * k, &t.video_id);
@@ -2444,8 +2682,8 @@ impl App {
                     let ic = 28.0 * k;
                     ui.icon(icons::SONGS, [art[0] + (art_s - ic) / 2.0, art[1] + (art_s - ic) / 2.0, ic, ic], [1.0, 1.0, 1.0, 0.35]);
                 }
-                if playing_here || self.kb_row == Some(i) {
-                    ui.border(art, 14.0 * k, 2.0 * k, [1.0, 1.0, 1.0, if playing_here { 0.85 } else { 0.5 }]);
+                if playing_here || self.kb_row == Some(i) || is_hot {
+                    ui.border(art, 14.0 * k, if playing_here { 2.0 * k } else { 1.5 * k }, [1.0, 1.0, 1.0, if playing_here { 0.85 } else if self.kb_row == Some(i) { 0.5 } else { 0.28 }]);
                 }
                 let (artist, title) = name.split_once(" · ").unwrap_or(("", name.as_str()));
                 let ty = art[1] + art_s + 8.0 * k;
@@ -2838,12 +3076,29 @@ impl App {
         if self.style == EXPRESSIVE { h / 2.0 } else { h * 0.3 }
     }
 
+    /// True when the window uses a pure white day background (Light Mode on, Song colour & Reflections off).
+    fn is_light_bg(&self) -> bool {
+        let cap_live = {
+            #[cfg(windows)]
+            {
+                self.capture.as_ref().is_some_and(|c| c.total() > 0) && self.gpu.as_ref().is_some_and(|g| g.desk_idx.is_some())
+            }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        };
+        self.light_mode && !self.song_color && !cap_live && self.style == 0
+    }
+
     /// Full settings: account sign-in, audio speed/EQ/reverb, and glass/style look.
-    fn settings_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sh: f32, k: f32) {
+    fn settings_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sw: f32, sh: f32, k: f32) {
         let x = 64.0 * k;
+        let max_x = (sw - self.content_off[0] - 32.0 * k).min(680.0 * k).max(x + 240.0 * k);
         let ar = self.config.arabic;
         let content_h = if self.config.eq_preset == 5 { 2100.0 } else { 1900.0 };
         let max_s = (content_h * k - (sh - LIST_TOP * k)).max(0.0);
+        self.settings_scroll_to = self.settings_scroll_to.clamp(0.0, max_s);
         self.settings_scroll = self.settings_scroll.clamp(0.0, max_s);
         let mut y = LIST_TOP * k + 8.0 * k - self.settings_scroll;
 
@@ -2885,10 +3140,16 @@ impl App {
             (if self.config.discord { if ar { "Discord RPC: شغال" } else { "Discord RPC: On" } } else if ar { "Discord RPC: طافي" } else { "Discord RPC: Off" }, self.config.discord, 0u8),
             (if self.auto_radio { if ar { "راديو تلقائي: شغال" } else { "Auto-Radio: On" } } else if ar { "راديو تلقائي: طافي" } else { "Auto-Radio: Off" }, self.auto_radio, 1u8),
             (if self.desktop_glass { if ar { "زجاج على سطح المكتب: شغال" } else { "Desktop Glass: On" } } else if ar { "زجاج على سطح المكتب: طافي" } else { "Desktop Glass: Off" }, self.desktop_glass, 2u8),
+            (if self.song_color { if ar { "لون الأغنية بالخلفية: شغال" } else { "Song colour: On" } } else if ar { "لون الأغنية بالخلفية: طافي" } else { "Song colour: Off" }, self.song_color, 4u8),
+            (if self.light_mode { if ar { "وضع النهار: شغال" } else { "Light Mode: On" } } else if ar { "وضع النهار: طافي" } else { "Light Mode: Off" }, self.light_mode, 5u8),
             (if self.desktop_capture { if ar { "انكسار سطح المكتب: شغال" } else { "Desktop Refraction: On" } } else if ar { "انكسار سطح المكتب: طافي" } else { "Desktop Refraction: Off" }, self.desktop_capture, 3u8),
         ];
         for (lbl, on, code) in toggles {
             let w = ui.measure(fonts, lbl, 14.0)[0] + 24.0 * k;
+            if tx > x && tx + w > max_x {
+                tx = x;
+                y += 40.0 * k;
+            }
             let r = [tx, y, w, 32.0 * k];
             if on {
                 ui.rect(r, self.round(r[3]), self.picked(0.22));
@@ -2917,6 +3178,18 @@ impl App {
                         if self.desktop_capture {
                             // The window has to be left out of the picture it looks at.
                             let msg = if ar { "النافذة تختفي من تصوير ويندوز وهذا شغال — اضغط F12 للسكرين شوت 📸" } else { "Hidden from OS capture while on — press F12 for screenshot 📸" };
+                            self.status = Some((msg.to_string(), Instant::now()));
+                        }
+                        self.save_theme();
+                    }
+                    4 => {
+                        self.song_color = !self.song_color;
+                        self.save_theme();
+                    }
+                    5 => {
+                        self.light_mode = !self.light_mode;
+                        if self.light_mode && (self.song_color || self.desktop_capture) {
+                            let msg = if ar { "وضع النهار يشتغل من تطفي لون الأغنية والريفلكشن" } else { "Light Mode applies when Song colour & Reflections are off" };
                             self.status = Some((msg.to_string(), Instant::now()));
                         }
                         self.save_theme();
@@ -3192,6 +3465,8 @@ impl App {
                     }
                 }
                 ("desktop_capture", _) if !self.capture_forced => self.desktop_capture = value == "true",
+                ("song_color", _) => self.song_color = value != "false",
+                ("light_mode", _) => self.light_mode = value == "true",
                 ("grid_view", _) => self.grid_view = value == "true",
                 _ => {}
             }
@@ -3254,7 +3529,7 @@ impl App {
 
     fn save_theme(&mut self) {
         let text = format!(
-            "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\ndesktop_glass = {}\ndesktop_capture = {}\ngrid_view = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n# the window's size when it was last closed\nwindow_width = {}\nwindow_height = {}\n",
+            "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\ndesktop_glass = {}\ndesktop_capture = {}\nsong_color = {}\nlight_mode = {}\ngrid_view = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n# the window's size when it was last closed\nwindow_width = {}\nwindow_height = {}\n",
             STYLES.join(", "),
             STYLES[self.style],
             self.blur,
@@ -3262,6 +3537,8 @@ impl App {
             self.disp,
             self.desktop_glass,
             self.desktop_capture && !self.capture_forced,
+            self.song_color,
+            self.light_mode,
             self.grid_view,
             self.rect[0],
             self.rect[1],
@@ -4228,6 +4505,12 @@ impl ApplicationHandler<UserEvent> for App {
                 let k = g.window.scale_factor() as f32;
                 let row = self.row_at(k);
                 if state == ElementState::Pressed && let Some(row) = row {
+                    if let Some(t) = self.tracks.get(row)
+                        && t.link.is_none()
+                        && let Some((rect, rad)) = self.song_cover_rect(row, k)
+                    {
+                        self.launch_cover_fly(t.video_id.clone(), rect, rad);
+                    }
                     self.activate_row(row);
                     return;
                 }
@@ -4251,14 +4534,18 @@ impl ApplicationHandler<UserEvent> for App {
                     self.bend = (self.bend + step * 4.0).clamp(0.0, 120.0);
                 } else if self.mods.control_key() {
                     self.blur = (self.blur + step * 2.0).clamp(0.0, 40.0);
+                } else if self.style == 0 && !self.mini_mode && self.now_expanded && self.panel_lyrics {
+                    self.panel_lyric_target -= step * 72.0;
+                    self.panel_lyric_hand = Some(Instant::now());
+                    g.window.request_redraw();
                 } else if self.page == Page::Songs {
                     let k = g.window.scale_factor() as f32;
                     let end = self.max_scroll(k);
-                    self.scroll = (self.scroll - step * 60.0).clamp(0.0, end);
+                    self.scroll_to = (self.scroll_to - step * 72.0).clamp(0.0, end);
                 } else if self.page == Page::Settings {
-                    self.settings_scroll = (self.settings_scroll - step * 60.0).max(0.0);
+                    self.settings_scroll_to = (self.settings_scroll_to - step * 72.0).max(0.0);
                 } else if self.page == Page::Home {
-                    self.home_scroll = (self.home_scroll - step * 60.0).max(0.0);
+                    self.home_scroll_to = (self.home_scroll_to - step * 72.0).max(0.0);
                 }
                 if let Some(g) = &self.gpu {
                     g.window.request_redraw();
@@ -4536,6 +4823,9 @@ impl App {
                         _ => {}
                     }
                 }
+                Got::SearchSuggestions(input, list) if input == self.query => {
+                    self.search_suggestions = list;
+                }
                 Got::Screenshot(res, copied) => {
                     let ar = self.config.arabic;
                     let msg = match (res, copied) {
@@ -4553,7 +4843,7 @@ impl App {
                 Got::Found(Ok(found)) if !found.is_empty() => {
                     self.queue.clear();
                     self.tracks = found;
-                    self.scroll = 0.0;
+                    self.reset_scroll();
 
                     // The first result plays, its name on the bar.
                     self.playing = true;
@@ -4563,7 +4853,7 @@ impl App {
                 Got::List(_, Ok(list)) if !list.is_empty() => {
                     // The song playing keeps playing, and stays in the list.
                     self.queue.clear();
-                    self.scroll = 0.0;
+                    self.reset_scroll();
                     self.kb_row = None;
                     self.song = keep_playing(&mut self.tracks, self.song, list);
                 }
@@ -4571,7 +4861,7 @@ impl App {
                     self.view_title = Some(title);
                     self.playlists.clear();
                     self.queue.clear();
-                    self.scroll = 0.0;
+                    self.reset_scroll();
                     self.kb_row = None;
                     self.song = keep_playing(&mut self.tracks, self.song, list);
                 }
@@ -4583,7 +4873,7 @@ impl App {
                     self.view_title = Some(format!("راديو: {title}"));
                     self.playlists.clear();
                     self.queue.clear();
-                    self.scroll = 0.0;
+                    self.reset_scroll();
                     self.kb_row = None;
                     self.tracks = list;
                     self.playing = true;
@@ -4606,7 +4896,7 @@ impl App {
                 }
                 Got::Playlists(_, Ok(p)) if !p.is_empty() => {
                     self.playlists = p;
-                    self.scroll = 0.0;
+                    self.reset_scroll();
                 }
                 Got::List(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "فاضية" } else { "Empty" }).to_string(), |e| e.to_string()))),
                 Got::Playlists(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "ماكو قوائم" } else { "No playlists" }).to_string(), |e| e.to_string()))),
@@ -4743,16 +5033,17 @@ impl App {
         rects.resize(8, [0.0; 4]);
         info.resize(8, [0.0, -1.0, 0.0, 0.0]);
         // The screen behind the window: its corner in the monitor's pixels, and whether a picture is in.
+        let flags = cap_flags(g.config.format.is_srgb(), self.song_color, self.is_light_bg());
         #[cfg(windows)]
         let cap = match &self.capture {
             Some(c) if c.total() > 0 && g.desk_idx.is_some() => {
                 let p = g.window.inner_position().unwrap_or_default();
-                [(p.x - c.origin[0]) as f32, (p.y - c.origin[1]) as f32, 1.0, if g.config.format.is_srgb() { 1.0 } else { 0.0 }]
+                [(p.x - c.origin[0]) as f32, (p.y - c.origin[1]) as f32, 1.0, flags]
             }
-            _ => [0.0; 4],
+            _ => [0.0, 0.0, 0.0, flags],
         };
         #[cfg(not(windows))]
-        let cap = [0.0; 4];
+        let cap = [0.0, 0.0, 0.0, flags];
         u.extend(cap);
         u.extend(rects.into_iter().flatten());
         u.extend(info.into_iter().flatten());
@@ -4908,10 +5199,12 @@ impl App {
         }
         // Keep drawing while any spring is still moving.
         let exp_target = if self.pill_mode() && self.now_expanded { 1.0 } else { 0.0 };
+        let search_target = if self.pill_mode() && self.search_open { 1.0 } else { 0.0 };
         let pill_springs = self.pill_mode()
             && (self.like_pop.moving(0.0)
                 || self.play_pop.moving(0.0)
                 || self.expand_anim.moving(exp_target)
+                || self.search_anim.moving(search_target)
                 || self.hover.iter().any(|s| s.v.abs() > 0.002));
         if pill_springs || self.hover.iter().enumerate().any(|(i, s)| s.moving(if over == Some(i) { 1.0 } else { 0.0 })) {
             g.window.request_redraw();
@@ -5059,6 +5352,7 @@ fn main() {
         blur: BLUR0,
         bend: BEND0,
         scroll: 0.0,
+        scroll_to: 0.0,
         mods: ModifiersState::empty(),
         hover: [Spring::default(); BUTTONS],
         playing: false,
@@ -5093,6 +5387,12 @@ fn main() {
         desktop_glass: true,
         // `RYM_ENGINE_CAPTURE=1` turns it on for a run without touching the theme file (for testing).
         desktop_capture: std::env::var_os("RYM_ENGINE_CAPTURE").is_some(),
+        song_color: true,
+        light_mode: false,
+        panel_lyrics: false,
+        panel_lyric_scroll: 0.0,
+        panel_lyric_target: 0.0,
+        panel_lyric_hand: None,
         capture_forced: std::env::var_os("RYM_ENGINE_CAPTURE").is_some(),
         #[cfg(windows)]
         capture: None,
@@ -5112,6 +5412,16 @@ fn main() {
         play_pop: Spring::default(),
         expand_anim: Spring::default(),
         vol_open: false,
+        vol_anim: Spring::default(),
+        cover_fly: None,
+        cover_pop: Spring::default(),
+        bar_cover_rect: [0.0; 4],
+        search_open: false,
+        search_anim: Spring::default(),
+        search_suggestions: Vec::new(),
+        search_history: Vec::new(),
+        search_asked_for: None,
+        search_forget_armed: None,
         pill_progress_w: 0.0,
         lyric_line: None,
         lyric_pos: Spring::default(),
@@ -5126,6 +5436,7 @@ fn main() {
         session_at: Instant::now(),
         home: None,
         home_scroll: 0.0,
+        home_scroll_to: 0.0,
         home_h: 0.0,
         home_cards: Vec::new(),
         mini_mode: false,
@@ -5141,6 +5452,7 @@ fn main() {
         config_base: config.clone(),
         config,
         settings_scroll: 0.0,
+        settings_scroll_to: 0.0,
         view_title: None,
         status: None,
         signing_in: false,
@@ -5176,7 +5488,71 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use super::{cap_flags, lyric_frac};
     use rymplayer::api::Track;
+
+    #[test]
+    fn lyric_line_time_becomes_a_clamped_seek_position() {
+        assert_eq!(lyric_frac(30.0, 0.0, 120.0), 0.25);
+        // A shifted lyric (offset +2 s) is sung 2 s later than its stamp, so seeking subtracts it.
+        assert_eq!(lyric_frac(32.0, 2.0, 120.0), 0.25);
+        assert_eq!(lyric_frac(500.0, 0.0, 120.0), 1.0);
+        assert_eq!(lyric_frac(1.0, 5.0, 120.0), 0.0);
+        // An unknown length (0) must not divide by zero.
+        assert!(lyric_frac(10.0, 0.0, 0.0).is_finite());
+    }
+
+    #[test]
+    fn shader_flags_carry_srgb_and_song_colour_independently() {
+        assert_eq!(cap_flags(false, true, false), 0.0);
+        assert_eq!(cap_flags(true, true, false), 1.0);
+        assert_eq!(cap_flags(false, false, false), 2.0);
+        assert_eq!(cap_flags(true, false, false), 3.0);
+        assert_eq!(cap_flags(false, false, true), 6.0);
+        assert_eq!(cap_flags(true, false, true), 7.0);
+    }
+
+    #[test]
+    fn cover_fly_arcs_upward_and_lands_on_target() {
+        let from = [100.0, 120.0, 160.0, 160.0];
+        let to = [420.0, 640.0, 44.0, 44.0];
+        let (r0, rad0, a0) = super::eval_cover_fly(from, to, 16.0, 10.0, 0.0, 1.0);
+        assert_eq!(r0, from);
+        assert_eq!(rad0, 16.0);
+        assert_eq!(a0, 1.0);
+        // Mid-flight lifts slightly above the straight line between `from` and `to`.
+        let (rm, _, am) = super::eval_cover_fly(from, to, 16.0, 10.0, 0.5, 1.0);
+        assert!(rm[1] < (from[1] + to[1]) * 0.5 - 10.0);
+        assert_eq!(am, 1.0);
+        // At completion, reaches exact target geometry and fades cleanly to 0.
+        let (r1, rad1, a1) = super::eval_cover_fly(from, to, 16.0, 10.0, 1.0, 1.0);
+        assert_eq!(r1, to);
+        assert_eq!(rad1, 10.0);
+        assert_eq!(a1, 0.0);
+    }
+
+    #[test]
+    fn smooth_approach_settles_without_overshoot() {
+        let mut x = 0.0;
+        for _ in 0..90 {
+            super::smooth_approach(&mut x, 120.0, 18.0, 1.0 / 60.0);
+            assert!(x <= 120.0, "overshot target: {x}");
+        }
+        assert_eq!(x, 120.0);
+        assert!(!super::smooth_approach(&mut x, 120.0, 18.0, 1.0 / 60.0));
+    }
+
+    #[test]
+    fn smooth_spring_never_overshoots_target() {
+        for dt in [1.0 / 60.0, 1.0 / 30.0] {
+            let mut s = super::Spring { x: 1.0, v: 0.0 };
+            for _ in 0..120 {
+                s.step_smooth(0.0, dt);
+                assert!(s.x >= -0.001, "overshot target to {} at dt={dt}", s.x);
+            }
+            assert!(s.x.abs() < 0.01, "did not settle: {}", s.x);
+        }
+    }
 
     #[test]
     fn average_favours_vivid_cover_colour_over_dark_borders() {

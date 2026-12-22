@@ -54,6 +54,9 @@ pub struct Ui {
     pub layer: usize,
     pub shift: [f32; 2],
     pub fade: f32,
+    /// When true (Light Mode on pure white background), neutral white ink/surfaces flip to dark slate
+    /// and dark frosted popups flip to light frosted white; covers and vivid accents stay untouched.
+    pub light: bool,
     /// What's added from now is cut to this rectangle (x, y, width, height, in window
     /// pixels, not shifted). `None`: not cut.
     pub clip: Option<[f32; 4]>,
@@ -189,6 +192,7 @@ impl Ui {
             layer: OVER,
             shift: [0.0; 2],
             fade: 1.0,
+            light: false,
             clip: None,
             glyphs: HashMap::new(),
             icons: HashMap::new(),
@@ -236,7 +240,7 @@ impl Ui {
         }
         self.quads.iter_mut().for_each(Vec::clear);
         self.rects.clear();
-        (self.layer, self.shift, self.fade, self.clip) = (OVER, [0.0; 2], 1.0, None);
+        (self.layer, self.shift, self.fade, self.light, self.clip) = (OVER, [0.0; 2], 1.0, false, None);
     }
 
     /// Whether `p` is on a widget (as of the last frame drawn).
@@ -252,6 +256,7 @@ impl Ui {
             x = x.round();
             y = y.round();
         }
+        let color = if self.light { adapt_light_color(color, extra[1]) } else { color };
         let c = self.clip.unwrap_or(NO_CLIP);
         self.quads[self.layer].push([x, y, r[2], r[3], uv[0], uv[1], uv[2], uv[3], color[0], color[1], color[2], color[3] * self.fade, extra[0], extra[1], extra[2], extra[3], c[0], c[1], c[2], c[3]]);
     }
@@ -846,6 +851,39 @@ fn step_slider(id: u64, active: &mut Option<u64>, down: bool, pressed: bool, mou
     moved
 }
 
+/// Maps dark-theme neutral quads to crisp dark-on-light equivalents for Light Mode while leaving
+/// album art (`kind >= 1.5`) and saturated accents (liked heart, etc.) unchanged.
+fn adapt_light_color(c: [f32; 4], kind: f32) -> [f32; 4] {
+    if kind >= 1.5 {
+        return c;
+    }
+    let max = c[0].max(c[1]).max(c[2]);
+    let min = c[0].min(c[1]).min(c[2]);
+    if max - min >= 0.14 {
+        return c;
+    }
+    let luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    if kind > 0.5 {
+        // Glyphs & SVG icons: white/light text -> charcoal ink; dark drop shadows -> soft tint.
+        if luma > 0.45 {
+            [0.08, 0.09, 0.12, (c[3] * 1.15).clamp(0.0, 1.0)]
+        } else {
+            [0.0, 0.0, 0.0, c[3] * 0.16]
+        }
+    } else if luma < 0.25 && c[3] > 0.65 {
+        // Opaque dark popups (search, volume, toast, context menu, mini-player) -> frosted white.
+        [0.97, 0.975, 0.99, c[3]]
+    } else if luma > 0.65 {
+        // Translucent white cards, buttons, borders, and active slider fills -> cool slate ink.
+        [0.07, 0.08, 0.12, (c[3] * 1.15).min(0.92)]
+    } else if luma < 0.25 {
+        // Subtle dark overlays (slider troughs, hover shadows) -> lighter neutral trough.
+        [0.0, 0.0, 0.0, c[3] * 0.45]
+    } else {
+        c
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -917,5 +955,24 @@ mod tests {
         let cut = super::apply_field_edit(&mut text, &mut caret, &mut anchor, &mut inp, None);
         assert_eq!(cut.as_deref(), Some("ز"));
         assert_eq!(text, "فيرو");
+    }
+
+    #[test]
+    fn light_mode_inverts_neutrals_and_keeps_art_and_accents() {
+        // White text turns dark charcoal ink.
+        let ink = super::adapt_light_color([1.0, 1.0, 1.0, 1.0], 1.0);
+        assert!(ink[0] < 0.15 && ink[3] == 1.0);
+        // Pink liked heart stays pink.
+        let heart = [1.0, 0.45, 0.60, 1.0];
+        assert_eq!(super::adapt_light_color(heart, 1.0), heart);
+        // Album covers (kind 2.0 / 3.0) stay untouched.
+        assert_eq!(super::adapt_light_color([1.0; 4], 2.0), [1.0; 4]);
+        assert_eq!(super::adapt_light_color([1.0; 4], 3.0), [1.0; 4]);
+        // Dark opaque popup flips to frosted white.
+        let pop = super::adapt_light_color([0.07, 0.08, 0.11, 0.94], 0.0);
+        assert!(pop[0] > 0.9 && pop[3] == 0.94);
+        // White translucent card flips to subtle dark slate.
+        let card = super::adapt_light_color([1.0, 1.0, 1.0, 0.08], 0.0);
+        assert!(card[0] < 0.15 && card[3] > 0.08 && card[3] < 0.15);
     }
 }

@@ -74,7 +74,24 @@ fn hash(p: vec2f) -> f32 {
 // Smooth song-color ambient glass background (pink, green, blue, etc. from the cover):
 // blends vivid cover tint + soft opposing corner color pools with zero readable cover text,
 // plus optional bass-reactive Liquid Aurora motion when `u.surface > 0.001`.
+// The flags the window sends in `cap.w`: 1 = sRGB surface, 2 = song colour off, 4 = light background.
+fn surface_is_srgb() -> bool {
+    return (u32(u.cap.w + 0.5) & 1u) != 0u;
+}
+
+fn song_colour_off() -> bool {
+    return (u32(u.cap.w + 0.5) & 2u) != 0u;
+}
+
+fn light_bg() -> bool {
+    return (u32(u.cap.w + 0.5) & 4u) != 0u;
+}
+
 fn song_glow(uv: vec2f) -> vec3f {
+    // Off: plain black, the cover's colour doesn't touch the background.
+    if (song_colour_off()) {
+        return vec3f(0.0);
+    }
     let raw = unpack(u.tint);
     let tint = pow(raw, vec3f(2.2));
     // Sample four broad cover corners to get a rich secondary harmony colour with zero sharp detail.
@@ -90,13 +107,16 @@ fn song_glow(uv: vec2f) -> vec3f {
 }
 
 fn atmosphere(p: vec2f) -> vec4f {
+    if (light_bg()) {
+        return vec4f(vec3f(0.97, 0.975, 0.985), 1.0);
+    }
     let uv = p / u.screen;
     var c = song_glow(uv);
     let q = (uv - 0.5) * vec2f(1.0, 1.08);
     let edge = smoothstep(0.28, 0.92, length(q));
     c *= mix(1.0, 0.45, edge);
     // Liquid Aurora: smooth flowing cover-tinted light waves pulsing gently with bass (`u.surface`).
-    if (u.surface > 0.001) {
+    if (u.surface > 0.001 && !song_colour_off()) {
         let bass = clamp(u.surface, 0.0, 1.5);
         let tint = pow(unpack(u.tint), vec3f(2.2));
         let phase = u.progress * 36.0;
@@ -133,9 +153,16 @@ fn fs_scene(v: V) -> @location(0) vec4f {
                 }
             }
             let d = acc / wsum;
-            let veil = clamp(0.68 + 0.16 * luma(d), 0.68, 0.84);
-            let tint = mix(vec3f(0.025, 0.025, 0.035), song_glow(p / u.screen), 0.32);
-            return vec4f(mix(d, tint, veil), 1.0);
+            // Smoked desktop glass without song colour: balanced veil so desktop shows through
+            // cleanly while white text stays readable over busy windows.
+            let veil = clamp(0.36 + 0.28 * luma(d), 0.36, 0.64);
+            return vec4f(mix(d, vec3f(0.02, 0.02, 0.03), veil), 1.0);
+        }
+        if (light_bg()) {
+            return vec4f(vec3f(0.97, 0.975, 0.985), 1.0);
+        }
+        if (song_colour_off()) {
+            return vec4f(0.0, 0.0, 0.0, 1.0);
         }
         let a = 0.68;
         let glow = mix(vec3f(0.02, 0.02, 0.03), song_glow(p / u.screen), 0.75);
@@ -163,7 +190,7 @@ fn under(p: vec2f) -> vec3f {
 fn desk(p: vec2f) -> vec3f {
     let c = textureSampleLevel(desk_t, samp, (p + u.cap.xy) / vec2f(textureDimensions(desk_t)), 0.0).rgb;
     // The screen's pixels are sRGB numbers; the window computes in light and the sRGB surface encodes it (u.cap.w).
-    return select(c, pow(c, vec3f(2.2)), u.cap.w > 0.5);
+    return select(c, pow(c, vec3f(2.2)), surface_is_srgb());
 }
 
 fn luma(c: vec3f) -> f32 {
@@ -279,7 +306,7 @@ fn fs_glass(v: V) -> @location(0) vec4f {
             return vec4f(0.0);
         }
         let ds = sd(p - vec2f(0.0, 10.0), v.layer);
-        let a = 0.28 * exp(-max(ds, 0.0) / 18.0);
+        let a = select(0.28, 0.11, light_bg()) * exp(-max(ds, 0.0) / 18.0);
         return vec4f(0.0, 0.0, 0.0, a);
     }
     let depth = -d;
@@ -324,17 +351,27 @@ fn fs_glass(v: V) -> @location(0) vec4f {
     }
     // Liquid glass: clear refractive glass with subtle cool tint, chromatic bevel, and bright rim.
     var rim = 0.0;
+    let light = light_bg() && !screen;
     if (st < 0.5) {
-        // Keep the refracted scene crisp (light tint only) so edge bending and dispersion pop.
-        col = mix(col, vec3f(0.76, 0.80, 0.88), 0.09) * 0.94 + 0.02;
-        let vert = n.y * n.y;
-        let top = select(0.75, 1.0, n.y < 0.0);
-        rim = smoothstep(2.6 * u.k, 0.0, depth) * (0.28 + 0.72 * vert) * top * select(1.0, 0.6, inner);
-        // Subtle refractive caustic glow along the curved bevel band.
-        let caustic = curve * (1.0 - curve) * 4.0 * 0.14;
-        col += rim * 0.95 + caustic + smoothstep(14.0 * u.k, 0.0, depth) * max(-n.y, 0.0) * 0.08;
-        if (inner) {
-            col *= 0.76;
+        if (light) {
+            col = mix(col, vec3f(0.89, 0.90, 0.94), 0.45);
+            let edge = smoothstep(2.2 * u.k, 0.0, depth);
+            col -= edge * select(0.14, 0.10, inner);
+            if (inner) {
+                col = mix(col, vec3f(0.78, 0.80, 0.86), 0.50);
+            }
+        } else {
+            // Keep the refracted scene crisp (light tint only) so edge bending and dispersion pop.
+            col = mix(col, vec3f(0.76, 0.80, 0.88), 0.09) * 0.94 + 0.02;
+            let vert = n.y * n.y;
+            let top = select(0.75, 1.0, n.y < 0.0);
+            rim = smoothstep(2.6 * u.k, 0.0, depth) * (0.28 + 0.72 * vert) * top * select(1.0, 0.6, inner);
+            // Subtle refractive caustic glow along the curved bevel band.
+            let caustic = curve * (1.0 - curve) * 4.0 * 0.14;
+            col += rim * 0.95 + caustic + smoothstep(14.0 * u.k, 0.0, depth) * max(-n.y, 0.0) * 0.08;
+            if (inner) {
+                col *= 0.76;
+            }
         }
     }
     // Expressive is flat Material: no white haze and no lit rim.
@@ -358,7 +395,7 @@ fn fs_glass(v: V) -> @location(0) vec4f {
     // Keep desktop glass capsules crisp and consistent whether live Reflections is on or off.
     if (screen) {
         a *= 0.94;
-    } else if (desktop && st < 0.5) {
+    } else if (desktop && st < 0.5 && !light) {
         col = mix(col, vec3f(0.09, 0.10, 0.13), 0.35);
         a *= select(0.88, 0.94, v.layer == 1u);
     }

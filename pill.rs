@@ -28,6 +28,44 @@ pub(super) fn fit_size(width_at_68: f32, max_w: f32) -> f32 {
     (68.0 * (max_w / width_at_68.max(1.0)).min(1.0)).max(34.0)
 }
 
+/// Shared geometry for the expanded Now-Playing view so the gliding glass capsule in `pill_shell`
+/// locks pixel-perfectly between the seek bar and quick action pills at every window size.
+struct ExpandedLayout {
+    cover_x: f32,
+    cover_w: f32,
+    sug_x: f32,
+    sug_w: f32,
+    side: f32,
+    pic_y: f32, // relative to room top `y0`
+    bar: [f32; 4], // absolute window coords of the morphed glass capsule
+}
+
+fn expanded_layout(sw: f32, y0: f32, exp_h: f32, k: f32, ar: bool) -> ExpandedLayout {
+    let pad = 40.0 * k;
+    let gap = 36.0 * k;
+    let max_w = (sw - 2.0 * pad).min(1120.0 * k).max(320.0 * k);
+    let x0 = (sw - max_w) / 2.0;
+    let left_w = (max_w - gap) * 0.48;
+    let right_w = (max_w - gap) * 0.52;
+    let (cover_x, cover_w, sug_x, sug_w) = if ar {
+        (x0 + right_w + gap, left_w, x0, right_w)
+    } else {
+        (x0, left_w, x0 + left_w + gap, right_w)
+    };
+    let stack_extra = 232.0 * k;
+    let side = ((exp_h - stack_extra) * 0.92).min(cover_w - 24.0 * k).clamp(130.0 * k, 320.0 * k);
+    let stack_h = side + stack_extra;
+    let pic_y = ((exp_h - stack_h) / 2.0).max(8.0 * k);
+    let bar_w = cover_w.min(400.0 * k).max(324.0 * k).min(sw - 24.0 * k);
+    let bar_h = 62.0 * k;
+    let bar = [cover_x + (cover_w - bar_w) / 2.0, y0 + pic_y + side + 122.0 * k, bar_w, bar_h];
+    ExpandedLayout { cover_x, cover_w, sug_x, sug_w, side, pic_y, bar }
+}
+
+fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
+}
+
 impl App {
     /// The liquid glass style, laid out as two capsules.
     pub(super) fn pill_mode(&self) -> bool {
@@ -63,11 +101,15 @@ impl App {
         let sic = 20.0 * k;
         ui.icon(icons::SEARCH_ICON, [search_btn[0] + (search_btn[2] - sic) / 2.0, search_btn[1] + (search_btn[3] - sic) / 2.0, sic, sic], [1.0, 1.0, 1.0, if s_hot { 1.0 } else { 0.72 }]);
         if s_hot && ui.pressed {
-            self.now_expanded = false;
-            *go = Some(Page::Songs);
-            ui.focus = Some(SEARCH);
-            ui.anchor = 0;
-            ui.caret = self.query.len();
+            self.search_open = !self.search_open;
+            if self.search_open {
+                ui.focus = Some(SEARCH_POP);
+                ui.anchor = 0;
+                ui.caret = self.query.len();
+                self.request_search_suggestions(self.query.clone());
+            } else if ui.focus == Some(SEARCH_POP) {
+                ui.focus = None;
+            }
         }
         let pages = Page::pages(self.style);
         let tabs_x = top[0] + 6.0 * k + search_w + 2.0 * k;
@@ -75,7 +117,7 @@ impl App {
         // The queue and expanded Now-Playing are not tabs: hide the sliding inner capsule while shown.
         let shown = (!self.now_expanded).then(|| pages.iter().position(|p| *p == self.page)).flatten();
         if let Some(i) = shown {
-            self.tab_x.step(i as f32, dt);
+            self.tab_x.step_smooth(i as f32, dt);
         }
         let inner = [tabs_x + self.tab_x.x * item, top[1] + 6.0 * k, if shown.is_some() { item } else { 0.0 }, th - 12.0 * k];
         for (i, &page) in pages.iter().enumerate() {
@@ -90,18 +132,24 @@ impl App {
             ui.text(fonts, label, x0 + ic + 8.0 * k, r[1] + (r[3] - lh) / 2.0, 14.0, ink, item - ic - 14.0 * k);
             if ui.hovered(r) && ui.pressed {
                 self.now_expanded = false;
+                self.search_open = false;
                 if self.page != page {
                     *go = Some(page);
                 }
             }
         }
 
-        // The bottom capsule: the buttons, the song in a darker card, then the extras.
+        // The bottom capsule glides smoothly up under the song's cover & title when expanded.
+        let y0 = top[1] + th + 14.0 * k;
+        let exp_h = (sh - 24.0 * k - y0).max(200.0 * k);
+        let e = self.expand_anim.x.clamp(0.0, 1.0);
         let (bw, bh) = ((800.0 * k).min(sw - 24.0 * k), 70.0 * k);
-        let bar = [(sw - bw) / 2.0, sh - 26.0 * k - bh, bw, bh];
+        let dock_bar = [(sw - bw) / 2.0, sh - 26.0 * k - bh, bw, bh];
+        let exp = expanded_layout(sw, y0, exp_h, k, ar);
+        let bar = lerp4(dock_bar, exp.bar, e);
         ui.claim(bar);
         let white = |a: f32| [1.0, 1.0, 1.0, a];
-        let cy = bar[1] + bh / 2.0;
+        let cy = bar[1] + bar[3] / 2.0;
         let button = |ui: &mut ui::Ui, cx: f32, size: f32, icon: &'static str, a: f32| {
             let b = [cx - 22.0 * k, cy - 22.0 * k, 44.0 * k, 44.0 * k];
             ui.claim(b);
@@ -112,10 +160,10 @@ impl App {
             ui.icon(icon, [cx - size / 2.0, cy - size / 2.0, size, size], white(a));
             hot && ui.pressed
         };
-        let left = bar[0] + 44.0 * k;
+        let left = bar[0] + 40.0 * k;
         let play = if self.playing { icons::PAUSE } else { icons::PLAY };
         self.play_pop.step(0.0, dt);
-        for (i, (cx, base_size, icon)) in [(left, 22.0, icons::PREVIOUS), (left + 52.0 * k, 28.0, play), (left + 104.0 * k, 22.0, icons::NEXT)].into_iter().enumerate() {
+        for (i, (cx, base_size, icon)) in [(left, 22.0, icons::PREVIOUS), (left + 48.0 * k, 28.0, play), (left + 96.0 * k, 22.0, icons::NEXT)].into_iter().enumerate() {
             let b = [cx - 22.0 * k, cy - 22.0 * k, 44.0 * k, 44.0 * k];
             let hot = ui.hovered(b);
             self.hover[i].step(if hot { 1.0 } else { 0.0 }, dt);
@@ -132,13 +180,15 @@ impl App {
         }
 
         // Right: the microphone (karaoke), the queue, the volume.
-        let right = bar[0] + bar[2] - 44.0 * k;
-        let (vol_x, queue_x, mic_x) = (right, right - 50.0 * k, right - 100.0 * k);
+        let right = bar[0] + bar[2] - 40.0 * k;
+        let (vol_x, queue_x, mic_x) = (right, right - 46.0 * k, right - 92.0 * k);
         // The microphone shows the lyrics, and a second press goes back to the suggestions.
-        if button(ui, mic_x, 22.0 * k, MIC, if self.page == Page::Playing { 1.0 } else { 0.7 }) {
+        if button(ui, mic_x, 22.0 * k, MIC, if !self.now_expanded && self.page == Page::Playing { 1.0 } else { 0.7 }) {
+            self.now_expanded = false;
             *go = Some(if self.page == Page::Playing { Page::Home } else { Page::Playing });
         }
-        if button(ui, queue_x, 22.0 * k, icons::QUEUE, if self.page == Page::Queue { 1.0 } else { 0.7 }) {
+        if button(ui, queue_x, 22.0 * k, icons::QUEUE, if !self.now_expanded && self.page == Page::Queue { 1.0 } else { 0.7 }) {
+            self.now_expanded = false;
             *go = Some(if self.page == Page::Queue { Page::Home } else { Page::Queue });
         }
         let vmax = self.vol_max();
@@ -147,35 +197,56 @@ impl App {
         if button(ui, vol_x, 22.0 * k, vol_icon, 0.9) {
             self.vol_open = !self.vol_open;
         }
-        // The volume slider floats above its icon while the pointer is on either or dragging.
-        let pop = [vol_x - 140.0 * k, bar[1] - 54.0 * k, 168.0 * k, 42.0 * k];
-        let zone = [pop[0] - 8.0 * k, pop[1] - 6.0 * k, pop[2] + 16.0 * k, bar[1] + 24.0 * k - pop[1]];
-        if self.vol_open || ui.hovered(zone) || ui.is_active(VOLUME) {
+        // The volume slider glides smoothly above its icon while hovered, open, or dragging.
+        let base_pop = [(vol_x - 140.0 * k).clamp(12.0 * k, (sw - 180.0 * k).max(12.0 * k)), bar[1] - 54.0 * k, 168.0 * k, 42.0 * k];
+        let zone = [base_pop[0] - 8.0 * k, base_pop[1] - 6.0 * k, base_pop[2] + 16.0 * k, bar[1] + 24.0 * k - base_pop[1]];
+        let want_vol = self.vol_open || ui.hovered(zone) || ui.is_active(VOLUME);
+        self.vol_anim.step_smooth(if want_vol { 1.0 } else { 0.0 }, dt);
+        let va = self.vol_anim.x.clamp(0.0, 1.0);
+        if va > 0.02 {
+            let pop = [base_pop[0], base_pop[1] + (1.0 - va) * 10.0 * k, base_pop[2], base_pop[3]];
+            let prev_fade = ui.fade;
+            ui.fade = va;
             ui.claim(pop);
             ui.rect(pop, pop[3] / 2.0, [0.05, 0.055, 0.07, 0.82]);
             ui.border(pop, pop[3] / 2.0, 1.0 * k, white(0.16));
             let mut v = volume;
             if let Some(a) = &self.audio
+                && va > 0.35
                 && ui.slider(VOLUME, [pop[0] + 16.0 * k, pop[1] + 8.0 * k, pop[2] - 32.0 * k, 26.0 * k], &mut v)
             {
                 a.set_volume(v * vmax);
                 self.title();
             }
+            ui.fade = prev_fade;
             // A press outside both closes it.
             if self.vol_open && ui.pressed && !ui.is_active(VOLUME) && !ui.hovered(pop) && !ui.hovered([vol_x - 22.0 * k, cy - 22.0 * k, 44.0 * k, 44.0 * k]) {
                 self.vol_open = false;
             }
         }
 
-        // Centre: the song, in a recessed darker card.
-        let card = [left + 104.0 * k + 34.0 * k, bar[1] + 8.0 * k, mic_x - 34.0 * k - (left + 104.0 * k + 34.0 * k), bh - 16.0 * k];
-        if card[2] > 160.0 * k {
+        if e > 0.45 {
+            // Subtle center divider between transport buttons and extra buttons in the compact glided pill.
+            ui.rect([bar[0] + bar[2] / 2.0 - 0.5 * k, cy - 11.0 * k, 1.0 * k, 22.0 * k], 0.5 * k, white(0.16 * ((e - 0.45) / 0.55).clamp(0.0, 1.0)));
+        }
+        // Centre: the recessed song card smoothly fades away as the bar morphs into compact expanded controls.
+        let card_a = (1.0 - e * 2.4).clamp(0.0, 1.0);
+        let card = [left + 96.0 * k + 34.0 * k, bar[1] + 8.0 * k, mic_x - 34.0 * k - (left + 96.0 * k + 34.0 * k), bar[3] - 16.0 * k];
+        if card_a > 0.02 && card[2] > 160.0 * k {
+            let prev_fade = ui.fade;
+            ui.fade = card_a;
             ui.rect(card, 14.0 * k, [0.0, 0.0, 0.0, 0.32]);
             ui.border(card, 14.0 * k, 1.0 * k, white(0.09));
             let names = self.names();
             let now = &names[self.song % names.len()];
             let (artist, title) = now.split_once(" · ").unwrap_or(("", now));
-            ui.picture([card[0] + 6.0 * k, card[1] + (card[3] - 44.0 * k) / 2.0 - 2.0 * k, 44.0 * k, 44.0 * k], 10.0 * k, [COVER as f32; 2]);
+            self.cover_pop.step(0.0, dt);
+            let base_cov = [card[0] + 6.0 * k, card[1] + (card[3] - 44.0 * k) / 2.0 - 2.0 * k, 44.0 * k, 44.0 * k];
+            self.bar_cover_rect = base_cov;
+            let c_scale = (1.0 + 0.14 * self.cover_pop.x.clamp(-0.2, 1.2)).max(0.85);
+            let cs = 44.0 * k * c_scale;
+            let cov = [base_cov[0] + (44.0 * k - cs) / 2.0, base_cov[1] + (44.0 * k - cs) / 2.0, cs, cs];
+            ui.picture(cov, 10.0 * k * c_scale, [COVER as f32; 2]);
             let more = [card[0] + card[2] - 36.0 * k, cy - 14.0 * k - 2.0 * k, 28.0 * k, 28.0 * k];
             let who = [more[0] - 30.0 * k, more[1], 28.0 * k, 28.0 * k];
             let heart = [who[0] - 30.0 * k, more[1], 28.0 * k, 28.0 * k];
@@ -187,14 +258,16 @@ impl App {
             ui.text(fonts, title, text_x, card[1] + 8.0 * k, 14.0, white(1.0), text_w);
             ui.text(fonts, artist, text_x, card[1] + 28.0 * k, 12.0, white(0.6), text_w);
             ui.text(fonts, &time, heart[0] - time_w - 8.0 * k, cy - 9.0 * k - 2.0 * k, 12.0, white(0.7), time_w + 4.0 * k);
-            // Clicking the cover or title/artist area (strictly above the seek bar) toggles Expanded Now-Playing.
-            let expand_hit = [card[0], card[1], (heart[0] - card[0] - 4.0 * k).max(52.0 * k), card[3] - 18.0 * k];
-            if ui.hovered(expand_hit) && ui.pressed {
-                self.now_expanded = !self.now_expanded;
+            if card_a > 0.5 {
+                // Clicking the cover or title/artist area (strictly above the seek bar) toggles Expanded Now-Playing.
+                let expand_hit = [card[0], card[1], (heart[0] - card[0] - 4.0 * k).max(52.0 * k), card[3] - 18.0 * k];
+                if ui.hovered(expand_hit) && ui.pressed {
+                    self.now_expanded = !self.now_expanded;
+                }
             }
             // Heart (Like) button with spring pop animation, beside Person (Artist) and ••• (More).
             ui.claim(heart);
-            let h_hot = ui.hovered(heart);
+            let h_hot = card_a > 0.5 && ui.hovered(heart);
             if h_hot {
                 ui.rect(heart, 14.0 * k, white(0.14));
             }
@@ -209,7 +282,7 @@ impl App {
             }
             for (i, (b, icon)) in [(who, icons::USER), (more, icons::MORE)].into_iter().enumerate() {
                 ui.claim(b);
-                let hot = ui.hovered(b);
+                let hot = card_a > 0.5 && ui.hovered(b);
                 if hot {
                     ui.rect(b, 14.0 * k, white(0.14));
                 }
@@ -230,56 +303,222 @@ impl App {
             let line = [card[0] + 14.0 * k, card[1] + card[3] - 7.0 * k, card[2] - 28.0 * k, 3.0 * k];
             let hit = [line[0] - 6.0 * k, line[1] - 8.0 * k, line[2] + 12.0 * k, 18.0 * k];
             let mut done = (self.at / self.length()).clamp(0.0, 1.0);
-            if ui.drag_bar(SEEK_BAR, hit, line[0], line[2], &mut done) {
+            if card_a > 0.5 && ui.drag_bar(SEEK_BAR, hit, line[0], line[2], &mut done) {
                 self.seek_to(done);
             }
             ui.rect(line, 1.5 * k, white(0.2));
             ui.rect([line[0], line[1], line[2] * done, line[3]], 1.5 * k, white(0.92));
             self.pill_progress_w = line[2];
+            ui.fade = prev_fade;
         }
         self.pills = [top, bar, inner];
 
-        // The page's room, between the capsules, with air round it.
-        let y0 = top[1] + th + 14.0 * k;
-        [0.0, y0, sw, (bar[1] - 14.0 * k - y0).max(0.0)]
+        // The page's room opens all the way to the bottom edge as the bar glides up into expanded mode.
+        let y1 = (dock_bar[1] - 14.0 * k) + ((sh - 24.0 * k) - (dock_bar[1] - 14.0 * k)) * e;
+        [0.0, y0, sw, (y1 - y0).max(0.0)]
+    }
+
+    /// Small floating search menu that pops out beneath the top capsule when clicking 🔍,
+    /// showing the search box, YouTube Music account search history, and live suggestions.
+    pub(super) fn pill_search_popover(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sw: f32, k: f32, just_opened: bool, go: &mut Option<Page>) -> bool {
+        let a = self.search_anim.x.clamp(0.0, 1.0);
+        if !self.search_open && a <= 0.02 {
+            self.search_forget_armed = None;
+            return false;
+        }
+        let ar = self.config.arabic;
+        let top = self.pills[0];
+        let search_btn = [top[0] + 6.0 * k, top[1] + 6.0 * k, 46.0 * k, top[3] - 12.0 * k];
+        let items = merge_search_items(&self.search_suggestions, &self.search_history, &self.query);
+        let shown_n = items.len().min(8);
+        let row_h = 36.0 * k;
+        let pop_w = (460.0 * k).min(sw - 32.0 * k);
+        let pop_x = (top[0] + 4.0 * k).min((sw - pop_w) / 2.0).max(16.0 * k);
+        let pop_y = top[1] + top[3] + 10.0 * k - (1.0 - a) * 14.0 * k;
+        let hdr_h = if shown_n > 0 { 26.0 * k } else { 34.0 * k };
+        let pop_h = 56.0 * k + hdr_h + shown_n as f32 * row_h + 10.0 * k;
+        let pop = [pop_x, pop_y, pop_w, pop_h];
+
+        let prev_layer = ui.layer;
+        let prev_fade = ui.fade;
+        ui.layer = ui::OVER;
+        ui.fade = a;
+        ui.claim(pop);
+        ui.rect(pop, 20.0 * k, [0.06, 0.065, 0.085, 0.94]);
+        ui.border(pop, 20.0 * k, 1.0 * k, [1.0, 1.0, 1.0, 0.16]);
+
+        let clear_w = if self.query.is_empty() { 0.0 } else { 32.0 * k };
+        let field_r = [pop_x + 12.0 * k, pop_y + 12.0 * k, pop_w - 24.0 * k - clear_w, 34.0 * k];
+        let hint = if ar { "ابحث بيوتيوب ميوزك…" } else { "Search YouTube Music…" };
+        let prev_q = self.query.clone();
+        let mut entered = ui.field(fonts, SEARCH_POP, field_r, &mut self.query, hint);
+        if just_opened {
+            ui.focus = Some(SEARCH_POP);
+            ui.anchor = 0;
+            ui.caret = self.query.len();
+        }
+        if !self.query.is_empty() {
+            let clr = [field_r[0] + field_r[2] + 4.0 * k, field_r[1] + 3.0 * k, 28.0 * k, 28.0 * k];
+            if ui.button(fonts, clr, "✕") {
+                self.query.clear();
+                ui.caret = 0;
+                ui.anchor = 0;
+            }
+        }
+        if self.search_open && (self.query != prev_q || self.search_asked_for.as_deref() != Some(self.query.as_str())) {
+            self.request_search_suggestions(self.query.clone());
+        }
+
+        let mut y = pop_y + 54.0 * k;
+        let hdr = if self.query.trim().is_empty() {
+            if ar { "سجل البحث" } else { "Search history" }
+        } else if ar {
+            "مقترحات البحث"
+        } else {
+            "Suggestions"
+        };
+        ui.text(fonts, hdr, pop_x + 16.0 * k, y + 4.0 * k, 12.0, [1.0, 1.0, 1.0, 0.48], pop_w - 32.0 * k);
+        y += 24.0 * k;
+
+        if shown_n == 0 {
+            let empty = if ar { "اكتب للبحث في يوتيوب ميوزك" } else { "Type to search YouTube Music" };
+            ui.text(fonts, empty, pop_x + 16.0 * k, y + 4.0 * k, 13.0, [1.0, 1.0, 1.0, 0.38], pop_w - 32.0 * k);
+        } else {
+            let mut picked: Option<String> = None;
+            let mut forget: Option<(String, Option<String>)> = None;
+            for (text, is_hist, token) in items.into_iter().take(shown_n) {
+                let row = [pop_x + 8.0 * k, y, pop_w - 16.0 * k, row_h - 2.0 * k];
+                let in_account = token.as_deref().is_some_and(|t| !t.is_empty());
+                let armed = is_hist && in_account && self.search_forget_armed.as_deref() == Some(text.to_lowercase().as_str());
+                let del_w = if armed { 70.0 * k } else { 24.0 * k };
+                let del_r = [row[0] + row[2] - 6.0 * k - del_w, row[1] + (row[3] - 24.0 * k) / 2.0, del_w, 24.0 * k];
+                let del_hot = is_hist && self.search_open && ui.hovered(del_r);
+                let row_hot = self.search_open && !del_hot && ui.hovered(row);
+                if row_hot {
+                    ui.rect(row, 10.0 * k, [1.0, 1.0, 1.0, 0.12]);
+                }
+                let prefix = if is_hist { "↺" } else { "⌕" };
+                ui.text(fonts, prefix, row[0] + 10.0 * k, row[1] + 8.0 * k, 14.0, [1.0, 1.0, 1.0, 0.55], 20.0 * k);
+                let text_w = row[2] - 36.0 * k - if is_hist { del_w + 8.0 * k } else { 8.0 * k };
+                ui.text(fonts, &text, row[0] + 32.0 * k, row[1] + 8.0 * k, 14.0, [1.0, 1.0, 1.0, if row_hot { 1.0 } else { 0.86 }], text_w);
+                if is_hist {
+                    ui.claim(del_r);
+                    if armed {
+                        ui.rect(del_r, 12.0 * k, [0.9, 0.25, 0.3, if del_hot { 0.62 } else { 0.42 }]);
+                        let label = if ar { "حذف؟" } else { "Delete?" };
+                        let lw = ui.measure(fonts, label, 12.0)[0];
+                        ui.text(fonts, label, del_r[0] + (del_r[2] - lw) / 2.0, del_r[1] + 4.0 * k, 12.0, [1.0; 4], del_w);
+                    } else {
+                        if del_hot {
+                            ui.rect(del_r, 12.0 * k, [1.0, 1.0, 1.0, 0.16]);
+                        }
+                        ui.text(fonts, "✕", del_r[0] + 7.0 * k, del_r[1] + 4.0 * k, 12.0, [1.0, 1.0, 1.0, if del_hot { 1.0 } else { 0.45 }], 18.0 * k);
+                    }
+                    if del_hot && ui.pressed && confirm_forget(&mut self.search_forget_armed, &text, in_account) {
+                        forget = Some((text.clone(), token));
+                    }
+                }
+                if row_hot && ui.pressed {
+                    picked = Some(text);
+                }
+                y += row_h;
+            }
+            if let Some((text, token)) = forget {
+                self.search_history.retain(|s| !s.eq_ignore_ascii_case(&text));
+                self.search_suggestions.retain(|s| !s.text.eq_ignore_ascii_case(&text));
+                if let Some(tok) = token.filter(|t| !t.is_empty()) {
+                    self.rt.spawn(async move {
+                        if let Ok(api) = signed().await {
+                            let _ = api.forget_search(tok).await;
+                        }
+                    });
+                }
+            }
+            if let Some(q) = picked {
+                self.query = q;
+                entered = true;
+            }
+        }
+
+        if entered {
+            self.search_open = false;
+            self.now_expanded = false;
+            ui.focus = None;
+            ui.pressed = false;
+            *go = Some(Page::Songs);
+        } else if self.search_open && ui.pressed && ui.hovered(pop) {
+            // Swallow clicks inside the popover so cards/buttons behind it never trigger.
+            ui.pressed = false;
+        } else if self.search_open && ui.pressed && !ui.hovered(pop) && !ui.hovered(search_btn) {
+            self.search_open = false;
+            if ui.focus == Some(SEARCH_POP) {
+                ui.focus = None;
+            }
+        }
+
+        ui.layer = prev_layer;
+        ui.fade = prev_fade;
+        entered
     }
 
     /// Expanded Now-Playing split view opened by clicking the bottom pill's song card:
-    /// Big square cover + song info & controls on one side, Algorithm Suggestions on the other
-    /// (Right in English, Left in Arabic).
-    pub(super) fn pill_now_expanded(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sw: f32, ah: f32, k: f32) {
+    /// Big square cover + song info + seek bar + glided glass capsule + quick actions on one side,
+    /// Algorithm Suggestions on the other (Right in English, Left in Arabic).
+    pub(super) fn pill_now_expanded(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sw: f32, ah: f32, k: f32, dt: f32) {
         let ar = self.config.arabic;
-        let pad = 40.0 * k;
-        let gap = 36.0 * k;
-        let max_w = (sw - 2.0 * pad).min(1120.0 * k);
-        let x0 = (sw - max_w) / 2.0;
-        let left_w = (max_w - gap) * 0.48;
-        let right_w = (max_w - gap) * 0.52;
-        let (cover_x, cover_w, sug_x, sug_w) = if ar {
-            (x0 + right_w + gap, left_w, x0, right_w)
-        } else {
-            (x0, left_w, x0 + left_w + gap, right_w)
-        };
+        let lay = expanded_layout(sw, self.content_off[1], ah, k, ar);
+        let (cover_x, cover_w, sug_x, sug_w) = (lay.cover_x, lay.cover_w, lay.sug_x, lay.sug_w);
 
-        // 1. Big Album Cover + Song Info + Quick Controls (cover smoothly scales with expand_anim).
-        let zoom = 0.82 + 0.18 * self.expand_anim.x.clamp(0.0, 1.08);
-        let side = ((ah * 0.62).min(cover_w - 16.0 * k).clamp(160.0 * k, 360.0 * k)) * zoom;
+        // 1. Big Album Cover + Song Info + Seek Bar + space for the glided glass capsule + Quick Controls.
+        self.cover_pop.step(0.0, dt);
+        let pop_s = 1.0 + 0.04 * self.cover_pop.x.clamp(-0.2, 1.2);
+        let zoom = (0.86 + 0.14 * self.expand_anim.x.clamp(0.0, 1.05)) * pop_s;
+        let side = lay.side * zoom;
         let pic_x = cover_x + (cover_w - side) / 2.0;
-        let pic_y = ((ah - side - 120.0 * k) / 2.0).max(16.0 * k);
-        ui.picture([pic_x, pic_y, side, side], 24.0 * k, [COVER as f32; 2]);
-        ui.border([pic_x, pic_y, side, side], 24.0 * k, 1.0 * k, [1.0, 1.0, 1.0, 0.18]);
+        let pic_y = lay.pic_y + (lay.side - side) * 0.5;
+        let cover_rect = [pic_x, pic_y, side, side];
+        self.bar_cover_rect = [pic_x + ui.shift[0], pic_y + ui.shift[1], side, side];
+        ui.picture(cover_rect, 24.0 * k, [COVER as f32; 2]);
+        ui.border(cover_rect, 24.0 * k, 1.0 * k, [1.0, 1.0, 1.0, 0.18]);
+        // Clicking the big cover smoothly collapses back to the normal view.
+        ui.claim(cover_rect);
+        if ui.hovered(cover_rect) && ui.pressed {
+            self.now_expanded = false;
+        }
 
         let names = self.names();
         let now = &names[self.song % names.len()];
         let (artist, title) = now.split_once(" · ").unwrap_or(("", now));
+        let base_y = lay.pic_y + lay.side;
         let tw = ui.measure(fonts, title, 26.0)[0].min(cover_w);
-        ui.text(fonts, title, cover_x + (cover_w - tw) / 2.0, pic_y + side + 18.0 * k, 26.0, [1.0; 4], cover_w);
+        ui.text(fonts, title, cover_x + (cover_w - tw) / 2.0, base_y + 16.0 * k, 26.0, [1.0; 4], cover_w);
         if !artist.is_empty() {
             let aw = ui.measure(fonts, artist, 16.0)[0].min(cover_w);
-            ui.text(fonts, artist, cover_x + (cover_w - aw) / 2.0, pic_y + side + 54.0 * k, 16.0, [1.0, 1.0, 1.0, 0.7], cover_w);
+            ui.text(fonts, artist, cover_x + (cover_w - aw) / 2.0, base_y + 50.0 * k, 16.0, [1.0, 1.0, 1.0, 0.7], cover_w);
         }
 
-        // Quick action pills below the title.
+        // Smooth song progress/seek bar with elapsed & total time right under title/artist.
+        let seek_w = lay.bar[2].min(cover_w - 20.0 * k);
+        let seek_x = cover_x + (cover_w - seek_w) / 2.0;
+        let seek_y = base_y + 88.0 * k;
+        let track = [seek_x, seek_y, seek_w, 4.0 * k];
+        let hit = [seek_x - 8.0 * k, seek_y - 10.0 * k, seek_w + 16.0 * k, 24.0 * k];
+        let mut done = (self.at / self.length()).clamp(0.0, 1.0);
+        if self.expand_anim.x > 0.5 && ui.drag_bar(SEEK_BAR, hit, seek_x, seek_w, &mut done) {
+            self.seek_to(done);
+        }
+        ui.rect(track, 2.0 * k, [1.0, 1.0, 1.0, 0.22]);
+        ui.rect([track[0], track[1], track[2] * done, track[3]], 2.0 * k, [1.0, 1.0, 1.0, 0.94]);
+        let knob = 12.0 * k * if ui.is_active(SEEK_BAR) { 1.2 } else { 1.0 };
+        ui.rect([seek_x + seek_w * done - knob / 2.0, seek_y + 2.0 * k - knob / 2.0, knob, knob], knob / 2.0, [1.0; 4]);
+        let elapsed_s = rymplayer::fmt_time(self.at);
+        let total_s = rymplayer::fmt_time(self.length());
+        let total_w = ui.measure(fonts, &total_s, 12.0)[0];
+        ui.text(fonts, &elapsed_s, seek_x, seek_y + 9.0 * k, 12.0, [1.0, 1.0, 1.0, 0.65], 64.0 * k);
+        ui.text(fonts, &total_s, seek_x + seek_w - total_w, seek_y + 9.0 * k, 12.0, [1.0, 1.0, 1.0, 0.65], 64.0 * k);
+        self.pill_progress_w = seek_w;
+
+        // Quick action pills sit neatly below the glided glass controls capsule (which occupies base_y + 122..184*k).
         let cur = self.tracks.get(self.song).cloned();
         let liked = cur.as_ref().is_some_and(|t| self.likes.contains(&t.video_id));
         let pills = [
@@ -291,7 +530,7 @@ impl App {
         let widths: Vec<f32> = pills.iter().map(|(l, _, _)| ui.measure(fonts, l, 13.0)[0] + 20.0 * k).collect();
         let row_w: f32 = widths.iter().sum::<f32>() + (pills.len() - 1) as f32 * 8.0 * k;
         let mut bx = cover_x + (cover_w - row_w) / 2.0;
-        let by = pic_y + side + 86.0 * k;
+        let by = base_y + 198.0 * k;
         let mut act_code = None;
         for ((lbl, on, code), w) in pills.into_iter().zip(widths) {
             let r = [bx, by, w, 30.0 * k];
@@ -318,10 +557,30 @@ impl App {
         let panel_h = (ah - 28.0 * k).max(160.0 * k);
         ui.rect([sug_x, panel_y, sug_w, panel_h], 22.0 * k, [1.0, 1.0, 1.0, 0.06]);
         ui.border([sug_x, panel_y, sug_w, panel_h], 22.0 * k, 1.0 * k, [1.0, 1.0, 1.0, 0.12]);
-        let hdr = if ar { "مقترحات الخوارزمية" } else { "Recommended for you" };
-        ui.text(fonts, hdr, sug_x + 20.0 * k, panel_y + 16.0 * k, 19.0, [1.0; 4], sug_w - 76.0 * k);
+        let tabs = [(if ar { "مقترحات" } else { "For you" }, false), (if ar { "الكلمات" } else { "Lyrics" }, true)];
+        let mut tx0 = sug_x + 16.0 * k;
+        for (lbl, lyr) in tabs {
+            let [lw, lh] = ui.measure(fonts, lbl, 15.0);
+            let tw = lw + 26.0 * k;
+            let r = [tx0, panel_y + 12.0 * k, tw, 30.0 * k];
+            ui.claim(r);
+            let hot = ui.hovered(r);
+            let active = self.panel_lyrics == lyr;
+            let fill = if active { 0.24 } else if hot { 0.14 } else { 0.06 };
+            ui.rect(r, 15.0 * k, [1.0, 1.0, 1.0, fill]);
+            ui.border(r, 15.0 * k, 1.0 * k, [1.0, 1.0, 1.0, if active { 0.28 } else { 0.12 }]);
+            ui.text(fonts, lbl, r[0] + (r[2] - lw) / 2.0, r[1] + (r[3] - lh) / 2.0, 15.0, [1.0, 1.0, 1.0, if active || hot { 1.0 } else { 0.72 }], tw);
+            if hot && ui.pressed {
+                self.panel_lyrics = lyr;
+            }
+            tx0 += tw + 8.0 * k;
+        }
         if ui.button(fonts, [sug_x + sug_w - 44.0 * k, panel_y + 12.0 * k, 32.0 * k, 28.0 * k], "✕") {
             self.now_expanded = false;
+        }
+        if self.panel_lyrics {
+            self.panel_lyric_list(ui, fonts, [sug_x + 12.0 * k, panel_y + 54.0 * k, sug_w - 24.0 * k, (panel_h - 66.0 * k).max(40.0 * k)], k, dt);
+            return;
         }
 
         // Gather suggested tracks from Home algorithm rows (RaM points / AI Picks / Up Next) + current list.
@@ -349,7 +608,7 @@ impl App {
         let list_h = (panel_h - 66.0 * k).max(40.0 * k);
         let row_h = 56.0 * k;
         let max_rows = (list_h / row_h).floor().max(1.0) as usize;
-        let mut picked_track: Option<Track> = None;
+        let mut picked_track: Option<(Track, [f32; 4])> = None;
         for (i, t) in picks.iter().take(max_rows).enumerate() {
             let ry = list_y + i as f32 * row_h;
             let rr = [sug_x + 12.0 * k, ry, sug_w - 24.0 * k, row_h - 4.0 * k];
@@ -373,10 +632,11 @@ impl App {
             ui.text(fonts, &t.title, tx, ry + 8.0 * k, 14.0, [1.0; 4], tw2);
             ui.text(fonts, &t.artist, tx, ry + 28.0 * k, 12.0, [1.0, 1.0, 1.0, 0.62], tw2);
             if hot && ui.pressed {
-                picked_track = Some(t.clone());
+                picked_track = Some((t.clone(), [art[0] + ui.shift[0], art[1] + ui.shift[1], art[2], art[3]]));
             }
         }
-        if let Some(t) = picked_track {
+        if let Some((t, from)) = picked_track {
+            self.launch_cover_fly(t.video_id.clone(), from, 8.0 * k);
             if let Some(idx) = self.tracks.iter().position(|x| x.video_id == t.video_id) {
                 self.playing = true;
                 self.skip(idx as isize - self.song as isize);
@@ -385,6 +645,59 @@ impl App {
                 self.playing = true;
                 self.skip(-(self.song as isize));
             }
+        }
+    }
+
+    /// The side panel's lyrics: every line, the one being sung bright. It follows the song smoothly
+    /// until the wheel moves it by hand (3 seconds of peace), and a click on a line seeks to it.
+    fn panel_lyric_list(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, area: [f32; 4], k: f32, dt: f32) {
+        let ar = self.config.arabic;
+        if self.lyrics.is_empty() {
+            let msg = if ar { "ماكو كلمات متزامنة لهالأغنية" } else { "No synced lyrics for this song" };
+            ui.text(fonts, msg, area[0] + 8.0 * k, area[1] + 8.0 * k, 15.0, [1.0, 1.0, 1.0, 0.45], area[2] - 16.0 * k);
+            return;
+        }
+        let row = 40.0 * k;
+        let now = self.lyrics.iter().rposition(|(t, _)| *t <= self.at + self.lyrics_offset);
+        let max_scroll = (self.lyrics.len() as f32 * row - area[3]).max(0.0);
+        if self.panel_lyric_hand.is_some_and(|t| t.elapsed().as_secs_f32() > 3.0) {
+            self.panel_lyric_hand = None;
+        }
+        if self.panel_lyric_hand.is_none() {
+            // Following the song: the line being sung sits a third of the way down.
+            self.panel_lyric_target = now.map_or(0.0, |i| i as f32 * row - area[3] / 3.0);
+        }
+        self.panel_lyric_target = self.panel_lyric_target.clamp(0.0, max_scroll);
+        let speed = if self.panel_lyric_hand.is_some() { 18.0 } else { 10.0 };
+        super::smooth_approach(&mut self.panel_lyric_scroll, self.panel_lyric_target, speed, dt);
+        self.panel_lyric_scroll = self.panel_lyric_scroll.clamp(0.0, max_scroll);
+        let first = (self.panel_lyric_scroll / row).floor() as usize;
+        let length = self.length();
+        let mut seek = None;
+        // The clip is in window pixels (not shifted like the drawing), and the page's own clip comes back after.
+        let page_clip = ui.clip.replace([area[0] + ui.shift[0], area[1] + ui.shift[1], area[2], area[3]]);
+        for j in first..self.lyrics.len().min(first + (area[3] / row).ceil() as usize + 2) {
+            let ry = area[1] + j as f32 * row - self.panel_lyric_scroll;
+            let rr = [area[0], ry, area[2], row];
+            ui.claim(rr);
+            let hot = ui.hovered(rr);
+            if hot {
+                ui.rect(rr, 10.0 * k, [1.0, 1.0, 1.0, 0.10]);
+            }
+            let sung = now == Some(j);
+            let a = if sung { 1.0 } else if hot { 0.8 } else { 0.5 };
+            let text = self.lyrics[j].1.clone();
+            let size = if sung { 18.0 } else { 15.0 };
+            let [_, th] = ui.measure(fonts, &text, size);
+            ui.text(fonts, &text, area[0] + 12.0 * k, ry + (row - th) / 2.0, size, [1.0, 1.0, 1.0, a], area[2] - 24.0 * k);
+            if hot && ui.pressed {
+                seek = Some(lyric_frac(self.lyrics[j].0, self.lyrics_offset, length));
+            }
+        }
+        ui.clip = page_clip;
+        if let Some(f) = seek {
+            self.seek_to(f);
+            self.panel_lyric_hand = None;
         }
     }
 
@@ -407,7 +720,7 @@ impl App {
             }
             self.lyric_line = now;
         }
-        self.lyric_pos.step(target, dt);
+        self.lyric_pos.step_smooth(target, dt);
         let max_w = sw - 140.0 * k;
         let mid = ah * 0.46;
         let centred = |ui: &mut ui::Ui, fonts: &mut FontSystem, text: &str, y: f32, size: f32, a: f32| -> f32 {
@@ -415,6 +728,7 @@ impl App {
             ui.text(fonts, text, ((sw - w) / 2.0).max(16.0 * k), y, size, [1.0, 1.0, 1.0, a], sw - 32.0 * k);
             h
         };
+        let mut seek_to_line = None;
         if let Some(i) = now {
             let first = i.saturating_sub(2);
             let last = (i + 2).min(self.lyrics.len() - 1);
@@ -438,6 +752,11 @@ impl App {
                 } else {
                     ui.text(fonts, &text, x, y, size, [1.0, 1.0, 1.0, a], max_w);
                 }
+                let hit = [x, y, tw.min(max_w), th];
+                ui.claim(hit);
+                if ui.hovered(hit) && ui.pressed {
+                    seek_to_line = Some(lyric_frac(self.lyrics[j].0, self.lyrics_offset, self.length()));
+                }
                 if j == i && w > 0.5 && self.config.romaji && self.romaji.len() == self.lyrics.len() && !self.romaji[i].is_empty() {
                     let rom = self.romaji[i].clone();
                     centred(ui, fonts, &rom, y + th + 10.0 * k, 22.0, 0.6 * w);
@@ -452,6 +771,9 @@ impl App {
             if self.lyrics.is_empty() {
                 centred(ui, fonts, if ar { "ماكو كلمات متزامنة لهالأغنية" } else { "No synced lyrics for this song" }, mid + 56.0 * k, 16.0, 0.4);
             }
+        }
+        if let Some(f) = seek_to_line {
+            self.seek_to(f);
         }
         // The source button: asks every source the first time, then shows the next one each press.
         let name = match self.lyric_alts.get(self.lyric_alt) {
@@ -482,9 +804,98 @@ fn glow(ui: &mut ui::Ui, fonts: &mut FontSystem, text: &str, x: f32, y: f32, siz
     ui.text(fonts, text, x, y, size, [1.0, 1.0, 1.0, a], max_w);
 }
 
+/// The ✕ on a search-history row. A row that exists in the YouTube account is deleted from it for
+/// good, so the first press only arms it ("Delete?") and the second one deletes; a row kept only on
+/// this computer goes at once. Pressing another row's ✕ moves the arm there. True: delete now.
+fn confirm_forget(armed: &mut Option<String>, text: &str, in_account: bool) -> bool {
+    if !in_account {
+        return true;
+    }
+    let key = text.to_lowercase();
+    if armed.as_deref() == Some(key.as_str()) {
+        *armed = None;
+        return true;
+    }
+    *armed = Some(key);
+    false
+}
+
+/// Combines YouTube Music suggestions/history with local recent searches, deduped case-insensitively.
+/// Returns `(text, is_history, forget_token)` with history entries first.
+fn merge_search_items(suggestions: &[rymplayer::api::Suggestion], local: &[String], query: &str) -> Vec<(String, bool, Option<String>)> {
+    let q = query.trim().to_lowercase();
+    let mut out: Vec<(String, bool, Option<String>)> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut push = |text: String, hist: bool, tok: Option<String>| {
+        let key = text.trim().to_lowercase();
+        if key.is_empty() || seen.iter().any(|s| s == &key) {
+            return;
+        }
+        seen.push(key);
+        out.push((text, hist, tok));
+    };
+    for s in local {
+        if q.is_empty() || s.to_lowercase().contains(&q) {
+            let tok = suggestions.iter().find(|r| r.text.eq_ignore_ascii_case(s)).and_then(|r| r.forget.clone());
+            push(s.clone(), true, tok);
+        }
+    }
+    for s in suggestions {
+        push(s.text.clone(), s.from_history(), s.forget.clone());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::fit_size;
+    use super::{confirm_forget, expanded_layout, fit_size, merge_search_items};
+
+    #[test]
+    fn deleting_an_account_search_needs_a_second_press() {
+        let mut armed = None;
+        // A row that lives only on this computer goes at once.
+        assert!(confirm_forget(&mut armed, "clairo", false));
+        // An account row: the first press only arms it, the second deletes.
+        assert!(!confirm_forget(&mut armed, "Arctic Monkeys", true));
+        assert!(confirm_forget(&mut armed, "arctic monkeys", true));
+        assert_eq!(armed, None);
+        // Arming one row, then pressing another, deletes neither: it moves the arm.
+        assert!(!confirm_forget(&mut armed, "a", true));
+        assert!(!confirm_forget(&mut armed, "b", true));
+        assert!(confirm_forget(&mut armed, "b", true));
+    }
+
+    #[test]
+    fn merge_search_items_dedupes_history_and_suggestions() {
+        let remote = vec![
+            rymplayer::api::Suggestion { text: "Arctic Monkeys".into(), forget: Some("tok1".into()) },
+            rymplayer::api::Suggestion { text: "arctic monkeys 505".into(), forget: None },
+        ];
+        let local = vec!["arctic monkeys".into(), "Clairo".into()];
+        let items = merge_search_items(&remote, &local, "");
+        assert_eq!(items.len(), 3);
+        // Local history merges forget token from remote without duplicating.
+        assert_eq!(items[0], ("arctic monkeys".into(), true, Some("tok1".into())));
+        assert_eq!(items[1], ("Clairo".into(), true, None));
+        assert_eq!(items[2], ("arctic monkeys 505".into(), false, None));
+    }
+
+    #[test]
+    fn expanded_layout_fits_without_overlap_across_sizes() {
+        for (sw, sh) in [(800.0, 500.0), (1100.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
+            for ar in [false, true] {
+                let y0 = 94.0;
+                let exp_h = sh - 24.0 - y0;
+                let lay = expanded_layout(sw, y0, exp_h, 1.0, ar);
+                let seek_y = y0 + lay.pic_y + lay.side + 88.0;
+                // Glided bar sits cleanly below the seek bar and above the quick action pills.
+                assert!(lay.bar[1] > seek_y + 20.0, "bar overlaps seek on {sw}x{sh}");
+                assert!(lay.bar[1] + lay.bar[3] <= sh - 20.0, "bar overflows bottom on {sw}x{sh}");
+                assert!(lay.bar[0] >= 0.0 && lay.bar[0] + lay.bar[2] <= sw, "bar overflows width on {sw}x{sh}");
+                assert!(lay.bar[2] >= 324.0, "bar too narrow for 6 controls on {sw}x{sh}");
+            }
+        }
+    }
 
     #[test]
     fn lyrics_fit_the_room() {
