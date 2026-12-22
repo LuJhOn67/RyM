@@ -460,8 +460,9 @@ struct App {
     skip_segments: rymplayer::sponsorblock::Segments,
     /// Last.fm scrobble tracking for the current song: (started_unix_secs, already_scrobbled).
     scrobble_state: (u64, bool),
-    /// When the listening time was last written to RyM's stats file.
+    /// When the listening time was last written to RyM's stats file, and last accounted tick.
     last_flush: Instant,
+    listen_at: Instant,
     /// The song now chosen was already counted as a play (pause and resume while it loads must not count it again).
     counted: bool,
     /// Liquid glass's capsules, in pixels: the top one, the bottom one, the sliding tab.
@@ -711,9 +712,6 @@ enum Shelf {
 
 impl Shelf {
     const ALL: [Shelf; 6] = [Shelf::Recent, Shelf::Liked, Shelf::Home, Shelf::Mine, Shelf::Downloads, Shelf::AiPicks];
-    fn name(self) -> &'static str {
-        self.label(true)
-    }
     fn label(self, ar: bool) -> &'static str {
         match (self, ar) {
             (Shelf::Recent, true) => "آخر ما سمعت",
@@ -1156,7 +1154,9 @@ impl App {
         } else {
             self.liked_tracks.retain(|t| t.video_id != track.video_id);
         }
-        rymplayer::likes::save(&self.liked_tracks, &self.likes);
+        let liked_snap = self.liked_tracks.clone();
+        let likes_snap = self.likes.clone();
+        self.rt.spawn_blocking(move || rymplayer::likes::save(&liked_snap, &likes_snap));
         self.toast(match (liked, self.config.arabic) { (true, true) => format!("انضاف للمعجبة ♥ {}", track.title), (false, true) => format!("انشال من المعجبة: {}", track.title), (true, false) => format!("Added to liked ♥ {}", track.title), (false, false) => format!("Removed from liked: {}", track.title) });
         if rymplayer::is_youtube(&track.video_id) && rymplayer::secret::has_cookie() {
             let vid = track.video_id;
@@ -1219,8 +1219,10 @@ impl App {
 
     /// Opens an album's tracks page.
     fn open_album(&mut self, title: String, album_id: String) {
+        let ar = self.config.arabic;
         self.page = Page::Songs;
-        self.toast(if self.config.arabic { format!("جاي يفتح الألبوم: {title}…") } else { format!("Opening album: {title}…") });
+        self.toast(if ar { format!("جاي يفتح الألبوم: {title}…") } else { format!("Opening album: {title}…") });
+        let header = if ar { format!("الألبوم: {title}") } else { format!("Album: {title}") };
         self.ask(async move {
             let res = async {
                 let api = match signed().await {
@@ -1230,18 +1232,20 @@ impl App {
                 api.album_tracks(album_id).await
             }
             .await;
-            Got::Page(format!("الألبوم: {title}"), res)
+            Got::Page(header, res)
         });
     }
 
     /// Opens a playlist or mix link from a row (Home feed / Artist albums / Playlists).
     fn open_link(&mut self, title: String, link: rymplayer::api::Link) {
         use rymplayer::api::Link;
+        let ar = self.config.arabic;
         match link {
             Link::Album(id) => self.open_album(title, id),
             Link::Playlist(id) => {
                 self.page = Page::Songs;
-                self.toast(if self.config.arabic { format!("جاي يفتح القائمة: {title}…") } else { format!("Opening playlist: {title}…") });
+                self.toast(if ar { format!("جاي يفتح القائمة: {title}…") } else { format!("Opening playlist: {title}…") });
+                let header = if ar { format!("القائمة: {title}") } else { format!("Playlist: {title}") };
                 self.ask(async move {
                     let res = async {
                         let api = match signed().await {
@@ -1251,12 +1255,13 @@ impl App {
                         api.playlist_tracks(id).await
                     }
                     .await;
-                    Got::Page(format!("القائمة: {title}"), res)
+                    Got::Page(header, res)
                 });
             }
             Link::Mix(id) => {
                 self.page = Page::Songs;
-                self.toast(if self.config.arabic { format!("جاي يفتح المكس: {title}…") } else { format!("Opening mix: {title}…") });
+                self.toast(if ar { format!("جاي يفتح المكس: {title}…") } else { format!("Opening mix: {title}…") });
+                let header = if ar { format!("مكس: {title}") } else { format!("Mix: {title}") };
                 self.ask(async move {
                     let res = async {
                         let api = match signed().await {
@@ -1266,7 +1271,7 @@ impl App {
                         api.mix_tracks(id).await
                     }
                     .await;
-                    Got::Page(format!("مكس: {title}"), res)
+                    Got::Page(header, res)
                 });
             }
         }
@@ -1305,12 +1310,14 @@ impl App {
             self.toast(msg);
             return;
         }
+        let ar = self.config.arabic;
         let title = track.title.clone();
         let url = rymplayer::video::watch_url(&track.video_id);
-        self.toast(if self.config.arabic { format!("جاي ينزّل الفيديو: {title}…") } else { format!("Downloading video: {title}…") });
+        self.toast(if ar { format!("جاي ينزّل الفيديو: {title}…") } else { format!("Downloading video: {title}…") });
+        let label = if ar { format!("فيديو: {title}") } else { format!("Video: {title}") };
         self.ask(async move {
             let res = rymplayer::video::download(&url, true).await;
-            Got::Downloaded(format!("فيديو: {title}"), res)
+            Got::Downloaded(label, res)
         });
     }
 
@@ -1978,7 +1985,13 @@ impl App {
                 })
             }
             Shelf::AiPicks => {
-                self.toast(if self.config.arabic { "جاي يجيب اختيارات الذكاء الاصطناعي…" } else { "Getting AI picks…" });
+                let ar = self.config.arabic;
+                self.toast(if ar { "جاي يجيب اختيارات الذكاء الاصطناعي…" } else { "Getting AI picks…" });
+                let empty_msg = if ar {
+                    "ماكو اختيارات AI بعد (فعّل RyM AI من إعدادات RyM أو اسمع كم أغنية)"
+                } else {
+                    "No AI picks yet (enable RyM AI in Settings or play a few songs)"
+                };
                 self.ask(async move {
                     let res = async {
                         let api = match signed().await {
@@ -1987,7 +2000,7 @@ impl App {
                         };
                         let picks = rymplayer::ai::picks(api).await;
                         if picks.is_empty() {
-                            anyhow::bail!("ماكو اختيارات AI بعد (فعّل RyM AI من إعدادات RyM أو اسمع كم أغنية)")
+                            anyhow::bail!("{empty_msg}")
                         }
                         Ok(picks)
                     }
@@ -2358,13 +2371,20 @@ impl App {
     }
 
     /// Asks for the next frame while something is `moving` or it rains; rain alone sets a slower pace.
+    /// Schedules `self.due` instead of posting an immediate redundant `WM_PAINT` before `last + gap`.
     fn next_frame(&mut self, moving: bool) {
         let Some(g) = &self.gpu else { return };
         let raining = rains(self.rain_on, self.style, self.rain_amount, self.drops.wet()) && g.window.is_minimized() != Some(true);
         // A held button (a drag) counts as movement too.
         self.rain_only = raining && !moving && !self.ui.as_ref().is_some_and(|u| u.down);
         if moving || raining {
-            g.window.request_redraw();
+            let gap = frame_gap(self.gap, self.rain_only, g.window.has_focus());
+            let target = self.last + gap;
+            if self.bench.is_some() || Instant::now() >= target {
+                g.window.request_redraw();
+            } else {
+                self.due = Some(target);
+            }
         }
     }
 
@@ -3767,7 +3787,9 @@ impl App {
 
     /// Play or pause.
     fn toggle(&mut self) {
+        self.tick_listened();
         self.playing = !self.playing;
+        self.listen_at = Instant::now();
         self.play_pop = Spring { x: 1.0, v: 5.0 };
         self.title();
         match &self.audio {
@@ -4150,7 +4172,7 @@ fn build_a11y_tree(
     for (i, s) in Shelf::ALL.iter().enumerate() {
         let id = NodeId(a11y::SHELF_BASE + i as u64);
         let mut n = Node::new(Role::Button);
-        n.set_label(s.name());
+        n.set_label(s.label(ar));
         n.set_selected(page == Page::Songs && shelf == *s);
         n.add_action(Action::Click);
         nodes.push((id, n));
@@ -4159,7 +4181,7 @@ fn build_a11y_tree(
 
     // Search box.
     let mut search = Node::new(Role::TextInput);
-    search.set_label("ابحث بيوتيوب ميوزك");
+    search.set_label(if ar { "ابحث بيوتيوب ميوزك" } else { "Search YouTube Music" });
     search.set_value(query);
     search.add_action(Action::Focus);
     search.add_action(Action::Click);
@@ -4174,9 +4196,9 @@ fn build_a11y_tree(
     root_children.push(a11y::NOW);
 
     for (id, label) in [
-        (a11y::PREV, "السابق"),
-        (a11y::PLAY, if playing { "إيقاف مؤقت" } else { "تشغيل" }),
-        (a11y::NEXT, "التالي"),
+        (a11y::PREV, if ar { "السابق" } else { "Previous" }),
+        (a11y::PLAY, match (playing, ar) { (true, true) => "إيقاف مؤقت", (false, true) => "تشغيل", (true, false) => "Pause", (false, false) => "Play" }),
+        (a11y::NEXT, if ar { "التالي" } else { "Next" }),
     ] {
         let mut btn = Node::new(Role::Button);
         btn.set_label(label);
@@ -4216,7 +4238,7 @@ fn build_a11y_tree(
             let id = NodeId(a11y::QUEUE_BASE + j as u64);
             let mut item = Node::new(Role::ListItem);
             item.set_label(name.as_str());
-            item.set_description("اضغط حتى تشيلها من الانتظار");
+            item.set_description(if ar { "اضغط حتى تشيلها من الانتظار" } else { "Click to remove from queue" });
             item.add_action(Action::Click);
             nodes.push((id, item));
             root_children.push(id);
@@ -4714,8 +4736,12 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn new_events(&mut self, _: &ActiveEventLoop, cause: winit::event::StartCause) {
-        if let (winit::event::StartCause::ResumeTimeReached { .. }, Some(g)) = (cause, &self.gpu) {
-            g.window.request_redraw();
+        if let winit::event::StartCause::ResumeTimeReached { .. } = cause {
+            // Keep tracking listening time even while minimized (when Windows pauses WM_PAINT).
+            self.tick_listened();
+            if let Some(g) = &self.gpu {
+                g.window.request_redraw();
+            }
         }
     }
 }
@@ -4724,6 +4750,19 @@ impl App {
     /// While a song plays, the next time the window looks different: the progress line moves
     /// a pixel, or the next lyrics line starts. Between a 20th of a second and one second, so
     /// a laptop isn't woken ten times a second for nothing.
+    /// Records elapsed listening time since the previous tick; safe to call both from `draw()`
+    /// and from `ResumeTimeReached` so minimized playback never drops listening stats.
+    fn tick_listened(&mut self) {
+        let elapsed = self.listen_at.elapsed().as_secs_f32();
+        self.listen_at = Instant::now();
+        if self.playing
+            && self.audio.as_ref().is_some_and(|a| a.is_loaded())
+            && let Some(t) = self.tracks.get(self.song)
+        {
+            rymplayer::stats::listened(t, home::listened_ms(elapsed, true));
+        }
+    }
+
     fn next_change(&self) -> std::time::Duration {
         let width = self.gpu.as_ref().map_or(1000.0, |g| self.progress_width(g)).max(1.0);
         let pixel = self.length() / width;
@@ -5015,7 +5054,7 @@ impl App {
                     self.toast(why);
                 }
                 Got::Radio(title, Ok(list)) if !list.is_empty() => {
-                    self.view_title = Some(format!("راديو: {title}"));
+                    self.view_title = Some(if self.config.arabic { format!("راديو: {title}") } else { format!("Radio: {title}") });
                     self.playlists.clear();
                     self.queue.clear();
                     self.reset_scroll();
@@ -5026,7 +5065,8 @@ impl App {
                     self.toast(if self.config.arabic { format!("اشتغل الراديو 📻 ({} أغنية)", self.tracks.len()) } else { format!("Radio started 📻 ({} songs)", self.tracks.len()) });
                 }
                 Got::Radio(_, r) => {
-                    let why = r.err().map_or("ما لقينا أغاني مشابهة".to_string(), |e| e.to_string());
+                    let fallback = if self.config.arabic { "ما لقينا أغاني مشابهة" } else { "No similar songs found" };
+                    let why = r.err().map_or(fallback.to_string(), |e| e.to_string());
                     self.toast(why);
                 }
                 Got::Downloaded(title, Ok(_)) => self.toast(if self.config.arabic { format!("انحفظت بالأوفلاين ✓ {title}") } else { format!("Saved offline ✓ {title}") }),
@@ -5046,7 +5086,8 @@ impl App {
                 Got::List(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "فاضية" } else { "Empty" }).to_string(), |e| e.to_string()))),
                 Got::Playlists(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "ماكو قوائم" } else { "No playlists" }).to_string(), |e| e.to_string()))),
                 Got::Found(r) => {
-                    let why = r.err().map_or("ماكو نتائج".to_string(), |e| e.to_string());
+                    let fallback = if self.config.arabic { "ماكو نتائج" } else { "No results" };
+                    let why = r.err().map_or(fallback.to_string(), |e| e.to_string());
                     self.show(&format!("{why}\n{PANEL}"));
                 }
                 _ => {}
@@ -5067,10 +5108,6 @@ impl App {
                     let msg = if self.config.arabic { "تخطّى مقطع غير موسيقي (SponsorBlock)" } else { "Skipped non-music segment (SponsorBlock)" };
                     self.status = Some((msg.to_string(), Instant::now()));
                 }
-                // The time heard, added to RyM's stats (at most a second per frame, none while paused).
-                if let Some(t) = self.tracks.get(self.song) {
-                    rymplayer::stats::listened(t, home::listened_ms(real, self.playing));
-                }
                 if a.finished() {
                     self.advance_on_end();
                 } else if self.playing && self.session_at.elapsed().as_secs() >= 20 {
@@ -5085,6 +5122,8 @@ impl App {
             }
             _ => {}
         }
+        // The time heard, added to RyM's stats (tracked with its own clock so minimized playback never drops time).
+        self.tick_listened();
         if self.last_flush.elapsed().as_secs() >= 30 {
             self.last_flush = Instant::now();
             self.rt.spawn_blocking(rymplayer::stats::flush);
@@ -5599,6 +5638,7 @@ fn main() {
         skip_segments: Default::default(),
         scrobble_state: (0, false),
         last_flush: Instant::now(),
+        listen_at: Instant::now(),
         counted: false,
         pills: [[0.0; 4]; 3],
         tab_x: Spring::default(),
@@ -5820,8 +5860,8 @@ mod tests {
 
     #[test]
     fn reads_theme_lines() {
-        let got: Vec<_> = super::theme_values("\u{feff}style = \"solid\"\n# a comment\nstyle = \"frosted\" # after\nblur=12\nnonsense\n").collect();
-        assert_eq!(got, [("style", "solid"), ("style", "frosted"), ("blur", "12")]);
+        let got: Vec<_> = super::theme_values("\u{feff}style = \"solid\"\n# a comment\nstyle = \"frosted\" # after\nblur=12\nwindow_width = 1280\nwindow_height = 800\nlight_mode = true\nrain_on = true\nnonsense\n").collect();
+        assert_eq!(got, [("style", "solid"), ("style", "frosted"), ("blur", "12"), ("window_width", "1280"), ("window_height", "800"), ("light_mode", "true"), ("rain_on", "true")]);
     }
 
     #[test]
@@ -5870,6 +5910,10 @@ mod tests {
         assert!(tree.nodes.iter().any(|(id, n)| *id == super::a11y::ROOT && n.label() == Some("RyM Engine")));
         assert!(tree.nodes.iter().any(|(id, n)| *id == super::a11y::PLAY && n.label() == Some("إيقاف مؤقت")));
         assert!(tree.nodes.iter().any(|(id, n)| *id == super::a11y::SEARCH && n.value() == Some("فيروز")));
+
+        let en = super::build_a11y_tree(super::Page::Songs, super::Shelf::Recent, false, "", "", &songs, false, None, &[], &[], &[], 0, false);
+        assert!(en.nodes.iter().any(|(id, n)| *id == super::a11y::PLAY && n.label() == Some("Play")));
+        assert!(en.nodes.iter().any(|(id, n)| *id == super::a11y::SEARCH && n.label() == Some("Search YouTube Music")));
     }
 
     #[test]

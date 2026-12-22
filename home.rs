@@ -33,9 +33,10 @@ pub fn cards_that_fit(width: f32, card: f32, gap: f32) -> usize {
     (((width + gap) / (card + gap)).floor() as usize).max(1)
 }
 
-/// Listening time to record for one frame of `real_secs`: nothing while paused, at most 1000.
+/// Listening time to record for an interval of `real_secs`: nothing while paused, capped at 60 s
+/// so minimized playback doesn't lose minutes while laptop sleep spikes stay bounded.
 pub fn listened_ms(real_secs: f32, playing: bool) -> u64 {
-    if playing { ((real_secs * 1000.0).round() as u64).min(1000) } else { 0 }
+    if playing { ((real_secs * 1000.0).round() as u64).min(60_000) } else { 0 }
 }
 
 /// What comes next, as positions in a list of `len` songs: the song playing, the queue in its
@@ -212,7 +213,8 @@ mod tests {
     #[test]
     fn listened_ms_is_capped_and_paused_is_zero() {
         assert_eq!(listened_ms(0.016, true), 16);
-        assert_eq!(listened_ms(5.0, true), 1000);
+        assert_eq!(listened_ms(5.0, true), 5000);
+        assert_eq!(listened_ms(120.0, true), 60_000);
         assert_eq!(listened_ms(0.5, false), 0);
     }
 

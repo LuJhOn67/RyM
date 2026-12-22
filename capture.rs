@@ -112,7 +112,7 @@ impl Capture {
                 }
             })
             .map_err(|e| e.to_string())?;
-        match rx.recv_timeout(Duration::from_secs(5)) {
+        match rx.recv_timeout(Duration::from_millis(800)) {
             Ok(Ok(started)) => Ok(Capture { stop, published, total, window, restart, join: Some(join), handles: started.handles, size: started.size, origin: started.origin }),
             Ok(Err(e)) => {
                 let _ = join.join();
@@ -120,7 +120,7 @@ impl Capture {
             }
             Err(_) => {
                 stop.store(true, Ordering::Relaxed);
-                Err("capture did not start in 5 s".into())
+                Err("capture did not start in 0.8 s".into())
             }
         }
     }
