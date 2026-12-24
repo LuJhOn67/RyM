@@ -486,6 +486,16 @@ struct App {
     /// A reset date being typed, and the button waiting for its second press.
     reset_date_text: String,
     autoeq_text: String,
+    /// The focus timer, and the rain as it was before it.
+    focus: rymplayer::player_core::Focus,
+    focus_rain: Option<bool>,
+    /// The sound's device, when it was last looked at, and whether headphones just came.
+    output: rymplayer::player_core::OutputWatch,
+    looked: Instant,
+    phones_ask: bool,
+    /// The VLC this window started, and whether VLC is on this computer.
+    vlc: Option<std::process::Child>,
+    has_vlc: bool,
     /// The shortcut being set in Settings, and whether their list is open.
     binding: Option<&'static str>,
     show_keys: bool,
@@ -846,6 +856,10 @@ enum Got {
     Icon(String, Option<image::RgbaImage>),
     /// A music folder picked in the settings.
     Folder(String),
+    /// The calm music the focus timer asked for.
+    FocusSongs(anyhow::Result<Vec<Track>>),
+    /// The link VLC plays the song from.
+    InVlc(u64, anyhow::Result<(String, Vec<(String, String)>)>),
     /// AutoEq's answer: the headphones' name and their correction.
     AutoEq(anyhow::Result<(String, [f32; 5])>),
     /// The server asked (provider, address), and its models for the model button (or why not).
@@ -1028,7 +1042,11 @@ impl App {
         let size = self.gpu.as_ref().map_or((544, 544), |g| (g.bg_size[0] as u32, g.bg_size[1] as u32));
         self.loading = true;
         self.loading_since = Instant::now();
-        let follow = std::mem::take(&mut self.follow_on) && (self.config.automix || self.config.crossfade > 0 || self.config.gapless);
+        let in_vlc = self.config.play_in_vlc && self.has_vlc && !rymplayer::local::is_local(&t.video_id);
+        if !in_vlc {
+            rymplayer::vlc::stop(&mut self.vlc);
+        }
+        let follow = std::mem::take(&mut self.follow_on) && !in_vlc && (self.config.automix || self.config.crossfade > 0 || self.config.gapless);
         self.follow_ticket = if follow { i } else { 0 };
         if !follow && let Some(a) = &mut self.audio {
             a.stop();
@@ -1088,7 +1106,11 @@ impl App {
             let _ = lyrics_tx.send(Got::Lyrics(i, synced, rom));
         });
         self.rt.spawn(async move {
-            let _ = tx.send(Got::Song(i, rymplayer::stream::open_track(t).await));
+            let _ = tx.send(if in_vlc {
+                Got::InVlc(i, rymplayer::stream::link(&t.video_id).await)
+            } else {
+                Got::Song(i, rymplayer::stream::open_track(t).await)
+            });
         });
     }
 
@@ -2235,6 +2257,8 @@ impl App {
                 self.status = None;
             }
         }
+
+        self.phones_card(&mut ui, fonts, sw, sh, k);
 
         // Popup context menu on top of everything.
         let mut menu_act = None;
@@ -3999,6 +4023,8 @@ impl App {
 
     /// What is kept for next time: the window's size, the theme, the stats and the session.
     fn save_on_exit(&mut self) {
+        // The focus timer's rain isn't the user's choice: not saved.
+        self.end_focus_look();
         // Not maximized, full screen or minimized: those aren't the user's size, and a minimized window reads 0 x 0.
         // Closed from the mini player, it is the size from before it that counts.
         if self.mini_mode {
@@ -4799,6 +4825,7 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         let alarm = self.check_alarm();
+        let background = self.background();
         use winit::event_loop::ControlFlow;
         let tick = if self.loading {
             Some(Instant::now() + std::time::Duration::from_millis(100))
@@ -4807,7 +4834,7 @@ impl ApplicationHandler<UserEvent> for App {
         };
         let toast_end = self.status.as_ref().map(|(_, t)| *t + std::time::Duration::from_millis(3600));
         self.draw_at = [self.due, tick, toast_end, self.sleep_until, self.capture_retry_at.filter(|t| *t > Instant::now()), #[cfg(windows)] self.capture_starting.as_ref().map(|(s, _)| s.deadline()).filter(|t| *t > Instant::now())].into_iter().flatten().min();
-        let soonest = [self.draw_at, alarm].into_iter().flatten().min();
+        let soonest = [self.draw_at, alarm, background].into_iter().flatten().min();
         el.set_control_flow(match soonest {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,
@@ -5075,6 +5102,9 @@ impl App {
                 Got::Said(msg) => self.toast(msg),
                 Got::Icon(path, img) => self.icon_picked(path, img),
                 Got::Folder(dir) => self.folder_picked(dir),
+                Got::FocusSongs(Ok(list)) if self.focus.on() && !list.is_empty() => self.play_from(list, 0),
+                Got::FocusSongs(_) => {}
+                Got::InVlc(t, link) if t == self.ticket => self.vlc_ready(link),
                 Got::AutoEq(found) => self.autoeq_found(found),
                 Got::Taste(answer, fixing) => self.taste_answered(answer, fixing),
                 Got::AiModels(server, models) => self.ai_models_arrived(server, models),
@@ -5805,6 +5835,13 @@ fn main() {
         ai: Default::default(),
         reset_date_text: String::new(),
         autoeq_text: String::new(),
+        focus: Default::default(),
+        focus_rain: None,
+        output: Default::default(),
+        looked: Instant::now(),
+        phones_ask: false,
+        vlc: None,
+        has_vlc: rymplayer::vlc::find().is_some(),
         binding: None,
         show_keys: false,
         link_text: String::new(),

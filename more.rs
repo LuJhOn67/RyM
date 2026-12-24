@@ -1,6 +1,19 @@
-//! More of RyM's settings: a download from a link, the lyrics' size, less motion and the
-//! performance monitor.
+//! More of RyM's settings: a download from a link, the lyrics' size, less motion, the
+//! performance monitor, VLC, the focus timer and the question headphones bring.
 use super::*;
+use rymplayer::player_core::{self as core, FocusPart};
+use std::time::Duration;
+
+/// How often the sound's device is looked at, for the headphones question.
+const LOOK: Duration = Duration::from_secs(3);
+
+/// When to wake with nothing on screen moving: the next look at the sound's device (while asked
+/// for), and the end of the focus timer's part.
+fn next_wake(now: Instant, look: bool, looked: Instant, focus_left: Option<Duration>) -> Option<Instant> {
+    let device = look.then(|| (looked + LOOK).max(now));
+    let focus = focus_left.map(|l| now + l);
+    [device, focus].into_iter().flatten().min()
+}
 
 /// The frames of the last second, for the performance monitor. An idle window draws none, so
 /// the numbers are those of the last time something moved.
@@ -35,6 +48,132 @@ impl Perf {
 }
 
 impl App {
+    /// RyM's focus timer: 25 minutes of Lo-Fi with rain on the glass, then 5 softer ones.
+    fn toggle_focus(&mut self) {
+        let on = self.focus.toggle(Instant::now()).is_some();
+        self.focus_level();
+        if on {
+            // The rain as it was, to put back when the timer stops.
+            self.focus_rain = Some(self.rain_on);
+            self.rain_on = true;
+            let msg = self.tr("تركيز: 25 دقيقة موسيقى هادية، بعدها 5 دقايق راحة", "Focus: 25 minutes of calm music, then a 5-minute break");
+            self.toast(msg);
+            self.ask(async { Got::FocusSongs(async { rymplayer::api::Api::guest().await?.search(core::FOCUS_SEARCH.to_string()).await }.await) });
+        } else {
+            self.end_focus_look();
+            let msg = self.tr("توقف مؤقت التركيز", "Focus timer stopped");
+            self.toast(msg);
+        }
+    }
+
+    pub(super) fn end_focus_look(&mut self) {
+        if let Some(rain) = self.focus_rain.take() {
+            self.rain_on = rain;
+        }
+    }
+
+    fn focus_level(&self) {
+        if let Some(a) = &self.audio {
+            a.set_fade(self.focus.level());
+        }
+    }
+
+    /// The focus timer's next part and the sound's device; returns when to look again.
+    pub(super) fn background(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        if let Some(part) = self.focus.tick(now) {
+            self.focus_level();
+            let msg = match part {
+                FocusPart::Work => self.tr("رجعنا للتركيز", "Back to focus"),
+                FocusPart::Break => self.tr("راحة 5 دقايق", "A 5-minute break"),
+            };
+            self.toast(msg);
+            self.redraw();
+        }
+        if self.config.headphones_prompt && now >= self.looked + LOOK {
+            self.looked = now;
+            let device = rymplayer::audio::output_name();
+            if self.output.moved(device.as_deref(), self.playing, now) {
+                self.phones_ask = true;
+                self.redraw();
+            }
+        }
+        next_wake(now, self.config.headphones_prompt, self.looked, self.focus.left(now).map(|l| l.1))
+    }
+
+    fn redraw(&self) {
+        if let Some(g) = &self.gpu {
+            g.window.request_redraw();
+        }
+    }
+
+    /// Headphones connected with nothing playing: the last songs, or a Road Radio mix.
+    pub(super) fn phones_card(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sw: f32, sh: f32, k: f32) {
+        if !self.phones_ask {
+            return;
+        }
+        if self.playing {
+            self.phones_ask = false;
+            return;
+        }
+        ui.layer = ui::OVER;
+        let text = self.tr("ربطت سماعات. تكمل أغانيك، لو راديو للطريق؟", "Headphones connected. Go on with your songs, or a Road Radio mix?");
+        let labels = [self.tr("كمل أغانيي", "My songs"), "Road Radio", self.tr("لا", "No")];
+        let buttons: f32 = labels.iter().map(|l| ui.measure(fonts, l, 14.0)[0] + 32.0 * k).sum();
+        let w = (ui.measure(fonts, text, 15.0)[0] + 32.0 * k).max(buttons + 24.0 * k).min(sw - 16.0 * k);
+        let r = [(sw - w) / 2.0, (sh - 190.0 * k).max(0.0), w, 92.0 * k];
+        ui.claim(r);
+        ui.rect(r, 16.0 * k, [0.08, 0.08, 0.11, 0.94]);
+        ui.border(r, 16.0 * k, 1.0 * k, [1.0, 1.0, 1.0, 0.2]);
+        ui.text(fonts, text, r[0] + 16.0 * k, r[1] + 14.0 * k, 15.0, [1.0; 4], w - 32.0 * k);
+        match super::extras::button_row(ui, fonts, r[0] + 16.0 * k, r[1] + 46.0 * k, k, &labels) {
+            Some(0) => {
+                self.phones_ask = false;
+                self.toggle();
+            }
+            Some(1) => {
+                self.phones_ask = false;
+                self.road_radio();
+            }
+            Some(_) => self.phones_ask = false,
+            None => {}
+        }
+    }
+
+    /// A radio from one of your top songs (RaM points); a road-trip song without any.
+    fn road_radio(&mut self) {
+        let top = rymplayer::ram_points::top_tracks(10);
+        if top.is_empty() {
+            self.ask(async { Got::Found(async { rymplayer::api::Api::guest().await?.search("road trip songs".to_string()).await }.await) });
+        } else {
+            let t = top[rymplayer::updates::now() as usize % top.len()].clone();
+            self.start_radio(t, false);
+        }
+    }
+
+    /// Hands the song to VLC in place of this player, as RyM's "Play songs in VLC" does.
+    pub(super) fn vlc_ready(&mut self, link: anyhow::Result<(String, Vec<(String, String)>)>) {
+        self.loading = false;
+        self.playing = false;
+        let Some(t) = self.tracks.get(self.song) else { return };
+        let title = format!("{} - {}", t.artist, t.title);
+        let msg = match (link, rymplayer::vlc::find()) {
+            (Ok((url, headers)), Some(exe)) => {
+                rymplayer::vlc::stop(&mut self.vlc);
+                match rymplayer::vlc::play(&exe, &url, &headers, &title) {
+                    Ok(child) => {
+                        self.vlc = Some(child);
+                        self.tr("تشتغل بـ VLC", "Playing in VLC").to_string()
+                    }
+                    Err(e) => format!("VLC: {e}"),
+                }
+            }
+            (Err(e), _) => format!("VLC: {e}"),
+            (_, None) => self.tr("VLC مو منصّب", "VLC isn't installed").to_string(),
+        };
+        self.toast(msg);
+    }
+
     /// Saves a link's video, or only its sound, with yt-dlp, as RyM's Video plugin does.
     fn download_link(&mut self, video: bool) {
         let link = self.link_text.trim().to_string();
@@ -83,6 +222,29 @@ impl App {
             }
             _ => {}
         }
+        y += 40.0 * k;
+        let focus = match self.focus.left(Instant::now()) {
+            Some((_, left)) => format!("{}: {}", self.tr("مؤقت التركيز", "Focus timer"), core::mm_ss(left)),
+            None => format!("{}: {}", self.tr("مؤقت التركيز", "Focus timer"), on(false, ar)),
+        };
+        let phones = format!("{}: {}", self.tr("اسأل من أربط سماعات", "Ask when headphones connect"), on(self.config.headphones_prompt, ar));
+        let vlc = format!("{}: {}", self.tr("شغل الأغاني بـ VLC", "Play songs in VLC"), on(self.config.play_in_vlc, ar));
+        let labels: &[&str] = if self.has_vlc { &[&focus, &phones, &vlc] } else { &[&focus, &phones] };
+        match super::extras::button_row(ui, fonts, x, y, k, labels) {
+            Some(0) => self.toggle_focus(),
+            Some(1) => {
+                self.config.headphones_prompt = !self.config.headphones_prompt;
+                self.save_config();
+            }
+            Some(2) => {
+                self.config.play_in_vlc = !self.config.play_in_vlc;
+                if !self.config.play_in_vlc {
+                    rymplayer::vlc::stop(&mut self.vlc);
+                }
+                self.save_config();
+            }
+            _ => {}
+        }
         y += 44.0 * k;
         y = self.key_rows(ui, fonts, x, y, k);
 
@@ -104,6 +266,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn waking_is_for_the_device_and_the_focus_part() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        assert_eq!(super::next_wake(t, false, t, None), None, "nothing asked for: sleep");
+        assert_eq!(super::next_wake(t, true, t, None), Some(t + s(3)));
+        assert_eq!(super::next_wake(t + s(10), true, t, None), Some(t + s(10)), "overdue: now");
+        assert_eq!(super::next_wake(t, false, t, Some(s(60))), Some(t + s(60)));
+        assert_eq!(super::next_wake(t, true, t, Some(s(60))), Some(t + s(3)));
+    }
 
     #[test]
     fn a_seconds_frames_give_the_rate_and_their_cost() {
