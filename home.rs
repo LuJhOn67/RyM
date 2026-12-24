@@ -65,7 +65,8 @@ pub fn local_hour() -> u32 {
 pub struct HomeData {
     /// The last 7 days, oldest first: the day and the milliseconds listened.
     pub week: Vec<(String, u64)>,
-    pub plays: u32,
+    /// Different songs played in those days. RyM keeps 300 recent songs: that is the most seen.
+    pub songs: usize,
     pub recap: rymplayer::stats::Recap,
     pub year: rymplayer::stats::Year,
     /// Recently played.
@@ -79,12 +80,19 @@ pub fn parse_picks(text: &str) -> Vec<Track> {
     serde_json::from_str::<(u64, Vec<Track>)>(text).map(|kept| kept.1).unwrap_or_default()
 }
 
+/// How many of the songs last played at these times fall on `first_day` or after it.
+fn songs_since(first_day: &str, last_played: impl Iterator<Item = u64>) -> usize {
+    last_played.filter(|&at| rymplayer::stats::day_of(at).as_str() >= first_day).count()
+}
+
 /// Reads everything from RyM's files: slow, run it off the window's thread.
 pub fn load() -> HomeData {
-    let (week, plays) = rymplayer::stats::week();
+    // (RyM's second number is every play ever counted, not the week's: not shown.)
+    let (week, _) = rymplayer::stats::week();
+    let songs = week.first().map_or(0, |(first, _)| songs_since(first, rymplayer::recent::load().iter().map(|p| p.last)));
     HomeData {
         week,
-        plays,
+        songs,
         recap: rymplayer::stats::recap(),
         year: rymplayer::stats::wrapped(),
         again: rymplayer::recent::tracks(),
@@ -147,6 +155,15 @@ pub fn rows(h: &HomeData, up_next: &[Track], ar: bool) -> Vec<Row> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_week_counts_only_songs_played_in_its_days() {
+        let day = 86_400;
+        let now = 1_800_000_000;
+        let first = rymplayer::stats::day_of(now - 6 * day);
+        assert_eq!(super::songs_since(&first, [now, now - 3 * day, now - 6 * day, now - 7 * day, now - 30 * day].into_iter()), 3);
+        assert_eq!(super::songs_since(&first, std::iter::empty()), 0);
+    }
+
     use super::*;
 
     fn track(id: &str) -> Track {

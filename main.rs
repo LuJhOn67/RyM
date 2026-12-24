@@ -17,6 +17,7 @@ mod titlebar;
 mod extras;
 mod points;
 mod follow;
+mod aiset;
 
 #[cfg(windows)]
 use rym_engine::capture;
@@ -363,6 +364,8 @@ struct App {
     capture_forced: bool,
     #[cfg(windows)]
     capture: Option<capture::Capture>,
+    /// A capture on its way, and whether it reopens one that was running.
+    capture_starting: Option<(capture::Starting, bool)>,
     /// The capture did not start or fell over: not tried again until the switch is turned off and on.
     capture_failed: bool,
     /// A restart (the monitor changed, e.g. a game set another resolution) failed: try again then,
@@ -463,6 +466,7 @@ struct App {
     taste_text: String,
     taste_fix: String,
     taste_busy: bool,
+    ai: aiset::AiUi,
     /// A reset date being typed, and the button waiting for its second press.
     reset_date_text: String,
     autoeq_text: String,
@@ -534,6 +538,9 @@ const SEARCH_POP: u64 = 4;
 const TASTE_FIELD: u64 = 40;
 const DATE_FIELD: u64 = 41;
 const AUTOEQ_FIELD: u64 = 42;
+const KEY_FIELD: u64 = 43;
+const MODEL_FIELD: u64 = 44;
+const BASE_FIELD: u64 = 45;
 /// The glass as it starts, and what "Reset glass" goes back to.
 const BLUR0: f32 = 6.0;
 const BEND0: f32 = 34.0;
@@ -818,6 +825,12 @@ enum Got {
     Folder(String),
     /// AutoEq's answer: the headphones' name and their correction.
     AutoEq(anyhow::Result<(String, [f32; 5])>),
+    /// The server asked (provider, address), and its models for the model button (or why not).
+    AiModels((String, String), Result<Vec<String>, String>),
+    /// The server asked, and the words of a test or of the search for a model.
+    AiText((String, String), String),
+    /// The song Up next was ordered after, and the order (ids).
+    Ordered(String, Result<Vec<String>, String>),
     /// The AI's answer about your taste (or why not), and whether it was asked to correct it.
     Taste(Result<String, String>, bool),
     Sources(u64, Vec<rymplayer::lyrics::Lyrics>),
@@ -1933,11 +1946,6 @@ impl App {
     fn set_page(&mut self, page: Page) {
         self.page = page;
         self.page_in = Spring { x: 1.0, v: 0.0 };
-        if let Some(ui) = &mut self.ui
-            && matches!(ui.focus, Some(TASTE_FIELD | DATE_FIELD | AUTOEQ_FIELD))
-        {
-            ui.focus = None;
-        }
         // Measured when Settings opens: it reads a folder of thousands of files.
         if page == Page::Settings {
             self.ask(async { Got::Cache(tokio::task::spawn_blocking(rymplayer::stream::cache_size).await.unwrap_or(0), None) });
@@ -1990,7 +1998,7 @@ impl App {
                 let ar = self.config.arabic;
                 self.toast(if ar { "جاي يجيب اختيارات الذكاء الاصطناعي…" } else { "Getting AI picks…" });
                 let empty_msg = if ar {
-                    "ماكو اختيارات AI بعد (فعّل RyM AI من إعدادات RyM أو اسمع كم أغنية)"
+                    "ماكو اختيارات AI بعد (فعّل RyM AI من الإعدادات أو اسمع كم أغنية)"
                 } else {
                     "No AI picks yet (enable RyM AI in Settings or play a few songs)"
                 };
@@ -2000,7 +2008,7 @@ impl App {
                             Ok(a) => a,
                             Err(_) => rymplayer::api::Api::guest().await?,
                         };
-                        let picks = rymplayer::ai::picks(api).await;
+                        let picks = if aiset::ai_settings().is_some() { rymplayer::ai::picks(api).await } else { Vec::new() };
                         if picks.is_empty() {
                             anyhow::bail!("{empty_msg}")
                         }
@@ -2020,6 +2028,9 @@ impl App {
         self.page = page_for_style(self.page, self.style);
         let (Some(mut ui), Some(mut font_system)) = (self.ui.take(), self.fonts.take()) else { return };
         ui.begin(k);
+        if self.page != Page::Settings {
+            self.leave_ai(&mut ui);
+        }
         ui.light = self.is_light_bg();
         // A menu opened by this frame's click (the ••• button) must not be closed by that same click.
         let menu_before = self.menu.is_some();
@@ -2497,7 +2508,7 @@ impl App {
         y += 76.0 * k;
 
         let rows = self.home_rows().0;
-        let (week, plays, year) = self.home.as_ref().map(|h| (h.week.clone(), h.plays, h.year.clone())).unwrap_or_default();
+        let (week, songs, year) = self.home.as_ref().map(|h| (h.week.clone(), h.songs, h.year.clone())).unwrap_or_default();
 
         // This week, and this year.
         let (wcard_w, card_h) = (((cw - gap) * 0.68).floor(), 160.0 * k);
@@ -2515,8 +2526,7 @@ impl App {
                 let (hh, mm) = home::hours_minutes(week_ms);
                 let big = if ar { format!("{hh} س {mm} د") } else { format!("{hh}h {mm}m") };
                 ui.text(fonts, &big, px, py + 26.0 * k, 32.0, rgba(r.primary, 1.0), 200.0 * k);
-                // The plays are RyM's whole count, not only this week's.
-                let total = if ar { format!("{plays} تشغيلة بالمجموع") } else { format!("{plays} plays in total") };
+                let total = if ar { format!("أغانيك هذا الأسبوع: {songs}") } else { format!("Songs this week: {songs}") };
                 ui.text(fonts, &total, px, py + 76.0 * k, 14.0, dim, 200.0 * k);
                 // The seven days as slim vertical bars, the last one (today) in the main colour.
                 let bars = home::week_bars(&week);
@@ -3399,10 +3409,7 @@ impl App {
         if ui.button(fonts, [rx, y, kw, 32.0 * k], kar_lbl) {
             self.toggle_karaoke();
         }
-        y += 42.0 * k;
-        let ai_txt = format!("RyM AI: {}", rymplayer::ai::status());
-        ui.text(fonts, &ai_txt, x, y, 14.0, [1.0, 1.0, 1.0, 0.7], f32::MAX);
-        y += 28.0 * k;
+        y = self.ai_section(ui, fonts, x, y + 48.0 * k, max_x, k);
         let sleep_lbl = match self.sleep_until {
             Some(until) => {
                 let rem = until.saturating_duration_since(Instant::now()).as_secs();
@@ -4746,7 +4753,14 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 self.title();
             }
-            WindowEvent::RedrawRequested => self.draw(),
+            WindowEvent::RedrawRequested => {
+                let t = Instant::now();
+                self.draw();
+                // A frame this long is a freeze the user feels: the trace names it.
+                if t.elapsed().as_millis() >= 500 {
+                    trace(format_args!("slow frame: {:?}, capture {}, starting {}", t.elapsed(), self.capture.is_some(), self.capture_starting.is_some()));
+                }
+            }
             _ => {}
         }
     }
@@ -4768,7 +4782,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.playing.then(|| Instant::now() + self.next_change())
         };
         let toast_end = self.status.as_ref().map(|(_, t)| *t + std::time::Duration::from_millis(3600));
-        self.draw_at = [self.due, tick, toast_end, self.sleep_until, self.capture_retry_at.filter(|t| *t > Instant::now())].into_iter().flatten().min();
+        self.draw_at = [self.due, tick, toast_end, self.sleep_until, self.capture_retry_at.filter(|t| *t > Instant::now()), self.capture_starting.as_ref().map(|(s, _)| s.deadline()).filter(|t| *t > Instant::now())].into_iter().flatten().min();
         let soonest = [self.draw_at, alarm].into_iter().flatten().min();
         el.set_control_flow(match soonest {
             Some(t) => ControlFlow::WaitUntil(t),
@@ -4799,6 +4813,7 @@ impl App {
         {
             rymplayer::stats::listened(t, home::listened_ms(elapsed, true));
         }
+        self.order_up_next();
     }
 
     /// While a song plays, the next time the window looks different: the progress line moves
@@ -4853,23 +4868,44 @@ impl App {
             }
         }
         if !want {
+            // A start still on its way is given up (never waited for).
+            self.capture_starting = None;
             return;
         }
         if self.capture_retry_at.is_some_and(|t| Instant::now() < t) {
             return;
         }
         if self.capture.is_none() {
-            let started = capture::adapter_luid(&g.device)
-                .ok_or_else(|| "not a Direct3D 12 device".to_string())
-                .and_then(|luid| {
-                    let wake = self.wake.clone();
-                    capture::Capture::start(luid, centre, move || {
-                        if let Some(w) = &wake {
-                            let _ = w.send_event(UserEvent::Wake);
+            // Starting takes a moment, and can take seconds (a game holding the screen): the
+            // capture thread is asked on later frames, never waited for.
+            let answer = match &mut self.capture_starting {
+                Some((starting, _)) => match starting.poll() {
+                    Some(answer) => answer,
+                    None => return,
+                },
+                None => {
+                    let begun = capture::adapter_luid(&g.device)
+                        .ok_or_else(|| "not a Direct3D 12 device".to_string())
+                        .and_then(|luid| {
+                            let wake = self.wake.clone();
+                            capture::Capture::start(luid, centre, move || {
+                                if let Some(w) = &wake {
+                                    let _ = w.send_event(UserEvent::Wake);
+                                }
+                            })
+                        });
+                    match begun {
+                        Ok(starting) => {
+                            self.capture_starting = Some((starting, restarting));
+                            return;
                         }
-                    })
-                })
-                .and_then(|c| c.import(&g.device).map(|t| (c, t)));
+                        Err(e) => Err(e),
+                    }
+                }
+            };
+            // A reopen (other monitor) was asked for before the capture was dropped: remembered.
+            let restarting = self.capture_starting.take().map_or(restarting, |(_, r)| r);
+            let started = answer.and_then(|c| c.import(&g.device).map(|t| (c, t)));
             // Left out of its own picture (and of screenshots and recordings, see the toast); if
             // that fails the glass would see itself, so the capture is not used.
             let started = started.and_then(|(c, tex)| match hwnd.map_or(Err("no window handle".to_string()), |h| capture::hide_from_capture(h, true)) {
@@ -5014,6 +5050,9 @@ impl App {
                 Got::Folder(dir) => self.folder_picked(dir),
                 Got::AutoEq(found) => self.autoeq_found(found),
                 Got::Taste(answer, fixing) => self.taste_answered(answer, fixing),
+                Got::AiModels(server, models) => self.ai_models_arrived(server, models),
+                Got::AiText(server, text) => self.ai_said(server, text),
+                Got::Ordered(seed, order) => self.ordered(seed, order),
                 Got::Cache(left, freed) => {
                     self.cache_bytes = left;
                     if let Some(freed) = freed {
@@ -5024,6 +5063,7 @@ impl App {
                     }
                 }
                 Got::ConfigChanged => {
+                    self.ai_changed();
                     let fresh = rymplayer::config::Config::load();
                     apply_settings(&fresh);
                     let new_icon = fresh.gui_icon != self.config.gui_icon;
@@ -5101,7 +5141,10 @@ impl App {
                 // The first result plays, its name on the bar.
                 Got::Found(Ok(found)) if !found.is_empty() => self.play_from(found, 0),
                 Got::List(shelf, _) | Got::Playlists(shelf, _) if shelf != self.shelf => {}
-                Got::List(_, Ok(list)) if !list.is_empty() => {
+                Got::List(shelf, Ok(list)) if !list.is_empty() => {
+                    if shelf == Shelf::Home {
+                        self.learn_kinds(&list);
+                    }
                     // The song playing keeps playing, and stays in the list.
                     self.queue.clear();
                     self.reset_scroll();
@@ -5127,6 +5170,7 @@ impl App {
                 Got::Radio(title, _, Ok(list)) if !list.is_empty() => {
                     self.kb_row = None;
                     self.play_from(list, 0);
+                    self.radio_started();
                     self.view_title = Some(if self.config.arabic { format!("راديو: {title}") } else { format!("Radio: {title}") });
                     self.toast(if self.config.arabic { format!("اشتغل الراديو 📻 ({} أغنية)", self.tracks.len()) } else { format!("Radio started 📻 ({} songs)", self.tracks.len()) });
                 }
@@ -5670,6 +5714,7 @@ fn main() {
         capture_forced: std::env::var_os("RYM_ENGINE_CAPTURE").is_some(),
         #[cfg(windows)]
         capture: None,
+        capture_starting: None,
         capture_failed: false,
         capture_retry_at: None,
         take_screenshot: false,
@@ -5726,6 +5771,7 @@ fn main() {
         taste_text: String::new(),
         taste_fix: String::new(),
         taste_busy: false,
+        ai: Default::default(),
         reset_date_text: String::new(),
         autoeq_text: String::new(),
         reset_asked: None,

@@ -56,7 +56,7 @@ fn is_points_file(text: &str) -> bool {
 }
 
 /// `text` in lines no wider than `max`, broken between words.
-fn wrap(text: &str, max: f32, mut width: impl FnMut(&str) -> f32) -> Vec<String> {
+pub(super) fn wrap(text: &str, max: f32, mut width: impl FnMut(&str) -> f32) -> Vec<String> {
     let mut lines = Vec::new();
     for part in text.lines() {
         // Each line is laid out on its own: one that starts with a Latin name in Arabic text
@@ -186,8 +186,8 @@ impl App {
         if self.taste_busy {
             return;
         }
-        let Some(s) = rymplayer::ai::settings() else {
-            self.taste_text = self.tr("اختار الذكاء الاصطناعي وحط مفتاحه من إعدادات RyM", "Pick an AI and paste its key in RyM's settings").into();
+        let Some(s) = super::aiset::ai_settings() else {
+            self.taste_text = self.why_not().into();
             return;
         };
         self.taste_busy = true;
@@ -383,10 +383,7 @@ impl App {
         } else {
             self.taste_text.clone()
         };
-        for line in wrap(&about, max_x - x, |s| ui.measure(fonts, s, 13.0)[0]) {
-            ui.text(fonts, &line, x, y, 13.0, [1.0, 1.0, 1.0, 0.6], max_x - x);
-            y += 20.0 * k;
-        }
+        y = super::aiset::small_text(ui, fonts, &about, [1.0, 1.0, 1.0, 0.6], x, y, max_x, k);
         y += 8.0 * k;
         let hint = self.tr("صحّحه: مثلاً أقل Metallica وأكثر كاظم", "Correct it: less Metallica, more Kadim");
         let send_w = 90.0 * k;
