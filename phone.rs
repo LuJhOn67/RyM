@@ -48,6 +48,23 @@ fn for_phone(songs: &[Track], current: usize) -> (Vec<&Track>, usize) {
     (kept.into_iter().map(|(_, t)| t).collect(), at)
 }
 
+/// A phone's note is only a claim: its songs' covers are fetched from the music sites and nowhere else.
+fn picture_is_safe(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && ["ytimg.com", "googleusercontent.com", "ggpht.com", "sndcdn.com"]
+            .iter()
+            .any(|site| host.strip_suffix(site).is_some_and(|sub| sub.is_empty() || sub.ends_with('.')))
+}
+
+fn from_phone(mut songs: Vec<Track>) -> Vec<Track> {
+    for t in &mut songs {
+        t.thumb = t.thumb.take().filter(|url| picture_is_safe(url));
+    }
+    songs
+}
+
 /// What a remote's word does here.
 #[derive(Debug, PartialEq)]
 enum Act {
@@ -147,12 +164,17 @@ impl App {
         p.duration = length;
         p.volume = volume;
         p.remote = self.config.remote_control;
+        // The settings may have changed elsewhere (RyM's window writes the same file).
+        p.enabled = self.config.link_announce;
     }
 
     /// A phone's note: points synced, and its music moved (or offered) here.
     pub(super) fn heard_peer(&mut self, note: Announce, ip: IpAddr) {
         // A note arrived, so the port is ours after all (RyM closed while it was being tried).
         self.phone.deaf = false;
+        if !(self.config.link_announce || self.config.cross_ears) {
+            return;
+        }
         let Some(key) = self.phone.account().filter(|k| link::same_account(&note.account, k)) else { return };
         let port = note.port;
         self.phone.heard = Some((ip, port, key.clone()));
@@ -181,7 +203,7 @@ impl App {
     pub(super) fn took_over(&mut self, device: String, state: anyhow::Result<link::State>) {
         match state {
             Ok(state) => {
-                self.play_from(state.songs.into_iter().map(Track::from).collect(), state.current);
+                self.play_from(from_phone(state.songs.into_iter().map(Track::from).collect()), state.current);
                 // The phone's second, used once the song opens.
                 self.resume_at = state.position;
                 self.toast(format!("{} {device}", self.tr("صارت تشتغل هنا، من", "Playing here, moved from")));
@@ -241,6 +263,9 @@ impl App {
 
     /// A like made here, told to the phone so its heart follows at once.
     pub(super) fn tell_like(&self, vid: &str, on: bool) {
+        if !(self.config.link_announce || self.config.cross_ears) {
+            return;
+        }
         let Some((ip, port, key)) = self.phone.heard.clone() else { return };
         let vid = vid.to_string();
         self.rt.spawn(async move {
@@ -261,7 +286,7 @@ impl App {
     pub(super) fn blended(&mut self, theirs: anyhow::Result<Vec<Track>>) {
         match theirs {
             Ok(theirs) => {
-                let mixed = link::blend(rymplayer::ram_points::top_tracks(25), theirs);
+                let mixed = link::blend(rymplayer::ram_points::top_tracks(25), from_phone(theirs));
                 if mixed.is_empty() {
                     let msg = self.tr("ماكو أغاني مفضلة بعد بأي جهاز", "No top songs yet on either device");
                     return self.toast(msg);
@@ -383,5 +408,15 @@ mod tests {
         assert_eq!(act("volume", 7.0, true), Act::Volume(1.0));
         assert_eq!(act("seek", -3.0, true), Act::Seek(0.0));
         assert_eq!(act("format c:", 0.0, true), Act::Nothing);
+    }
+
+    #[test]
+    fn a_cover_from_a_phone_is_only_fetched_from_the_music_sites() {
+        assert!(picture_is_safe("https://i.ytimg.com/vi/x/hq.jpg"));
+        assert!(picture_is_safe("https://lh3.googleusercontent.com/a=w544"));
+        assert!(picture_is_safe("https://i1.sndcdn.com/artworks.jpg"));
+        for bad in ["http://i.ytimg.com/x", "https://192.168.1.1/admin", "https://ytimg.com.evil.example/x", "https://evilytimg.com/x", "file:///C:/x.png", "https://i.ytimg.com@192.168.1.1/x", "https://192.168.1.1\\@i.ytimg.com/x"] {
+            assert!(!picture_is_safe(bad), "{bad}");
+        }
     }
 }
