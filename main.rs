@@ -7,14 +7,21 @@
 //! Mouse: drag the panel, click play; the wheel scrolls the list, Ctrl + wheel changes the
 //! blur, Shift + wheel the bend, Alt + wheel the volume. `rym-engine [picture]` (a Windows wallpaper by default).
 //! DirectX 12 on Windows; `WGPU_BACKEND=vulkan` picks Vulkan.
+// No console window beside the app in release builds; debug builds keep it for the logs.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-#[cfg(windows)]
-mod capture;
 mod home;
 mod pill;
-mod drops;
-mod ui;
-mod win;
+mod alarm;
+mod titlebar;
+mod extras;
+mod points;
+mod follow;
+
+#[cfg(windows)]
+use rym_engine::capture;
+use rym_engine::glass::texture;
+use rym_engine::{drops, glass, gpu, ui, win};
 
 use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache};
 use rymplayer::api::Track;
@@ -46,144 +53,14 @@ struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
-    uniforms: wgpu::Buffer,
-    layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    // The picture, the panel's text, the list, a 1x1 stand-in for "under" in the first pass,
-    // and the song on the bar.
-    views: [wgpu::TextureView; 5],
-    // What each pass reads as "under": nothing, the scene, the scene with the first glass layer.
-    binds: [wgpu::BindGroup; 3],
-    // The scene, and the scene with the first glass layer; their size (at least the window's).
-    targets: [wgpu::TextureView; 2],
-    room: [u32; 2],
+    /// The library's glass: its textures, passes and drops.
+    glass: glass::Glass,
     // Latest window size; swapchain reconfigures on the very next frame (at most once per frame).
     desired: [u32; 2],
     force_fit: bool,
-    scene: wgpu::RenderPipeline,
-    copy: wgpu::RenderPipeline,
-    glass: wgpu::RenderPipeline,
-    text: wgpu::RenderPipeline,
-    bar: wgpu::RenderPipeline,
-    /// The visible drops: one quad each.
-    bead: wgpu::RenderPipeline,
-    bead_buf: wgpu::Buffer,
-    /// The context menu's pane of glass, and the first half of its blur.
-    menu: wgpu::RenderPipeline,
-    menu_blur: wgpu::RenderPipeline,
-    /// The song on the bar (views[4]), drawn again when the song changes.
+    /// The song on the bar (`glass.views[4]`), drawn again when the song changes.
     now: wgpu::Texture,
     bg_size: [f32; 2],
-    /// The screen behind the window, one texture per place of the capture ring (see capture.rs).
-    desk_tex: Vec<wgpu::Texture>,
-    desk_idx: Option<usize>,
-    desk_view: wgpu::TextureView,
-    desk_dummy: wgpu::TextureView,
-}
-
-fn make_bind(g: (&wgpu::Device, &wgpu::BindGroupLayout, &wgpu::Buffer, &wgpu::Sampler, &[wgpu::TextureView; 5], &wgpu::TextureView), under: &wgpu::TextureView) -> wgpu::BindGroup {
-    let (device, layout, uniforms, sampler, views, desk) = g;
-    let view = |binding, v| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) };
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-            view(1, &views[0]),
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
-            view(3, &views[1]),
-            view(4, &views[2]),
-            view(5, under),
-            view(6, &views[4]),
-            view(7, desk),
-        ],
-    })
-}
-
-/// What every pass of `glass.wgsl` binds: the numbers, the pictures and the sampler.
-fn glass_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
-    let texture = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: None,
-        entries: &[
-            // The drops' corners need the window's size, so the vertex stage reads the numbers too.
-            wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ..entry(0, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }) },
-            entry(1, texture),
-            entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-            entry(3, texture),
-            entry(4, texture),
-            entry(5, texture),
-            entry(6, texture),
-            entry(7, texture),
-        ],
-    })
-}
-
-/// The visible drops: one instance (x, y, radius, stretch) each, drawn over what is there.
-fn bead_pipeline(device: &wgpu::Device, pl: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: None,
-        layout: Some(pl),
-        vertex: wgpu::VertexState {
-            module: shader,
-            entry_point: Some("vs_bead"),
-            buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 16, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![0 => Float32x4] })],
-            compilation_options: Default::default(),
-        },
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: shader,
-            entry_point: Some("fs_bead"),
-            targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
-            compilation_options: Default::default(),
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
-}
-
-/// A pipeline that shades the window with `fs` (one triangle covering it).
-fn screen_pipeline(device: &wgpu::Device, pl: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, format: wgpu::TextureFormat, fs: &str, blend: Option<wgpu::BlendState>) -> wgpu::RenderPipeline {
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: None,
-        layout: Some(pl),
-        vertex: wgpu::VertexState { module: shader, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: shader,
-            entry_point: Some(fs),
-            targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
-            compilation_options: Default::default(),
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
-}
-
-/// A picture as a texture the shader reads.
-fn texture(device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, format: wgpu::TextureFormat, data: &[u8]) -> wgpu::TextureView {
-    let t = device.create_texture(&wgpu::TextureDescriptor {
-        label: None,
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo { texture: &t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-        data,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
-        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-    );
-    t.create_view(&Default::default())
 }
 
 /// Custom events sent to the winit event loop (background wakeups, AccessKit, Taskbar buttons).
@@ -209,6 +86,9 @@ mod a11y {
     pub const PLAY: NodeId = NodeId(4);
     pub const NEXT: NodeId = NodeId(5);
     pub const NOW: NodeId = NodeId(6);
+    pub const MINIMIZE: NodeId = NodeId(7);
+    pub const MAXIMIZE: NodeId = NodeId(8);
+    pub const CLOSE: NodeId = NodeId(9);
     pub const PAGE_BASE: u64 = 100;
     pub const SHELF_BASE: u64 = 200;
     pub const SONG_BASE: u64 = 1000;
@@ -219,52 +99,13 @@ mod a11y {
 }
 
 impl Gpu {
-    /// Reconfigures the swapchain at the settled size, and reallocates the in-between
-    /// textures only when the window outgrows them or shrinks well below them (in 256 px steps).
+    /// Reconfigures the swapchain at the settled size; the glass remakes its textures if it must.
     fn fit(&mut self) {
         self.force_fit = false;
         let t = Instant::now();
         self.surface.configure(&self.device, &self.config);
         trace(format_args!("configure {}x{} {:.1} ms", self.config.width, self.config.height, t.elapsed().as_secs_f64() * 1e3));
-        let (w, h) = (self.config.width, self.config.height);
-        let [rw, rh] = self.room;
-        if w <= rw && h <= rh && w * 2 > rw && h * 2 > rh {
-            return;
-        }
-        self.room = [w.div_ceil(256) * 256, h.div_ceil(256) * 256];
-        let target = || {
-            self.device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: None,
-                    size: wgpu::Extent3d { width: self.room[0], height: self.room[1], depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: self.config.format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
-        };
-        self.targets = [target(), target()];
-        self.rebind();
-    }
-
-    /// The glass reads the newest picture of the screen behind the window (or a 1x1 stand-in).
-    fn set_desk(&mut self, idx: Option<usize>) {
-        self.desk_idx = idx;
-        self.desk_view = match idx.and_then(|i| self.desk_tex.get(i)) {
-            Some(t) => t.create_view(&Default::default()),
-            None => self.desk_dummy.clone(),
-        };
-        self.rebind();
-    }
-
-    fn rebind(&mut self) {
-        let parts = (&self.device, &self.layout, &self.uniforms, &self.sampler, &self.views, &self.desk_view);
-        self.binds[0] = make_bind(parts, &self.views[3]);
-        self.binds[1] = make_bind(parts, &self.targets[0]);
-        self.binds[2] = make_bind(parts, &self.targets[1]);
+        self.glass.fit(&self.device, self.config.width, self.config.height);
     }
 }
 
@@ -435,6 +276,8 @@ struct App {
     gap: std::time::Duration,
     /// A draw put off until this time, to keep to `gap`.
     due: Option<Instant>,
+    /// The next wake that has something to draw.
+    draw_at: Option<Instant>,
     /// The song's synced lyrics (empty: none found yet), and the line the panel shows.
     lyrics: Vec<(f32, String)>,
     /// Romanized Japanese lyrics (same length as `lyrics` when Japanese is detected).
@@ -504,6 +347,12 @@ struct App {
     rain_only: bool,
     /// The pointer is over the window: away from it, it is no umbrella.
     cursor_in: bool,
+    /// Our title bar (see titlebar.rs): the icon's pixels, the edge the pointer shows, the last
+    /// press on the bar, and whether its close button was pressed.
+    app_icon: (String, Vec<u8>),
+    edge_cursor: Option<winit::window::ResizeDirection>,
+    bar_pressed: Option<Instant>,
+    quit: bool,
     /// The expanded Now-Playing's side panel shows the lyrics instead of the suggestions.
     panel_lyrics: bool,
     /// How far the lyrics list in that panel is scrolled (px), and when it was last scrolled by hand.
@@ -578,6 +427,12 @@ struct App {
     update_note: String,
     /// The song that just ended finished by itself (not skipped).
     ended_naturally: bool,
+    /// The auto radio was asked for at the end of the list and hasn't answered yet.
+    radio_coming: bool,
+    /// The song being left ended by itself (set by `leave`, taken by `open`).
+    follow_on: bool,
+    /// The ticket of a song that blends in, or waits, over the one still playing (0: none).
+    follow_ticket: u64,
     /// Seconds to jump to once the restored song has loaded.
     resume_at: f32,
     /// A song was opened in this run: only then is the session written, so opening the window
@@ -596,8 +451,22 @@ struct App {
     /// Compact always-on-top mini-player widget mode, and saved full window size.
     mini_mode: bool,
     saved_full_size: [f32; 2],
+    /// Whether that window was maximized, or full screen, to go back to it.
+    saved_screen: (bool, Option<winit::window::Fullscreen>),
     /// Sleep timer deadline: pauses playback when reached.
     sleep_until: Option<Instant>,
+    /// Bytes of played songs kept on disk, as last measured.
+    cache_bytes: u64,
+    /// How tall the Settings page came out last frame, for its scrolling.
+    settings_h: f32,
+    /// What the AI said about your taste, the words typed to correct it, and whether it is being asked.
+    taste_text: String,
+    taste_fix: String,
+    taste_busy: bool,
+    /// A reset date being typed, and the button waiting for its second press.
+    reset_date_text: String,
+    autoeq_text: String,
+    reset_asked: Option<(u8, Instant)>,
     /// Songs (rows of the list) to play next, in order: right-click adds one.
     queue: Vec<usize>,
     /// Context menu open at (x, y) for song row index.
@@ -652,11 +521,6 @@ fn write_if_newest(ticket: u64, write: impl FnOnce()) -> bool {
     true
 }
 
-/// The shader's flags (`u.cap.w`): 1 = sRGB surface, 2 = song colour off, 4 = light background.
-fn cap_flags(srgb: bool, song_color: bool, light_bg: bool) -> f32 {
-    (srgb as u8 + 2 * (!song_color) as u8 + 4 * (light_bg) as u8) as f32
-}
-
 /// The song-time a lyric line is sung at, as a 0..1 position in the song (what `seek_to` takes).
 fn lyric_frac(time: f32, offset: f32, length: f32) -> f32 {
     ((time - offset) / length.max(1.0)).clamp(0.0, 1.0)
@@ -667,6 +531,9 @@ const SEARCH: u64 = 1;
 const VOLUME: u64 = 2;
 const SEEK_BAR: u64 = 3;
 const SEARCH_POP: u64 = 4;
+const TASTE_FIELD: u64 = 40;
+const DATE_FIELD: u64 = 41;
+const AUTOEQ_FIELD: u64 = 42;
 /// The glass as it starts, and what "Reset glass" goes back to.
 const BLUR0: f32 = 6.0;
 const BEND0: f32 = 34.0;
@@ -941,6 +808,18 @@ fn text_picture(fonts: &mut FontSystem, text: &str, width: f32, size: f32, line:
 
 /// Results from `rt`, each tagged with the `ticket` of the opening it belongs to.
 enum Got {
+    /// Bytes of played songs on disk, and the bytes just freed if they were cleared.
+    Cache(u64, Option<u64>),
+    /// A background job's own words, for the toast.
+    Said(String),
+    /// A picture picked for the app icon: its path, and the picture if it could be read.
+    Icon(String, Option<image::RgbaImage>),
+    /// A music folder picked in the settings.
+    Folder(String),
+    /// AutoEq's answer: the headphones' name and their correction.
+    AutoEq(anyhow::Result<(String, [f32; 5])>),
+    /// The AI's answer about your taste (or why not), and whether it was asked to correct it.
+    Taste(Result<String, String>, bool),
     Sources(u64, Vec<rymplayer::lyrics::Lyrics>),
     /// None: couldn't check; Some(None): up to date; Some(Some(v)): version v is out.
     Update(Option<Option<String>>),
@@ -959,7 +838,7 @@ enum Got {
     Segments(u64, rymplayer::sponsorblock::Segments),
     Found(anyhow::Result<Vec<Track>>),
     /// Smart radio tracks generated from a seed song.
-    Radio(String, anyhow::Result<Vec<Track>>),
+    Radio(String, bool, anyhow::Result<Vec<Track>>),
     Downloaded(String, anyhow::Result<std::path::PathBuf>),
     SignedIn(anyhow::Result<String>),
     /// RyM's `config.json` changed on disk: reload audio/EQ/speed live.
@@ -1087,12 +966,15 @@ impl App {
 
     /// The song's length: from the player, else YouTube Music's "m:ss", else the made-up one.
     fn length(&self) -> f32 {
-        let known = self.tracks.get(self.song).and_then(|t| {
-            let (m, s) = t.duration.split_once(':')?;
-            Some(m.parse::<f32>().ok()? * 60.0 + s.parse::<f32>().ok()?)
-        });
+        let known = self.tracks.get(self.song).and_then(|t| extras::listed_secs(&t.duration));
         // Finite (YouTube's text could read "inf"): Durations are made from it.
-        self.audio.as_ref().and_then(|a| a.duration()).or(known).filter(|v| v.is_finite()).unwrap_or(SONG_SECS).clamp(1.0, 86400.0)
+        self.player_secs().or(known).filter(|v| v.is_finite()).unwrap_or(SONG_SECS).clamp(1.0, 86400.0)
+    }
+
+    /// The length the player reports, for the current song only: while the next one opens it may
+    /// still hold the one before.
+    fn player_secs(&self) -> Option<f32> {
+        self.audio.as_ref().filter(|_| !self.loading).and_then(|a| a.duration())
     }
 
     /// Opens song `self.song` and its cover on `rt`; `draw` plays them when they come back.
@@ -1110,8 +992,9 @@ impl App {
         let size = self.gpu.as_ref().map_or((544, 544), |g| (g.bg_size[0] as u32, g.bg_size[1] as u32));
         self.loading = true;
         self.loading_since = Instant::now();
-        let keep_playing_for_mix = self.ended_naturally && (self.config.automix || self.config.crossfade > 0 || self.config.gapless);
-        if !keep_playing_for_mix && let Some(a) = &mut self.audio {
+        let follow = std::mem::take(&mut self.follow_on) && (self.config.automix || self.config.crossfade > 0 || self.config.gapless);
+        self.follow_ticket = if follow { i } else { 0 };
+        if !follow && let Some(a) = &mut self.audio {
             a.stop();
         }
         // The cover comes in while the song still opens (a stream can take seconds).
@@ -1132,7 +1015,9 @@ impl App {
         self.skip_segments = Default::default();
         self.lyrics_offset = rymplayer::lyrics_offset::get(&t.video_id);
         // Apply per-song saved volume override if present, and restore Talk Place for long tracks.
-        if let Some(sv) = rymplayer::song_volume::get(&t.video_id)
+        // Not when it follows on: that would change the volume of the song still playing.
+        if !follow
+            && let Some(sv) = rymplayer::song_volume::get(&t.video_id)
             && let Some(a) = &self.audio
         {
             a.set_volume(sv.min(self.vol_max()));
@@ -1205,7 +1090,10 @@ impl App {
     fn seek_to(&mut self, frac: f32) {
         let pos = (frac.clamp(0.0, 1.0) * self.length()).clamp(0.0, self.length());
         self.at = pos;
-        if let Some(a) = &self.audio {
+        // While the next song opens the player holds the one before: it isn't moved.
+        if !self.loading
+            && let Some(a) = &self.audio
+        {
             a.seek(pos);
         }
         self.line = None;
@@ -1408,13 +1296,21 @@ impl App {
         self.mini_mode = !self.mini_mode;
         if let Some(g) = &self.gpu {
             if self.mini_mode {
+                // Restored first: the size to come back to, and to keep, is the one under it.
+                self.saved_screen = (g.window.is_maximized(), g.window.fullscreen());
+                g.window.set_fullscreen(None);
+                g.window.set_maximized(false);
                 let sz = g.window.inner_size().to_logical::<f32>(g.window.scale_factor());
                 self.saved_full_size = [sz.width.max(400.0), sz.height.max(300.0)];
                 g.window.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
                 let _ = g.window.request_inner_size(winit::dpi::LogicalSize::new(420.0f32, 136.0f32));
             } else {
                 g.window.set_window_level(winit::window::WindowLevel::Normal);
+                // Leaving full screen restores the size it was entered from, so that goes first.
+                g.window.set_fullscreen(None);
                 let _ = g.window.request_inner_size(winit::dpi::LogicalSize::new(self.saved_full_size[0], self.saved_full_size[1]));
+                g.window.set_maximized(self.saved_screen.0);
+                g.window.set_fullscreen(self.saved_screen.1.clone());
             }
             g.window.request_redraw();
         }
@@ -1443,19 +1339,22 @@ impl App {
     }
 
     /// Starts a smart radio of related songs seeded from `track`.
-    fn start_radio(&mut self, track: Track) {
+    /// `ended`: the song just finished by itself, so it isn't played again.
+    fn start_radio(&mut self, track: Track, ended: bool) {
         let title = track.title.clone();
         self.toast(if self.config.arabic { format!("جاي يجهّز راديو من: {title}…") } else { format!("Starting radio from: {title}…") });
+        let q = rymplayer::queue::Queue { songs: self.tracks.clone(), current: Some(self.song), added: 0 };
         self.ask(async move {
             let res = async {
                 let api = match signed().await {
                     Ok(a) => a,
                     Err(_) => rymplayer::api::Api::guest().await?,
                 };
-                rymplayer::radio::for_track(api, track).await
+                let radio = rymplayer::radio::for_track(api, track.clone()).await?;
+                Ok(tokio::task::spawn_blocking(move || points::ranked_radio(q, track, radio, ended)).await?)
             }
             .await;
-            Got::Radio(title, res)
+            Got::Radio(title, ended, res)
         });
     }
 
@@ -1513,8 +1412,10 @@ impl App {
                 if self.auto_radio
                     && let Some(t) = self.tracks.get(self.song).cloned()
                 {
-                    self.ended_naturally = false;
-                    self.start_radio(t);
+                    // The player stays "finished" until a new song opens: ask once, not every frame.
+                    if !std::mem::replace(&mut self.radio_coming, true) {
+                        self.start_radio(t, true);
+                    }
                     return;
                 }
                 self.ended_naturally = false;
@@ -1528,17 +1429,28 @@ impl App {
 
     /// Back or forward `by` songs: the bar shows it, from its start.
     fn skip(&mut self, by: isize) {
-        if let Some(t) = self.tracks.get(self.song)
+        let from = self.tracks.get(self.song).cloned();
+        let length = self.length();
+        self.leave(from, length, by);
+    }
+
+    /// [`App::skip`] with `from` as the song being left: its place and points are its own, also
+    /// when the list has just been replaced.
+    fn leave(&mut self, from: Option<Track>, length: f32, by: isize) {
+        self.radio_coming = false;
+        // Before the song being left is counted, so a due reset doesn't wipe it.
+        self.check_points_reset();
+        if let Some(t) = &from
             && self.at > 5.0
         {
-            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
+            rymplayer::talk_place::note(&t.video_id, self.at, length);
         }
         let names = self.names();
         // The song being left: how much of it was heard (all of it when it ended by itself).
-        let length = self.length();
-        let left = if self.counted { self.tracks.get(self.song).cloned() } else { None };
+        let left = if self.counted { from } else { None };
         let left = left.map(|t| (t, if self.ended_naturally { length } else { self.at }, length));
         let manual = !std::mem::take(&mut self.ended_naturally);
+        self.follow_on = !manual;
         self.song = (self.song as isize + by).rem_euclid(names.len() as isize) as usize;
         self.counted = false;
         self.ticket += 1;
@@ -1581,7 +1493,7 @@ impl App {
     fn show(&mut self, text: &str) {
         self.line = None;
         let (Some(g), Some(fonts)) = (&self.gpu, &mut self.fonts) else { return };
-        let t = g.views[1].texture();
+        let t = g.glass.views[1].texture();
         let (px, w, h) = text_picture(fonts, text, t.width() as f32, 26.0 * g.window.scale_factor() as f32, 38.0 * g.window.scale_factor() as f32, Some(t.height()), true);
         g.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
@@ -2021,6 +1933,15 @@ impl App {
     fn set_page(&mut self, page: Page) {
         self.page = page;
         self.page_in = Spring { x: 1.0, v: 0.0 };
+        if let Some(ui) = &mut self.ui
+            && matches!(ui.focus, Some(TASTE_FIELD | DATE_FIELD | AUTOEQ_FIELD))
+        {
+            ui.focus = None;
+        }
+        // Measured when Settings opens: it reads a folder of thousands of files.
+        if page == Page::Settings {
+            self.ask(async { Got::Cache(tokio::task::spawn_blocking(rymplayer::stream::cache_size).await.unwrap_or(0), None) });
+        }
         if page == Page::Home {
             self.home_scroll = 0.0;
             self.home_scroll_to = 0.0;
@@ -2029,6 +1950,13 @@ impl App {
                 self.request_home();
             }
         }
+    }
+
+    /// Keeps the played songs under RyM's cache limit, the ones heard longest ago going first.
+    fn trim_cache(&self) {
+        let limit = self.config.cache_limit_gb;
+        let keep = self.tracks.get(self.song).map(|t| t.video_id.clone()).unwrap_or_default();
+        self.rt.spawn_blocking(move || rymplayer::stream::trim_cache(limit, &keep));
     }
 
     /// Reads the Home page's data off the window's thread.
@@ -2098,7 +2026,8 @@ impl App {
         // The mini player draws no menu, so one left open must not freeze it.
         ui.modal = menu_before && !self.mini_mode;
         let fonts = &mut font_system;
-        let (y, h, gap) = (14.0 * k, 34.0 * k, 10.0 * k);
+        let top = self.bar_height(k);
+        let (y, h, gap) = (top + 14.0 * k, 34.0 * k, 10.0 * k);
         let mut go = None;
         let entered;
         let (mut act, mut shelf) = (None, None);
@@ -2171,6 +2100,8 @@ impl App {
             x += w + gap;
         }
         let tabs_end = x;
+        self.content_off = [0.0, top];
+        self.page_rect = [0.0, top, sw, sh - top];
 
         // Search and volume, top right.
         let mut x = sw - 16.0 * k - 140.0 * k;
@@ -2256,6 +2187,8 @@ impl App {
             self.cover_pop = Spring { x: 1.0, v: 3.5 };
         }
 
+        self.window_bar(&mut ui, fonts, sw, k);
+
         // Brief status toast at top center.
         if let Some((msg, at)) = &self.status {
             if at.elapsed().as_secs_f32() < 3.5 {
@@ -2264,7 +2197,7 @@ impl App {
                 let bw = tw + 28.0 * k;
                 let bh = th + 16.0 * k;
                 let bx = (sw - bw) / 2.0;
-                let by = 16.0 * k;
+                let by = self.bar_height(k).max(8.0 * k) + 8.0 * k;
                 ui.rect([bx, by, bw, bh], bh / 2.0, [0.08, 0.08, 0.11, 0.92]);
                 ui.border([bx, by, bw, bh], bh / 2.0, 1.0 * k, [1.0, 1.0, 1.0, 0.2]);
                 ui.text(fonts, msg, bx + 14.0 * k, by + 8.0 * k, 15.0, [1.0; 4], f32::MAX);
@@ -2313,7 +2246,7 @@ impl App {
                 }
                 2 => {
                     if let Some(t) = self.tracks.get(row).cloned() {
-                        self.start_radio(t);
+                        self.start_radio(t, false);
                     }
                 }
                 3 => {
@@ -2475,7 +2408,7 @@ impl App {
         let pic_s = (card[3] - 28.0 * k).clamp(48.0 * k, 88.0 * k);
         ui.picture([card[0] + 10.0 * k, card[1] + 10.0 * k, pic_s, pic_s], 12.0 * k, [COVER as f32; 2]);
         let tx = card[0] + pic_s + 22.0 * k;
-        let tw = (card[0] + card[2] - tx - 44.0 * k).max(60.0 * k);
+        let tw = (card[0] + card[2] - tx - 78.0 * k).max(60.0 * k);
         if let Some(t) = self.tracks.get(self.song)
             && self.at > 5.0
         {
@@ -2488,6 +2421,9 @@ impl App {
         ui.text(fonts, artist, tx, card[1] + 36.0 * k, 13.0, [1.0, 1.0, 1.0, 0.68], tw);
         if ui.button(fonts, [card[0] + card[2] - 38.0 * k, card[1] + 8.0 * k, 30.0 * k, 28.0 * k], "↗") {
             *expand = true;
+        }
+        if ui.button(fonts, [card[0] + card[2] - 72.0 * k, card[1] + 8.0 * k, 30.0 * k, 28.0 * k], "×") {
+            self.quit = true;
         }
         // Compact controls: Prev, Play/Pause, Next, Like.
         let liked = self.tracks.get(self.song).is_some_and(|t| self.likes.contains(&t.video_id));
@@ -2526,6 +2462,8 @@ impl App {
         if i >= row.len() {
             return;
         }
+        let from = self.tracks.get(self.song).cloned();
+        let length = self.length();
         self.tracks = row;
         self.queue.clear();
         self.view_title = None;
@@ -2533,7 +2471,7 @@ impl App {
         self.reset_scroll();
         self.song = i;
         self.playing = true;
-        self.skip(0);
+        self.leave(from, length, 0);
     }
 
     /// The Home page (expressive): the week's listening, then rows of cards, as RyM keeps them.
@@ -3031,7 +2969,7 @@ impl App {
                     let lbl = if t.album.is_empty() { t.title } else { t.album };
                     self.open_album(lbl, aid);
                 },
-                6 => if let Some(t) = cur_track.clone() { self.start_radio(t); },
+                6 => if let Some(t) = cur_track.clone() { self.start_radio(t, false); },
                 7 => self.toggle_karaoke(),
                 8 => if let Some(t) = cur_track.clone() { self.watch_video(t); },
                 _ => {}
@@ -3144,14 +3082,18 @@ impl App {
         let (gap, side_w, bar_h) = (12.0 * k, 280.0 * k, 84.0 * k);
         ui.layer = ui::OVER;
 
-        // The side list.
-        let side = [gap, gap, side_w - gap, sh - bar_h - 3.0 * gap];
+        // The side list, under the title bar.
+        let top = self.bar_height(k);
+        let side = [gap, gap + top, side_w - gap, sh - bar_h - 3.0 * gap - top];
         ui.rect(side, 28.0 * k, rgba(r.surface_container, 1.0));
         ui.claim(side);
         let (px, pw, ph) = (side[0] + 12.0 * k, side[2] - 24.0 * k, 44.0 * k);
         let mut y = side[1] + 20.0 * k;
-        ui.text(fonts, "RyM", side[0] + 24.0 * k, y, 26.0, rgba(r.primary, 1.0), f32::MAX);
-        y += 54.0 * k;
+        // The title bar says RyM already, except in full screen.
+        if top == 0.0 {
+            ui.text(fonts, "RyM", side[0] + 24.0 * k, y, 26.0, rgba(r.primary, 1.0), f32::MAX);
+            y += 54.0 * k;
+        }
         let pill = |ui: &mut ui::Ui, fonts: &mut FontSystem, y: f32, icon: &'static str, label: &str, on: bool| {
             let p = [px, y, pw, ph];
             if on {
@@ -3267,7 +3209,7 @@ impl App {
         ui.rect(line, 2.0 * k, rgba(r.surface_container_highest, 1.0));
         ui.rect([line[0], line[1], line[2] * done, line[3]], 2.0 * k, rgba(r.primary, 1.0));
 
-        ([side_w + gap, gap, sw - side_w - 2.0 * gap, sh - bar_h - 3.0 * gap], entered)
+        ([side_w + gap, gap + top, sw - side_w - 2.0 * gap, sh - bar_h - 3.0 * gap - top], entered)
     }
 
     /// Material 3 colours from the cover, while the style is expressive.
@@ -3296,7 +3238,7 @@ impl App {
         let cap_live = {
             #[cfg(windows)]
             {
-                self.capture.as_ref().is_some_and(|c| c.total() > 0) && self.gpu.as_ref().is_some_and(|g| g.desk_idx.is_some())
+                self.capture.as_ref().is_some_and(|c| c.total() > 0) && self.gpu.as_ref().is_some_and(|g| g.glass.desk_idx.is_some())
             }
             #[cfg(not(windows))]
             {
@@ -3311,8 +3253,7 @@ impl App {
         let x = 64.0 * k;
         let max_x = (sw - self.content_off[0] - 32.0 * k).min(680.0 * k).max(x + 240.0 * k);
         let ar = self.config.arabic;
-        let content_h = if self.config.eq_preset == 5 { 2100.0 } else { 1900.0 };
-        let max_s = (content_h * k - (sh - LIST_TOP * k)).max(0.0);
+        let max_s = (self.settings_h - (sh - LIST_TOP * k)).max(0.0);
         self.settings_scroll_to = self.settings_scroll_to.clamp(0.0, max_s);
         self.settings_scroll = self.settings_scroll.clamp(0.0, max_s);
         let mut y = LIST_TOP * k + 8.0 * k - self.settings_scroll;
@@ -3503,23 +3444,19 @@ impl App {
                 self.config.speed = spd;
                 self.config.pitch = pitch;
                 self.config.reverb = rev;
-                if let Some(a) = &self.audio {
-                    a.set_speed(spd);
-                }
+                self.apply_speed();
                 rymplayer::fx::set(self.config.fx());
                 self.save_config();
             }
             mx += w + 8.0 * k;
         }
         y += 44.0 * k;
-        let speed_lbl = if ar { format!("السرعة  {:.2}x", self.config.speed) } else { format!("Speed  {:.2}x", self.config.speed) };
+        let speed = self.speed_now();
+        let speed_lbl = if ar { format!("السرعة  {speed:.2}x") } else { format!("Speed  {speed:.2}x") };
         ui.text(fonts, &speed_lbl, x, y, 16.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
-        let mut sv = ((self.config.speed - 0.5) / 1.5).clamp(0.0, 1.0);
+        let mut sv = ((speed - 0.5) / 1.5).clamp(0.0, 1.0);
         if ui.slider(SPEED_SLIDER, [x, y + 26.0 * k, 360.0 * k, 26.0 * k], &mut sv) {
-            self.config.speed = 0.5 + sv * 1.5;
-            if let Some(a) = &self.audio {
-                a.set_speed(self.config.speed);
-            }
+            self.set_speed_now(0.5 + sv * 1.5);
             self.config_moved = true;
         }
         y += 64.0 * k;
@@ -3580,6 +3517,8 @@ impl App {
             (if ar { "تنزيل بأفضل جودة (yt-dlp)" } else { "Best download quality (yt-dlp)" }, on_off(self.config.download_best).to_string(), self.config.download_best),
             (if ar { "الأسهم تقفز" } else { "Arrow keys skip" }, format!("{} {}", self.config.seek_step, if ar { "ث" } else { "s" }), false),
             (if ar { "الصوت لحد" } else { "Volume up to" }, format!("{}%", (self.vol_max() * 100.0).round()), self.vol_max() > 1.0),
+            (if ar { "اتصالات التنزيل" } else { "Download connections" }, self.config.download_connections.to_string(), false),
+            (if ar { "الأغاني المحفوظة للتشغيل" } else { "Played songs kept on this PC" }, format!("{} ({})", if ar { "امسحها" } else { "Clear" }, rymplayer::stream::size_text(self.cache_bytes)), false),
         ];
         for (i, (label, value, on)) in rows.iter().enumerate() {
             ui.text(fonts, label, x, y + 6.0 * k, 15.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
@@ -3592,7 +3531,32 @@ impl App {
             }
             y += 42.0 * k;
         }
-        y += 24.0 * k;
+        // The alarm: on or off, then its time by hours and by fives of minutes.
+        ui.text(fonts, if ar { "المنبّه (والبرنامج مفتوح)" } else { "Alarm (while open)" }, x, y + 6.0 * k, 15.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
+        let on = self.config.alarm_on;
+        let mut lx = x + 320.0 * k;
+        let r = [lx, y, 90.0 * k, 32.0 * k];
+        if on {
+            ui.rect(r, self.round(r[3]), self.picked(0.22));
+        }
+        if ui.button(fonts, r, on_off(on)) {
+            self.config.alarm_on = !on;
+            self.config.alarm_rang = alarm::rang_when_set(chrono::Local::now().naive_local(), &self.config.alarm_time);
+            self.save_config();
+        }
+        lx += 98.0 * k;
+        ui.text(fonts, &self.config.alarm_time.clone(), lx, y + 6.0 * k, 16.0, [1.0; 4], f32::MAX);
+        lx += 58.0 * k;
+        let steps = [(if ar { "−س" } else { "−h" }, -60), (if ar { "+س" } else { "+h" }, 60), (if ar { "−د" } else { "−m" }, -5), (if ar { "+د" } else { "+m" }, 5)];
+        for (label, by) in steps {
+            if ui.button(fonts, [lx, y, 40.0 * k, 32.0 * k], label) {
+                self.config.alarm_time = alarm::shift_time(&self.config.alarm_time, by);
+                self.config.alarm_rang = alarm::rang_when_set(chrono::Local::now().naive_local(), &self.config.alarm_time);
+                self.save_config();
+            }
+            lx += 46.0 * k;
+        }
+        y += 66.0 * k;
 
         // Extra core RyM toggles: Smart Automix, Crossfade, SponsorBlock, Liquid Aurora.
         let mut ax = x;
@@ -3679,11 +3643,13 @@ impl App {
             self.title();
         }
         y += 44.0 * k;
+        y = self.extras_section(ui, fonts, x, y, max_x, k);
         let foot_note = if ar { "إعدادات الصوت تنحفظ بـ RyM، والزجاج بملف engine-theme.toml" } else { "Audio saves to RyM config; glass saves to engine-theme.toml" };
         ui.text(fonts, foot_note, x, y, 14.0, [1.0, 1.0, 1.0, 0.5], f32::MAX);
         y += 26.0 * k;
         let version = if self.update_note.is_empty() { format!("RyM {}", rymplayer::VERSION) } else { format!("RyM {} · {}", rymplayer::VERSION, self.update_note) };
         ui.text(fonts, &version, x, y, 12.0, [1.0, 1.0, 1.0, 0.32], f32::MAX);
+        self.settings_h = y + 40.0 * k + self.settings_scroll - LIST_TOP * k;
     }
 
     /// Takes the theme file's values; unknown keys and bad numbers are left alone.
@@ -3727,15 +3693,19 @@ impl App {
         match i {
             0 => self.config.normalize = !self.config.normalize,
             1 => self.config.skip_silence = !self.config.skip_silence,
-            2 => {
-                self.config.prefer_lossless = !self.config.prefer_lossless;
-                rymplayer::stream::prefer_lossless(self.config.prefer_lossless);
-            }
-            3 => {
-                self.config.download_best = !self.config.download_best;
-                rymplayer::stream::download_best(self.config.download_best);
-            }
+            2 => self.config.prefer_lossless = !self.config.prefer_lossless,
+            3 => self.config.download_best = !self.config.download_best,
             4 => self.config.seek_step = next_choice(self.config.seek_step as f32, &[5.0, 10.0, 15.0, 30.0]) as u32,
+            6 => self.config.download_connections = next_choice(self.config.download_connections as f32, &[1.0, 2.0, 4.0, 8.0, 16.0]) as u8,
+            7 => {
+                let keep = self.tracks.get(self.song).map(|t| t.video_id.clone()).unwrap_or_default();
+                self.ask(async move {
+                    let done = tokio::task::spawn_blocking(move || (rymplayer::stream::clear_cache(&keep), rymplayer::stream::cache_size()));
+                    let (freed, left) = done.await.unwrap_or_default();
+                    Got::Cache(left, Some(freed))
+                });
+                return;
+            }
             _ => {
                 self.config.volume_max = next_choice(self.vol_max(), &[1.0, 1.5, 2.0, 3.0]);
                 let vmax = self.vol_max();
@@ -3756,6 +3726,7 @@ impl App {
         saved.save();
         self.config_base = saved.clone();
         self.config = saved;
+        apply_settings(&self.config);
     }
 
     fn set_style(&mut self, i: usize) {
@@ -3907,11 +3878,14 @@ impl App {
         let config = souvlaki::PlatformConfig { display_name: "RyM Engine", dbus_name: "rym_engine", hwnd };
         if let Some(h) = hwnd {
             let wake = self.wake.clone();
-            self.taskbar = win::Taskbar::new(h, move |btn| {
-                if let Some(w) = &wake {
-                    let _ = w.send_event(UserEvent::Taskbar(btn));
-                }
-            });
+            // SAFETY: `h` is this thread's own window, which lives as long as the app.
+            self.taskbar = unsafe {
+                win::Taskbar::new(h, move |btn| {
+                    if let Some(w) = &wake {
+                        let _ = w.send_event(UserEvent::Taskbar(btn));
+                    }
+                })
+            };
             if let Some(tb) = &self.taskbar {
                 tb.set_backdrop(self.desktop_glass);
             }
@@ -3996,6 +3970,27 @@ impl App {
         let _ = m.set_playback(if self.playing { souvlaki::MediaPlayback::Playing { progress } } else { souvlaki::MediaPlayback::Paused { progress } });
     }
 
+    /// What is kept for next time: the window's size, the theme, the stats and the session.
+    fn save_on_exit(&mut self) {
+        // Not maximized, full screen or minimized: those aren't the user's size, and a minimized window reads 0 x 0.
+        // Closed from the mini player, it is the size from before it that counts.
+        if self.mini_mode {
+            self.window_size = self.saved_full_size;
+        } else if let Some(g) = &self.gpu
+            && !g.window.is_maximized()
+            && g.window.fullscreen().is_none()
+            && g.window.is_minimized() != Some(true)
+        {
+            let size = g.window.inner_size().to_logical::<f32>(g.window.scale_factor());
+            self.window_size = [size.width, size.height];
+        }
+        self.save_theme();
+        rymplayer::stats::flush();
+        if let Some(s) = self.session_now() {
+            write_if_newest(next_session_ticket(), || rymplayer::session::save(&s));
+        }
+    }
+
     fn title(&self) {
         let Some(g) = &self.gpu else { return };
         if std::env::var_os("RYM_ENGINE_TRACE").is_some_and(|v| v == "1") {
@@ -4004,9 +3999,14 @@ impl App {
             g.window.set_title(&format!("RyM Engine · {} (Tab) · blur {:.0}px · bend {:.0}px · volume {volume:.0}%{queued}", STYLES[self.style], self.blur, self.bend));
             return;
         }
+        g.window.set_title(&self.title_text());
+    }
+
+    /// The window's name: the song while one plays.
+    fn title_text(&self) -> String {
         match self.tracks.get(self.song) {
-            Some(t) if self.playing => g.window.set_title(&format!("{} — {} · RyM", t.title, t.artist)),
-            _ => g.window.set_title("RyM"),
+            Some(t) if self.playing => format!("{} — {} · RyM", t.title, t.artist),
+            _ => "RyM".to_string(),
         }
     }
 
@@ -4058,7 +4058,7 @@ impl App {
             (l("البلر", "Blur"), self.blur as f64, 0.0, 40.0),
             (l("الانكسار", "Refraction"), self.bend as f64, 0.0, 120.0),
             (l("تشتيت الألوان", "Dispersion"), self.disp as f64, 0.0, 0.5),
-            (l("السرعة", "Speed"), self.config.speed as f64, 0.5, 2.0),
+            (l("السرعة", "Speed"), self.speed_now() as f64, 0.5, 2.0),
             (l("الصدى", "Reverb"), self.config.reverb as f64, 0.0, 1.0),
             (l("كمية المطر", "Rain amount"), self.rain_amount as f64, 0.0, 1.0),
             (l("حد الفريمات (0 تلقائي)", "Frame limit (0 is auto)"), self.fps_limit as f64, 0.0, 500.0),
@@ -4072,10 +4072,7 @@ impl App {
             1 => self.bend = v.clamp(0.0, 120.0),
             2 => self.disp = v.clamp(0.0, 0.5),
             3 => {
-                self.config.speed = v.clamp(0.5, 2.0);
-                if let Some(a) = &self.audio {
-                    a.set_speed(self.config.speed);
-                }
+                self.set_speed_now(v.clamp(0.5, 2.0));
                 self.save_config();
             }
             4 => {
@@ -4099,7 +4096,17 @@ impl App {
         let id = req.target_node;
         match req.action {
             Action::Click => {
-                if id == a11y::PREV {
+                if id == a11y::MINIMIZE || id == a11y::MAXIMIZE {
+                    if let Some(g) = &self.gpu {
+                        if id == a11y::MINIMIZE {
+                            g.window.set_minimized(true);
+                        } else {
+                            g.window.set_maximized(!g.window.is_maximized());
+                        }
+                    }
+                } else if id == a11y::CLOSE {
+                    self.quit = true;
+                } else if id == a11y::PREV {
                     self.skip(-1);
                 } else if id == a11y::PLAY {
                     self.toggle();
@@ -4203,6 +4210,19 @@ fn has_video(t: &Track) -> bool {
 
 /// `disk` with every top-level field that `mine` changed from `base`.
 /// The value after `now` in `list` (which goes up), or the first when `now` is the last or past it.
+/// Hands the library the settings it keeps for itself, as RyM's own window does.
+fn apply_settings(c: &rymplayer::config::Config) {
+    rymplayer::i18n::set_arabic(c.arabic);
+    rymplayer::fx::set(c.fx());
+    rymplayer::stream::use_source(c.source);
+    rymplayer::ytmusicapi::use_engine(rymplayer::ytmusicapi::Engine::from_index(c.music_engine));
+    rymplayer::ram_points::set_discovery(c.discovery);
+    rymplayer::ytmusicapi::use_language(c.arabic);
+    rymplayer::stream::prefer_lossless(c.prefer_lossless);
+    rymplayer::stream::download_best(c.download_best);
+    rymplayer::stream::download_parallel(c.download_connections, c.download_piece_mb);
+}
+
 fn next_choice(now: f32, list: &[f32]) -> f32 {
     list.iter().copied().find(|v| *v > now + 0.001).unwrap_or(list[0])
 }
@@ -4252,6 +4272,19 @@ fn build_a11y_tree(
     use accesskit::{Action, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
     let mut nodes = Vec::new();
     let mut root_children = Vec::new();
+
+    // The title bar's buttons.
+    for (id, label) in [
+        (a11y::MINIMIZE, if ar { "تصغير" } else { "Minimize" }),
+        (a11y::MAXIMIZE, if ar { "تكبير أو استرجاع" } else { "Maximize or restore" }),
+        (a11y::CLOSE, if ar { "إغلاق" } else { "Close" }),
+    ] {
+        let mut n = Node::new(Role::Button);
+        n.set_label(label);
+        n.add_action(Action::Click);
+        nodes.push((id, n));
+        root_children.push(id);
+    }
 
     // Page tabs.
     for (i, p) in Page::a11y_pages(style).iter().enumerate() {
@@ -4454,20 +4487,28 @@ impl ApplicationHandler<UserEvent> for App {
         if self.gpu.is_some() {
             return;
         }
+        let icon = extras::icon_image(self.config.gui_icon.as_deref());
         // Create initially hidden so AccessKit can attach before the window is shown.
-        let window = Arc::new(
-            el.create_window(
-                Window::default_attributes()
-                    .with_title("RyM")
-                    .with_window_icon(window_icon())
-                    .with_visible(false)
-                    // On Windows, DirectComposition (DxgiFromVisual) handles per-pixel alpha;
-                    // winit's with_transparent(true) calls legacy DwmEnableBlurBehindWindow which breaks Win11 Acrylic.
-                    .with_transparent(cfg!(not(windows)))
-                    .with_inner_size(winit::dpi::LogicalSize::new(self.window_size[0], self.window_size[1])),
-            )
-            .unwrap(),
-        );
+        let attrs = Window::default_attributes()
+            .with_title("RyM")
+            .with_window_icon(extras::window_icon(&icon))
+            .with_visible(false)
+            // Our own title bar, on the glass (titlebar.rs).
+            .with_decorations(false)
+            // On Windows, DirectComposition (DxgiFromVisual) handles per-pixel alpha;
+            // winit's with_transparent(true) calls legacy DwmEnableBlurBehindWindow which breaks Win11 Acrylic.
+            .with_transparent(cfg!(not(windows)))
+            .with_inner_size(winit::dpi::LogicalSize::new(self.window_size[0], self.window_size[1]));
+        // The round glass corners have to be truly clear: no Windows surface behind our pixels, and no
+        // 1px system frame cutting across them.
+        // Without that surface only DirectComposition (DX12) shows, so a backend asked for by hand
+        // (`WGPU_BACKEND=vulkan`) keeps it.
+        #[cfg(windows)]
+        let attrs = {
+            use winit::platform::windows::WindowAttributesExtWindows as _;
+            attrs.with_taskbar_icon(extras::window_icon(&icon)).with_no_redirection_bitmap(std::env::var_os("WGPU_BACKEND").is_none()).with_border_color(None)
+        };
+        let window = Arc::new(el.create_window(attrs).unwrap());
         if let Some(proxy) = self.wake.clone() {
             self.accesskit = Some(accesskit_winit::Adapter::with_event_loop_proxy(el, &window, proxy));
         }
@@ -4476,59 +4517,9 @@ impl ApplicationHandler<UserEvent> for App {
         if self.bench.is_some() {
             window.set_maximized(true);
         }
-        // DirectX 12 on Windows: about 70 MB less RAM than Vulkan on the same card.
-        // Falls back to a software adapter (e.g. Microsoft WARP) if no hardware GPU is available,
-        // or when `RYM_ENGINE_SOFTWARE=1` is set.
-        let force_sw = std::env::var_os("RYM_ENGINE_SOFTWARE").is_some();
-        let make_instance = |backends| {
-            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-            desc.backends = backends;
-            // DirectComposition (`DxgiFromVisual`) enables true PreMultiplied per-pixel alpha
-            // on Windows DX12 so Windows Acrylic/Mica desktop glass shows through the window.
-            desc.backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
-            wgpu::Instance::new(desc.with_env())
-        };
-        let preferred = if cfg!(windows) { wgpu::Backends::DX12 } else { wgpu::Backends::all() };
-        let instance = make_instance(preferred);
-        let mut surface = instance.create_surface(window.clone()).unwrap();
-        let pick = |inst: &wgpu::Instance, surf: &wgpu::Surface<'static>, fallback: bool| {
-            pollster::block_on(inst.request_adapter(&wgpu::RequestAdapterOptions {
-                compatible_surface: Some(surf),
-                force_fallback_adapter: fallback,
-                ..Default::default()
-            }))
-            .ok()
-        };
-        let adapter = if force_sw {
-            pick(&instance, &surface, true)
-        } else {
-            pick(&instance, &surface, false).or_else(|| pick(&instance, &surface, true))
-        };
-        let adapter = match adapter {
-            Some(a) => a,
-            None => {
-                let fallback_inst = make_instance(wgpu::Backends::all());
-                surface = fallback_inst.create_surface(window.clone()).unwrap();
-                pick(&fallback_inst, &surface, false)
-                    .or_else(|| pick(&fallback_inst, &surface, true))
-                    .expect("no graphics or software adapter")
-            }
-        };
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("no graphics device");
         let size = window.inner_size();
-        let mut config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1)).unwrap();
-        let caps = surface.get_capabilities(&adapter);
-        if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
-            config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
-        } else if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::PostMultiplied) {
-            config.alpha_mode = wgpu::CompositeAlphaMode::PostMultiplied;
-        }
-        println!("RyM Engine on {:?} ({}) · alpha {:?}", adapter.get_info().backend, adapter.get_info().name, config.alpha_mode);
-        // Mailbox: a resize swaps buffers without waiting on vsync, so dragging an edge
-        // stalls about half as long as with Fifo (varies run to run).
-        if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) && std::env::var_os("RYM_ENGINE_FIFO").is_none() {
-            config.present_mode = wgpu::PresentMode::Mailbox;
-        }
+        let gpu::Opened { surface, device, queue, config, adapter } = gpu::open(window.clone(), size.width, size.height);
+        println!("RyM Engine on {:?} ({}) · alpha {:?}", adapter.backend, adapter.name, config.alpha_mode);
         if let Some(mhz) = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()) {
             self.gap = std::time::Duration::from_secs(1000) / mhz.max(1);
         }
@@ -4548,41 +4539,17 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let names = self.names();
         let (now, nw, nh) = now_playing(&mut fonts, &names, self.song, scale);
-        let views = [
+        let pictures = [
             tex(pw, ph, wgpu::TextureFormat::Rgba8UnormSrgb, &self.picture),
             tex(tw, th, wgpu::TextureFormat::Rgba8Unorm, &txt),
-            // The cover, square, for the UI layer (the glass shader's binding 4 doesn't read it).
+            // The cover, square, for the UI layer (the glass shader doesn't read it).
             tex(COVER, COVER, wgpu::TextureFormat::Rgba8UnormSrgb, &image::imageops::resize(&self.picture, COVER, COVER, image::imageops::FilterType::Triangle)),
-            tex(1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0; 4]),
             tex(nw, nh, wgpu::TextureFormat::Rgba8Unorm, &now),
         ];
         self.fonts = Some(fonts);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            address_mode_u: wgpu::AddressMode::MirrorRepeat,
-            address_mode_v: wgpu::AddressMode::MirrorRepeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 336, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let layout = glass_layout(&device);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("glass.wgsl").into()) });
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let pipeline = |fs: &str, blend| screen_pipeline(&device, &pl, &shader, config.format, fs, blend);
-        let over = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-        let (scene, copy, glass, text) = (pipeline("fs_scene", None), pipeline("fs_copy", None), pipeline("fs_glass", over), pipeline("fs_text", over));
-        let bar = pipeline("fs_bar", over);
-        let (menu_blur, menu) = (pipeline("fs_menu_blur", None), pipeline("fs_menu", over));
-        let bead = bead_pipeline(&device, &pl, &shader, config.format);
-        let bead_buf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (drops::MAX_INSTANCES * 16) as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        // Until `resize` makes the in-between textures, every pass reads the stand-in.
-        let desk_dummy = crate::texture(&device, &queue, 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0, 0, 0, 0]);
-        let stand_in = make_bind((&device, &layout, &uniforms, &sampler, &views, &desk_dummy), &views[3]);
-        let now_tex = views[4].texture().clone();
+        let glass = glass::Glass::new(&device, &queue, config.format, [config.width, config.height], pictures);
+        let now_tex = glass.views[4].texture().clone();
         let mut g = Gpu {
-            binds: [stand_in.clone(), stand_in.clone(), stand_in],
-            targets: [views[3].clone(), views[3].clone()],
-            room: [0, 0],
             desired: [config.width, config.height],
             force_fit: true,
             window,
@@ -4590,32 +4557,17 @@ impl ApplicationHandler<UserEvent> for App {
             device,
             queue,
             config,
-            uniforms,
-            layout,
-            sampler,
-            views,
-            scene,
-            copy,
             glass,
-            text,
-            bar,
-            bead,
-            bead_buf,
-            menu,
-            menu_blur,
             now: now_tex,
             bg_size: [pw as f32, ph as f32],
-            desk_tex: Vec::new(),
-            desk_idx: None,
-            desk_view: desk_dummy.clone(),
-            desk_dummy,
         };
         g.fit();
         let window = g.window.clone();
-        self.ui = Some(ui::Ui::new(&g.device, g.config.format, &g.views[2]));
+        self.ui = Some(ui::Ui::new(&g.device, g.config.format, &g.glass.views[2]));
         self.gpu = Some(g);
         self.start_media(&window);
         self.title();
+        self.check_points_reset();
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -4635,17 +4587,7 @@ impl ApplicationHandler<UserEvent> for App {
         let Some(g) = &mut self.gpu else { return };
         match event {
             WindowEvent::CloseRequested => {
-                // Its size is kept for next time (not maximized or minimized: those aren't the
-                // user's size, and a minimized window reads 0 x 0).
-                if !g.window.is_maximized() && g.window.is_minimized() != Some(true) {
-                    let size = g.window.inner_size().to_logical::<f32>(g.window.scale_factor());
-                    self.window_size = [size.width, size.height];
-                }
-                self.save_theme();
-                rymplayer::stats::flush();
-                if let Some(s) = self.session_now() {
-                    write_if_newest(next_session_ticket(), || rymplayer::session::save(&s));
-                }
+                self.save_on_exit();
                 el.exit();
             }
             WindowEvent::Resized(s) => {
@@ -4689,7 +4631,9 @@ impl ApplicationHandler<UserEvent> for App {
                     self.rect[0] = self.mouse[0] - dx;
                     self.rect[1] = self.mouse[1] - dy;
                 }
-                g.window.request_redraw();
+                let window = g.window.clone();
+                window.request_redraw();
+                self.resize_cursor(&window);
             }
             // Right-click on a song opens its context menu.
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
@@ -4700,6 +4644,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                let window = g.window.clone();
+                if state == ElementState::Pressed && self.window_press(&window) {
+                    window.request_redraw();
+                    return;
+                }
+                let Some(g) = &mut self.gpu else { return };
                 if let Some(ui) = &mut self.ui {
                     let down = state == ElementState::Pressed;
                     ui.down = down;
@@ -4804,6 +4754,13 @@ impl ApplicationHandler<UserEvent> for App {
     // While a song plays, wake when the progress or the lyrics move (see `next_change`),
     // or when a debounced resize settles so the swapchain reconfigures at native resolution.
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if self.quit {
+            self.quit = false;
+            self.save_on_exit();
+            el.exit();
+            return;
+        }
+        let alarm = self.check_alarm();
         use winit::event_loop::ControlFlow;
         let tick = if self.loading {
             Some(Instant::now() + std::time::Duration::from_millis(100))
@@ -4811,7 +4768,8 @@ impl ApplicationHandler<UserEvent> for App {
             self.playing.then(|| Instant::now() + self.next_change())
         };
         let toast_end = self.status.as_ref().map(|(_, t)| *t + std::time::Duration::from_millis(3600));
-        let soonest = [self.due, tick, toast_end, self.sleep_until, self.capture_retry_at.filter(|t| *t > Instant::now())].into_iter().flatten().min();
+        self.draw_at = [self.due, tick, toast_end, self.sleep_until, self.capture_retry_at.filter(|t| *t > Instant::now())].into_iter().flatten().min();
+        let soonest = [self.draw_at, alarm].into_iter().flatten().min();
         el.set_control_flow(match soonest {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,
@@ -4819,7 +4777,11 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn new_events(&mut self, _: &ActiveEventLoop, cause: winit::event::StartCause) {
-        if let (winit::event::StartCause::ResumeTimeReached { .. }, Some(g)) = (cause, &self.gpu) {
+        if let winit::event::StartCause::ResumeTimeReached { requested_resume, .. } = cause
+            // Not for the alarm's own look at the clock: nothing on screen moved.
+            && self.draw_at.is_some_and(|t| t <= requested_resume)
+            && let Some(g) = &self.gpu
+        {
             g.window.request_redraw();
         }
     }
@@ -4831,6 +4793,7 @@ impl App {
         let elapsed = self.listen_at.elapsed().as_secs_f32();
         self.listen_at = Instant::now();
         if self.playing
+            && !self.loading
             && self.audio.as_ref().is_some_and(|a| a.is_loaded())
             && let Some(t) = self.tracks.get(self.song)
         {
@@ -4842,6 +4805,10 @@ impl App {
     /// a pixel, or the next lyrics line starts. Between a 20th of a second and one second, so
     /// a laptop isn't woken ten times a second for nothing.
     fn next_change(&self) -> std::time::Duration {
+        // A blend's volumes move in steps: they need to be small.
+        if self.audio.as_ref().is_some_and(|a| a.crossfading()) {
+            return std::time::Duration::from_millis(50);
+        }
         let width = self.gpu.as_ref().map_or(1000.0, |g| self.progress_width(g)).max(1.0);
         let pixel = self.length() / width;
         let line = self.lyrics.iter().find(|(t, _)| *t > self.at).map_or(f32::MAX, |(t, _)| t - self.at);
@@ -4879,8 +4846,8 @@ impl App {
             if let (Some(h), false) = (hwnd, want) {
                 let _ = capture::hide_from_capture(h, false);
             }
-            g.desk_tex.clear();
-            g.set_desk(None);
+            g.glass.desk_tex.clear();
+            g.glass.set_desk(&g.device, None);
             if let Some(tb) = &self.taskbar {
                 tb.set_acrylic(true);
             }
@@ -4912,7 +4879,7 @@ impl App {
             match started {
                 Ok((c, tex)) => {
                     trace(format_args!("capture on: monitor {}x{} at {:?}", c.size[0], c.size[1], c.origin));
-                    g.desk_tex = tex;
+                    g.glass.desk_tex = tex;
                     self.capture = Some(c);
                     // The glass bends the real screen now: no Acrylic frosting under it.
                     if let Some(tb) = &self.taskbar {
@@ -4939,8 +4906,8 @@ impl App {
         }
         if let Some(c) = &self.capture {
             c.set_window(pos.x, pos.y, size.width as i32, size.height as i32);
-            if c.total() > 0 && g.desk_idx != Some(c.published()) {
-                g.set_desk(Some(c.published()));
+            if c.total() > 0 && g.glass.desk_idx != Some(c.published()) {
+                g.glass.set_desk(&g.device, Some(c.published()));
             }
         }
     }
@@ -4969,19 +4936,23 @@ impl App {
                 Got::Song(t, song) if t == self.ticket => {
                     let i = self.song;
                     self.loading = false;
+                    self.trim_cache();
                     // The next two songs' links, now that this one has its own (shuffle picks later).
                     if !self.shuffle || !self.queue.is_empty() {
                         let next = home::up_next_indices(&self.queue, self.tracks.len(), self.song);
                         self.look_ahead(next.iter().skip(1).take(2).map(|&n| self.tracks[n].video_id.clone()).collect());
                     }
-                    let known = self.tracks[i].duration.contains(':').then(|| self.length());
+                    self.fetch_for_gapless();
+                    // Its own listed length: the player may still hold the song before.
+                    let known = extras::listed_secs(&self.tracks[i].duration);
+                    let secs = if self.config.automix { rymplayer::automix::mix_secs(self.config.crossfade) } else { self.config.crossfade as f32 };
                     match (song, &mut self.audio) {
                         (Ok(p), Some(a)) => {
-                            let res = if self.ended_naturally && a.is_loaded() {
-                                if self.config.automix && self.config.crossfade > 0 {
-                                    a.automix_to(&p, known, rymplayer::automix::mix_secs(self.config.crossfade))
-                                } else if self.config.crossfade > 0 && !self.config.gapless {
-                                    a.crossfade_to(&p, known, self.config.crossfade as f32)
+                            let res = if self.follow_ticket == t && a.is_loaded() {
+                                if self.config.automix && secs > 0.0 {
+                                    a.automix_to(&p, known, secs)
+                                } else if secs > 0.0 {
+                                    a.crossfade_to(&p, known, secs)
                                 } else if self.config.gapless {
                                     a.gapless_to(&p, known)
                                 } else {
@@ -4992,7 +4963,12 @@ impl App {
                             };
                             if let Err(e) = res {
                                 eprintln!("{}: {e}", self.tracks[i].title);
+                                // Else the song before would go on under this one's name.
+                                a.stop();
                             }
+                            // Set on every song: the one after a long talk goes back to the songs' speed.
+                            let length = a.duration().or_else(|| extras::listed_secs(&self.tracks[i].duration));
+                            a.set_speed(extras::speed_for(self.config.speed, self.config.talk_speed, length));
                             if self.resume_at > 1.0 {
                                 a.seek(self.resume_at);
                                 self.at = self.resume_at;
@@ -5002,9 +4978,12 @@ impl App {
                                 a.pause();
                             }
                         }
-                        (Err(e), _) => {
+                        (Err(e), audio) => {
                             eprintln!("{}: {e}", self.tracks[i].title);
                             self.playing = false;
+                            if let Some(a) = audio {
+                                a.stop();
+                            }
                         }
                         _ => {}
                     }
@@ -5012,7 +4991,7 @@ impl App {
                 Got::Cover(t, img, square) if t == self.ticket => {
                     self.tint = average(&img);
                     if let Some(g) = &self.gpu {
-                        for (view, img) in [(&g.views[0], &img), (&g.views[2], &square)] {
+                        for (view, img) in [(&g.glass.views[0], &img), (&g.glass.views[2], &square)] {
                             let (w, h) = img.dimensions();
                             g.queue.write_texture(
                                 wgpu::TexelCopyTextureInfo { texture: view.texture(), mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
@@ -5030,14 +5009,30 @@ impl App {
                 Got::Segments(t, segs) if t == self.ticket => {
                     self.skip_segments = segs;
                 }
+                Got::Said(msg) => self.toast(msg),
+                Got::Icon(path, img) => self.icon_picked(path, img),
+                Got::Folder(dir) => self.folder_picked(dir),
+                Got::AutoEq(found) => self.autoeq_found(found),
+                Got::Taste(answer, fixing) => self.taste_answered(answer, fixing),
+                Got::Cache(left, freed) => {
+                    self.cache_bytes = left;
+                    if let Some(freed) = freed {
+                        // Songs fetched ahead may be gone with the rest.
+                        self.looked_ahead.clear();
+                        let size = rymplayer::stream::size_text(freed);
+                        self.toast(if self.config.arabic { format!("انمسح {size} من الأغاني المحفوظة") } else { format!("Cleared {size} of saved songs") });
+                    }
+                }
                 Got::ConfigChanged => {
                     let fresh = rymplayer::config::Config::load();
-                    rymplayer::fx::set(fresh.fx());
-                    if let Some(a) = &self.audio {
-                        a.set_speed(fresh.speed);
-                    }
+                    apply_settings(&fresh);
+                    let new_icon = fresh.gui_icon != self.config.gui_icon;
                     self.config_base = fresh.clone();
                     self.config = fresh;
+                    self.apply_speed();
+                    if new_icon {
+                        self.apply_icon(&extras::icon_image(self.config.gui_icon.as_deref()));
+                    }
                 }
                 Got::Thumb(id, Some(px)) => {
                     if let (Some(ui), Some(g)) = (&mut self.ui, &self.gpu) {
@@ -5077,7 +5072,9 @@ impl App {
                         K::Next => self.next(),
                         K::Previous => self.skip(-1),
                         K::SetPosition(souvlaki::MediaPosition(at)) => {
-                            if let Some(a) = &self.audio {
+                            if !self.loading
+                                && let Some(a) = &self.audio
+                            {
                                 a.seek(at.as_secs_f32());
                             }
                         }
@@ -5101,15 +5098,8 @@ impl App {
                     self.apply_theme(&text);
                     self.title();
                 }
-                Got::Found(Ok(found)) if !found.is_empty() => {
-                    self.queue.clear();
-                    self.tracks = found;
-                    self.reset_scroll();
-
-                    // The first result plays, its name on the bar.
-                    self.playing = true;
-                    self.skip(-(self.song as isize));
-                }
+                // The first result plays, its name on the bar.
+                Got::Found(Ok(found)) if !found.is_empty() => self.play_from(found, 0),
                 Got::List(shelf, _) | Got::Playlists(shelf, _) if shelf != self.shelf => {}
                 Got::List(_, Ok(list)) if !list.is_empty() => {
                     // The song playing keeps playing, and stays in the list.
@@ -5132,21 +5122,26 @@ impl App {
                     let why = r.err().map_or((if self.config.arabic { "فاضية" } else { "Empty" }).to_string(), |e| e.to_string());
                     self.toast(why);
                 }
-                Got::Radio(title, Ok(list)) if !list.is_empty() => {
-                    self.view_title = Some(if self.config.arabic { format!("راديو: {title}") } else { format!("Radio: {title}") });
-                    self.playlists.clear();
-                    self.queue.clear();
-                    self.reset_scroll();
+                // Another song was picked while the auto radio was on its way.
+                Got::Radio(_, true, _) if !self.radio_coming => {}
+                Got::Radio(title, _, Ok(list)) if !list.is_empty() => {
                     self.kb_row = None;
-                    self.tracks = list;
-                    self.playing = true;
-                    self.skip(-(self.song as isize));
+                    self.play_from(list, 0);
+                    self.view_title = Some(if self.config.arabic { format!("راديو: {title}") } else { format!("Radio: {title}") });
                     self.toast(if self.config.arabic { format!("اشتغل الراديو 📻 ({} أغنية)", self.tracks.len()) } else { format!("Radio started 📻 ({} songs)", self.tracks.len()) });
                 }
-                Got::Radio(_, r) => {
+                Got::Radio(_, ended, r) => {
                     let fallback = if self.config.arabic { "ما لقينا أغاني مشابهة" } else { "No similar songs found" };
                     let why = r.err().map_or(fallback.to_string(), |e| e.to_string());
                     self.toast(why);
+                    // Nothing follows the song that ended: stop there, without asking again.
+                    if ended {
+                        self.radio_coming = false;
+                        (self.playing, self.ended_naturally) = (false, false);
+                        if let Some(a) = &mut self.audio {
+                            a.stop();
+                        }
+                    }
                 }
                 Got::Downloaded(title, Ok(_)) => self.toast(if self.config.arabic { format!("انحفظت بالأوفلاين ✓ {title}") } else { format!("Saved offline ✓ {title}") }),
                 Got::Downloaded(title, Err(e)) => self.toast(if self.config.arabic { format!("فشل تنزيل {title}: {e}") } else { format!("Download failed {title}: {e}") }),
@@ -5176,7 +5171,7 @@ impl App {
         self.tick_listened();
         match &mut self.audio {
             // A real song: its own clock, and the next one when it ends.
-            Some(a) if a.is_loaded() => {
+            Some(a) if a.is_loaded() && !self.loading => {
                 a.tick();
                 self.at = a.position();
                 if self.playing
@@ -5189,7 +5184,11 @@ impl App {
                     let msg = if self.config.arabic { "تخطّى مقطع غير موسيقي (SponsorBlock)" } else { "Skipped non-music segment (SponsorBlock)" };
                     self.status = Some((msg.to_string(), Instant::now()));
                 }
-                if a.finished() {
+                let (finished, duration) = (a.finished(), a.duration());
+                // Looked for only near the end: it reads back seconds of what played.
+                let near = duration.is_some_and(|d| self.at >= d - rymplayer::automix::WINDOW_SECS);
+                let faded = self.config.automix && near && a.faded_out();
+                if finished || (self.playing && self.follow_due(duration, faded)) {
                     self.advance_on_end();
                 } else if self.playing && self.session_at.elapsed().as_secs() >= 20 {
                     self.save_session();
@@ -5201,6 +5200,8 @@ impl App {
                     self.advance_on_end();
                 }
             }
+            // While the next song opens the player still holds the one before: only its fade moves.
+            Some(a) => a.tick(),
             _ => {}
         }
         if self.last_flush.elapsed().as_secs() >= 30 {
@@ -5250,15 +5251,30 @@ impl App {
         } else {
             0.0
         };
-        let mut u = vec![sw, sh, g.bg_size[0], g.bg_size[1], self.mouse[0], self.mouse[1], self.blur, self.bend, self.disp, 34.0 * k, aurora_bass, 40.0 * k, (self.at / self.length()).min(1.0), k, style_val, u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]) as f32];
+        let mut u = glass::Uniforms {
+            screen: [sw, sh],
+            bg: g.bg_size,
+            mouse: self.mouse,
+            blur: self.blur,
+            bend: self.bend,
+            disp: self.disp,
+            band: 34.0 * k,
+            surface: aurora_bass,
+            merge: 40.0 * k,
+            progress: (self.at / self.length()).min(1.0),
+            k,
+            style: style_val,
+            tint: glass::rgb(self.tint),
+            ..Default::default()
+        };
         // Expressive: the window is the scheme's surface, the panels its container.
         if let Some(r) = self.roles() {
-            u[10] = r.surface as f32;
-            u[15] = r.surface_container as f32;
+            u.surface = r.surface as f32;
+            u.tint = r.surface_container as f32;
         }
         // Frosted: the blur without the bend.
         if self.style == 1 {
-            u[7] = 0.0;
+            u.bend = 0.0;
         }
         // Shapes: the panel and the bar (layer 0), the buttons (layer 1), the rest unused.
         let pills = self.pill_mode();
@@ -5288,7 +5304,7 @@ impl App {
         };
         let layer = |n: f32| -> Vec<[f32; 4]> { rects.iter().zip(&info).filter(|(_, i)| i[1] == n).map(|(r, _)| *r).collect() };
         let (l0, l1) = (layer(0.0), layer(1.0));
-        let (glass0, glass1, mut on_bar, mut on_panel, whole) = (if l0.is_empty() { [0.0; 4] } else { around(&l0, 120.0) }, if l1.is_empty() { [0.0; 4] } else { around(&l1, 120.0) }, around(&[bar], 0.0), around(&[self.rect], 0.0), [0.0, 0.0, sw, sh]);
+        let (glass0, glass1, mut on_bar, mut on_panel) = (if l0.is_empty() { [0.0; 4] } else { around(&l0, 120.0) }, if l1.is_empty() { [0.0; 4] } else { around(&l1, 120.0) }, around(&[bar], 0.0), around(&[self.rect], 0.0));
         if pills {
             // The song and the progress are drawn by the UI layer; the old panel's text isn't shown.
             (on_bar, on_panel) = ([0.0; 4], [0.0; 4]);
@@ -5302,10 +5318,12 @@ impl App {
             info[7] = [18.0 * k, 2.0, 0.0, 0.0];
         }
         // The screen behind the window: its corner in the monitor's pixels, and whether a picture is in.
-        let flags = cap_flags(g.config.format.is_srgb(), self.song_color, self.is_light_bg());
+        // A maximized or full-screen window has no edges to bend at.
+        let edged = !g.window.is_maximized() && g.window.fullscreen().is_none();
+        let flags = glass::flags(g.config.format.is_srgb(), self.song_color, self.is_light_bg()) + if edged { glass::EDGES } else { 0.0 };
         #[cfg(windows)]
         let cap = match &self.capture {
-            Some(c) if c.total() > 0 && g.desk_idx.is_some() => {
+            Some(c) if c.total() > 0 && g.glass.desk_idx.is_some() => {
                 let p = g.window.inner_position().unwrap_or_default();
                 [(p.x - c.origin[0]) as f32, (p.y - c.origin[1]) as f32, 1.0, flags]
             }
@@ -5325,12 +5343,13 @@ impl App {
             self.drops = Default::default();
         }
         let drops = self.drops.instances(k);
-        let drop_count = drops.len() as u32;
-        g.queue.write_buffer(&g.bead_buf, 0, bytemuck::cast_slice(&drops));
-        u.extend(cap);
-        u.extend(rects.into_iter().flatten());
-        u.extend(info.into_iter().flatten());
-        g.queue.write_buffer(&g.uniforms, 0, bytemuck::cast_slice(&u));
+        u.cap = cap;
+        u.rect.copy_from_slice(&rects);
+        u.info.copy_from_slice(&info);
+        if let Some(g) = &mut self.gpu {
+            g.glass.write(&g.queue, &u, &drops);
+        }
+        let (Some(g), Some(ui)) = (&self.gpu, &mut self.ui) else { return };
 
         let frame = match g.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -5347,79 +5366,11 @@ impl App {
         };
         let view = frame.texture.create_view(&Default::default());
         let mut enc = g.device.create_command_encoder(&Default::default());
-        let pass = |enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, bind: &wgpu::BindGroup, draws: &[(&wgpu::RenderPipeline, u32, [f32; 4])]| {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-                })],
-                ..Default::default()
-            });
-            pass.set_bind_group(0, bind, &[]);
-            for (p, layer, [x0, y0, x1, y1]) in draws {
-                let (x0, y0) = (x0.max(0.0) as u32, y0.max(0.0) as u32);
-                let (x1, y1) = (x1.min(sw).ceil() as u32, y1.min(sh).ceil() as u32);
-                if x1 <= x0 || y1 <= y0 {
-                    continue;
-                }
-                pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
-                pass.set_pipeline(p);
-                pass.draw(0..3, *layer..*layer + 1);
-            }
-        };
-        let room = [g.room[0] as f32, g.room[1] as f32];
-        pass(&mut enc, &g.targets[0], &g.binds[0], &[(&g.scene, 0, whole)]);
-        // The pages' content goes into the scene, so the glass bends it.
-        if let Some(ui) = &mut self.ui {
-            ui.render(&g.device, &g.queue, &mut enc, &g.targets[0], room, ui::CONTENT);
-        }
         // Expressive and mini-player draw their own panels/bars with the UI layer: no glass.
         let flat = self.style == EXPRESSIVE || self.mini_mode;
-        let none = [0.0; 4];
-        let (glass0, on_bar, glass1, on_panel) = if flat { (none, none, none, none) } else { (glass0, on_bar, glass1, on_panel) };
-        pass(&mut enc, &g.targets[1], &g.binds[1], &[(&g.copy, 0, whole), (&g.glass, 0, glass0), (&g.bar, 0, on_bar)]);
-        // A drop shows what is under it, and the menu's glass what is under the menu (buttons and
-        // covers included): with either, the frame is put together in the first in-between
-        // texture; without, straight onto the window.
-        let wet = drop_count > 0;
-        let offscreen = wet || menu.is_some();
-        pass(&mut enc, if offscreen { &g.targets[0] } else { &view }, &g.binds[2], &[(&g.copy, 0, whole), (&g.glass, 1, glass1), (&g.text, 0, on_panel)]);
-        if offscreen && let Some(ui) = &mut self.ui {
-            ui.render(&g.device, &g.queue, &mut enc, &g.targets[0], room, ui::OVER);
-        }
-        // The menu's blur across, into the second texture (nothing reads it after this).
-        if let Some([x, y, w, h]) = menu {
-            let m = self.bend + 24.0 * k;
-            pass(&mut enc, &g.targets[1], &g.binds[1], &[(&g.menu_blur, 0, [x - m, y - m, x + w + m, y + h + m])]);
-        }
-        // From the frame off screen onto `target`: the frame, the drops on it, the menu's pane
-        // (over the drops, which would show what's under it sharp).
-        let compose = |enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView| {
-            if !offscreen {
-                return;
-            }
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: target, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })],
-                ..Default::default()
-            });
-            pass.set_bind_group(0, &g.binds[1], &[]);
-            pass.set_pipeline(&g.copy);
-            pass.draw(0..3, 0..1);
-            if wet {
-                pass.set_pipeline(&g.bead);
-                pass.set_vertex_buffer(0, g.bead_buf.slice(..));
-                pass.draw(0..6, 0..drop_count);
-            }
-            if menu.is_some() {
-                pass.set_bind_group(0, &g.binds[2], &[]);
-                pass.set_pipeline(&g.menu);
-                pass.draw(0..3, 0..1);
-            }
-        };
+        let areas = if flat { glass::Areas::default() } else { glass::Areas { glass0, bar: on_bar, glass1, text: on_panel } };
+        // The pages' content goes into the scene, so the glass bends it.
+        g.glass.behind(&g.device, &g.queue, &mut enc, ui, &areas);
         let shot_readback = if self.take_screenshot {
             self.take_screenshot = false;
             let is_8bit = matches!(
@@ -5443,16 +5394,7 @@ impl App {
                     view_formats: &[],
                 });
                 let shot_view = shot_tex.create_view(&Default::default());
-                if !offscreen {
-                    pass(&mut enc, &shot_view, &g.binds[2], &[(&g.copy, 0, whole), (&g.glass, 1, glass1), (&g.text, 0, on_panel)]);
-                    if let Some(ui) = &mut self.ui {
-                        ui.render(&g.device, &g.queue, &mut enc, &shot_view, [sw, sh], ui::OVER);
-                    }
-                }
-                compose(&mut enc, &shot_view);
-                if let Some(ui) = &mut self.ui {
-                    ui.render(&g.device, &g.queue, &mut enc, &shot_view, [sw, sh], ui::MENU);
-                }
+                g.glass.onto(&g.device, &g.queue, &mut enc, ui, &areas, &shot_view);
                 let bpr = (tw * 4).div_ceil(256) * 256;
                 let buf = g.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("screenshot-buf"),
@@ -5470,14 +5412,8 @@ impl App {
         } else {
             None
         };
-        if !offscreen && let Some(ui) = &mut self.ui {
-            ui.render(&g.device, &g.queue, &mut enc, &view, [sw, sh], ui::OVER);
-        }
-        compose(&mut enc, &view);
-        if let Some(ui) = &mut self.ui {
-            ui.render(&g.device, &g.queue, &mut enc, &view, [sw, sh], ui::MENU);
-            ui.end();
-        }
+        g.glass.onto(&g.device, &g.queue, &mut enc, ui, &areas, &view);
+        ui.end();
         g.queue.submit([enc.finish()]);
         let t1 = Instant::now();
         g.queue.present(frame);
@@ -5607,13 +5543,6 @@ fn trace(s: std::fmt::Arguments) {
     }
 }
 
-/// RyM's icon for the window and the taskbar.
-fn window_icon() -> Option<winit::window::Icon> {
-    let img = image::load_from_memory(include_bytes!("../../RyM/assets/icons/rym-slint.png")).ok()?.to_rgba8();
-    let (w, h) = img.dimensions();
-    winit::window::Icon::from_rgba(img.into_raw(), w, h).ok()
-}
-
 fn main() {
     #[cfg(windows)]
     if std::env::var_os("RYM_ENGINE_CAPTURE_TEST").is_some() {
@@ -5654,8 +5583,7 @@ fn main() {
     let audio = rymplayer::audio::Audio::new().map_err(|e| eprintln!("no sound: {e}")).ok();
     // RyM's own sound: its last volume, speed and EQ.
     let config = rymplayer::config::Config::load();
-    rymplayer::fx::set(config.fx());
-    rymplayer::stream::prefer_lossless(config.prefer_lossless);
+    apply_settings(&config);
     if let Some(a) = &audio {
         a.set_volume(rymplayer::session::load().map_or(0.8, |s| s.volume).clamp(0.0, config.volume_max.clamp(1.0, 3.0)));
         a.set_speed(config.speed);
@@ -5696,6 +5624,7 @@ fn main() {
         slot: Instant::now(),
         gap: std::time::Duration::from_secs(1) / 60,
         due: None,
+        draw_at: None,
         lyrics: Vec::new(),
         romaji: Vec::new(),
         lyrics_offset: 0.0,
@@ -5730,6 +5659,10 @@ fn main() {
         drops: Default::default(),
         rain_only: false,
         cursor_in: false,
+        app_icon: extras::icon_tile(config.gui_icon.as_deref(), &extras::icon_image(config.gui_icon.as_deref())),
+        edge_cursor: None,
+        bar_pressed: None,
+        quit: false,
         panel_lyrics: false,
         panel_lyric_scroll: 0.0,
         panel_lyric_target: 0.0,
@@ -5773,6 +5706,9 @@ fn main() {
         home_at: None,
         update_note: String::new(),
         ended_naturally: false,
+        radio_coming: false,
+        follow_on: false,
+        follow_ticket: 0,
         resume_at: at0,
         played_any: false,
         session_at: Instant::now(),
@@ -5783,7 +5719,16 @@ fn main() {
         home_cards: Vec::new(),
         mini_mode: false,
         saved_full_size: [1100.0, 720.0],
+        saved_screen: (false, None),
         sleep_until: None,
+        cache_bytes: 0,
+        settings_h: 0.0,
+        taste_text: String::new(),
+        taste_fix: String::new(),
+        taste_busy: false,
+        reset_date_text: String::new(),
+        autoeq_text: String::new(),
+        reset_asked: None,
         queue: Vec::new(),
         menu: None,
         kb_row: None,
@@ -5832,7 +5777,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{cap_flags, lyric_frac};
+    use super::lyric_frac;
     use rymplayer::api::Track;
 
     #[test]
@@ -5844,16 +5789,6 @@ mod tests {
         assert_eq!(lyric_frac(1.0, 5.0, 120.0), 0.0);
         // An unknown length (0) must not divide by zero.
         assert!(lyric_frac(10.0, 0.0, 0.0).is_finite());
-    }
-
-    #[test]
-    fn shader_flags_carry_srgb_and_song_colour_independently() {
-        assert_eq!(cap_flags(false, true, false), 0.0);
-        assert_eq!(cap_flags(true, true, false), 1.0);
-        assert_eq!(cap_flags(false, false, false), 2.0);
-        assert_eq!(cap_flags(true, false, false), 3.0);
-        assert_eq!(cap_flags(false, false, true), 6.0);
-        assert_eq!(cap_flags(true, false, true), 7.0);
     }
 
     #[test]
@@ -5900,111 +5835,6 @@ mod tests {
         }
         assert_eq!(frame_gap(fast, true, false, 0), Duration::from_secs(1) / 30, "another window is in front");
         assert_eq!(frame_gap(slow, true, true, 0), slow, "never faster than the screen");
-    }
-
-    /// The glass context menu, drawn off screen over rows of white words. Nothing sharp may come
-    /// through it, and it stays dark enough for its own white words (light enough in Light Mode).
-    /// `MENU_PREVIEW=out.png cargo test --release glass_menu` saves a picture of it.
-    #[test]
-    fn a_glass_menu_hides_what_is_under_it() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else { return };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
-        let (w, h, format) = (640u32, 768u32, wgpu::TextureFormat::Rgba8UnormSrgb);
-        let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
-        let tex = || device.create_texture(&wgpu::TextureDescriptor { label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[] });
-        let (frame, across, out) = (tex(), tex(), tex());
-        let (frame_view, across_view, out_view) = (frame.create_view(&Default::default()), across.create_view(&Default::default()), out.create_view(&Default::default()));
-        let read = |t: &wgpu::Texture| {
-            let buf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (w * h * 4) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
-            let mut enc = device.create_command_encoder(&Default::default());
-            enc.copy_texture_to_buffer(t.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) } }, size);
-            queue.submit([enc.finish()]);
-            buf.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
-            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-            image::RgbaImage::from_raw(w, h, buf.slice(..).get_mapped_range().unwrap().to_vec()).unwrap()
-        };
-        let dummy = crate::texture(&device, &queue, 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0; 4]);
-        let mut ui = super::ui::Ui::new(&device, format, &dummy);
-        let mut fonts = cosmic_text::FontSystem::new();
-        ui.begin(1.5);
-        ui.layer = super::ui::CONTENT;
-        for i in 0..20 {
-            ui.text(&mut fonts, "أغنية عنوانها طويل — A SONG WITH A LONG TITLE 1234567890", 12.0, 8.0 + 38.0 * i as f32, 24.0, [1.0; 4], 620.0);
-        }
-        let items = ["تشغيل الآن", "تشغيل تالي (انتظار)", "بدء راديو", "إعجاب ♥", "مشاهدة الفيديو", "صفحة الفنان", "صفحة الألبوم", "تنزيل للأوفلاين", "نسخ الاسم", "Recommend more", "Don't recommend"];
-        ui.menu(&mut fonts, [90.0, 60.0], [w as f32, h as f32], &items, true);
-        let card = ui.menu_card.expect("a glass menu says where its pane goes");
-
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 336, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-        let layout = crate::glass_layout(&device);
-        let views = std::array::from_fn(|_| dummy.clone());
-        let [bind, bind_across] = [&frame_view, &across_view].map(|under| crate::make_bind((&device, &layout, &uniforms, &sampler, &views, &dummy), under));
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("glass.wgsl").into()) });
-        let copy = crate::screen_pipeline(&device, &pl, &shader, format, "fs_copy", None);
-        let blur = crate::screen_pipeline(&device, &pl, &shader, format, "fs_menu_blur", None);
-        let glass = crate::screen_pipeline(&device, &pl, &shader, format, "fs_menu", Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING));
-        let draw = |enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, clear: wgpu::Color, pipelines: &[(&wgpu::RenderPipeline, &wgpu::BindGroup)]| {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: target, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store } })],
-                ..Default::default()
-            });
-            for (p, bind) in pipelines {
-                pass.set_bind_group(0, *bind, &[]);
-                pass.set_pipeline(p);
-                pass.draw(0..3, 0..1);
-            }
-        };
-        // The dark window with its words.
-        let mut enc = device.create_command_encoder(&Default::default());
-        draw(&mut enc, &frame_view, wgpu::Color { r: 0.01, g: 0.012, b: 0.02, a: 1.0 }, &[]);
-        ui.render(&device, &queue, &mut enc, &frame_view, [w as f32, h as f32], super::ui::CONTENT);
-        queue.submit([enc.finish()]);
-        let behind = read(&frame);
-        // Inside the pane, away from its rim.
-        let inside = |img: &image::RgbaImage| {
-            let (x0, y0) = ((card[0] + 30.0) as u32, (card[1] + 30.0) as u32);
-            let (x1, y1) = ((card[0] + card[2] - 30.0) as u32, (card[1] + card[3] - 30.0) as u32);
-            let lum: Vec<(u32, u32)> = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| {
-                let p = img.get_pixel(x, y).0;
-                (((p[0] as u32 * 2 + p[1] as u32 * 5 + p[2] as u32) / 8), p[3] as u32)
-            }).collect();
-            let min = lum.iter().map(|l| l.0).min().unwrap();
-            let max = lum.iter().map(|l| l.0).max().unwrap();
-            let mean = lum.iter().map(|l| l.0).sum::<u32>() / lum.len() as u32;
-            (min, max, mean, lum.iter().map(|l| l.1).min().unwrap())
-        };
-        let (min, max, ..) = inside(&behind);
-        assert!(max - min > 150, "the words behind are bright on dark ({min}..{max})");
-        for (flags, light) in [(0.0f32, false), (4.0, true)] {
-            let mut u = [0.0f32; 84];
-            (u[0], u[1], u[2], u[3], u[4], u[5]) = (w as f32, h as f32, 1.0, 1.0, -1000.0, -1000.0);
-            (u[6], u[7], u[13], u[14], u[19]) = (1.83, 17.0, 1.5, 10.0, flags);
-            u[20 + 7 * 4..20 + 8 * 4].copy_from_slice(&card);
-            u[52 + 7 * 4..52 + 7 * 4 + 2].copy_from_slice(&[27.0, 2.0]);
-            queue.write_buffer(&uniforms, 0, bytemuck::cast_slice(&u));
-            let mut enc = device.create_command_encoder(&Default::default());
-            draw(&mut enc, &across_view, wgpu::Color::TRANSPARENT, &[(&blur, &bind)]);
-            draw(&mut enc, &out_view, wgpu::Color::TRANSPARENT, &[(&copy, &bind), (&glass, &bind_across)]);
-            queue.submit([enc.finish()]);
-            let pane = read(&out);
-            let (min, max, mean, alpha) = inside(&pane);
-            assert_eq!(alpha, 255, "nothing shows through sharp");
-            assert!(max - min < 48, "the words behind are only a soft shade ({min}..{max}, light {light})");
-            assert!(if light { mean > 200 } else { mean < 90 }, "the pane suits its words (mean {mean}, light {light})");
-            assert_eq!(pane.get_pixel(w - 2, h - 2), behind.get_pixel(w - 2, h - 2), "far from the menu nothing changes");
-            // The finished menu, words and all, to look at.
-            if let Some(path) = std::env::var_os("MENU_PREVIEW").filter(|_| !light) {
-                let mut enc = device.create_command_encoder(&Default::default());
-                ui.render(&device, &queue, &mut enc, &out_view, [w as f32, h as f32], super::ui::MENU);
-                queue.submit([enc.finish()]);
-                read(&out).save(path).unwrap();
-            }
-        }
     }
 
     #[test]

@@ -570,7 +570,7 @@ impl App {
                 0 => if let Some(t) = cur.clone() { self.toggle_like(t); },
                 1 => { self.shuffle = !self.shuffle; let m = if self.shuffle { self.tr("الخلط: شغال", "Shuffle: On") } else { self.tr("الخلط: طافي", "Shuffle: Off") }.to_string(); self.toast(m); }
                 2 => { self.repeat = self.repeat.next(); let l = self.repeat.label(ar); self.toast(l); }
-                3 => if let Some(t) = cur.clone() { self.start_radio(t); },
+                3 => if let Some(t) = cur.clone() { self.start_radio(t, false); },
                 _ => {}
             }
         }
