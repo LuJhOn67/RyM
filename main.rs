@@ -16,6 +16,7 @@ mod alarm;
 mod titlebar;
 mod extras;
 mod phone;
+mod tray;
 mod points;
 mod follow;
 mod aiset;
@@ -75,6 +76,8 @@ enum UserEvent {
     Wake,
     AccessKit(accesskit_winit::Event),
     Taskbar(u8),
+    /// The icon by the clock: "show", or one of its menu's items.
+    Tray(String),
 }
 
 impl From<accesskit_winit::Event> for UserEvent {
@@ -474,6 +477,7 @@ struct App {
     account: u32,
     accounts: accounts::Accounts,
     phone: phone::Phone,
+    tray: tray::Tray,
     /// How far the Home page is scrolled, and how tall its content was last drawn.
     home_scroll: f32,
     home_scroll_to: f32,
@@ -2337,6 +2341,7 @@ impl App {
 
         self.phones_card(&mut ui, fonts, sw, sh, k);
         self.peer_card(&mut ui, fonts, sw, sh, k);
+        self.close_card(&mut ui, fonts, sw, sh, k);
 
         // Popup context menu on top of everything.
         let mut menu_act = None;
@@ -2555,7 +2560,7 @@ impl App {
             *expand = true;
         }
         if ui.button(fonts, [card[0] + card[2] - 72.0 * k, card[1] + 8.0 * k, 30.0 * k, 28.0 * k], "×") {
-            self.quit = true;
+            self.close_requested();
         }
         // Compact controls: Prev, Play/Pause, Next, Like.
         let liked = self.tracks.get(self.song).is_some_and(|t| self.likes.contains(&t.video_id));
@@ -4247,7 +4252,7 @@ impl App {
                         }
                     }
                 } else if id == a11y::CLOSE {
-                    self.quit = true;
+                    self.close_requested();
                 } else if id == a11y::PREV {
                     self.skip(-1);
                 } else if id == a11y::PLAY {
@@ -4605,6 +4610,7 @@ impl ApplicationHandler<UserEvent> for App {
                     g.window.request_redraw();
                 }
             }
+            UserEvent::Tray(id) => self.tray_pick(&id),
             UserEvent::Taskbar(btn) => match btn {
                 0 => self.skip(-1),
                 1 => self.toggle(),
@@ -4713,7 +4719,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.check_points_reset();
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         // Anything but the redraw itself (a drag of the window, a key, the pointer) wants the screen's own pace.
         if !matches!(event, WindowEvent::RedrawRequested) {
             self.rain_only = false;
@@ -4729,10 +4735,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let Some(g) = &mut self.gpu else { return };
         match event {
-            WindowEvent::CloseRequested => {
-                self.save_on_exit();
-                el.exit();
-            }
+            WindowEvent::CloseRequested => self.close_requested(),
             WindowEvent::Resized(s) => {
                 if s.width == 0 || s.height == 0 {
                     return;
@@ -4913,6 +4916,12 @@ impl ApplicationHandler<UserEvent> for App {
             el.exit();
             return;
         }
+        let unseen = self.unseen();
+        if unseen {
+            // shortcut: the demo list's own clock stands still meanwhile (there is no sound to keep up with).
+            self.advance(0.0);
+            self.due = None;
+        }
         self.tell_phones();
         let alarm = self.check_alarm();
         let background = self.background();
@@ -4922,7 +4931,7 @@ impl ApplicationHandler<UserEvent> for App {
         } else {
             self.playing.then(|| Instant::now() + self.next_change())
         };
-        let toast_end = self.status.as_ref().map(|(_, t)| *t + std::time::Duration::from_millis(3600));
+        let toast_end = self.status.as_ref().filter(|_| !unseen).map(|(_, t)| *t + std::time::Duration::from_millis(3600));
         self.draw_at = [self.due, tick, toast_end, self.sleep_until, self.capture_retry_at.filter(|t| *t > Instant::now()), #[cfg(windows)] self.capture_starting.as_ref().map(|(s, _)| s.deadline()).filter(|t| *t > Instant::now())].into_iter().flatten().min();
         let soonest = [self.draw_at, alarm, background].into_iter().flatten().min();
         el.set_control_flow(match soonest {
@@ -4961,7 +4970,7 @@ impl App {
     /// a pixel, or the next lyrics line starts. Between a 20th of a second and one second, so
     /// a laptop isn't woken ten times a second for nothing.
     fn next_change(&self) -> std::time::Duration {
-        let hidden = self.gpu.as_ref().is_some_and(|g| g.window.is_minimized() == Some(true));
+        let hidden = self.unseen();
         if let Some(every) = look::frame_every(self.motion.moved, self.playing, hidden) {
             return every;
         }
@@ -4990,7 +4999,7 @@ impl App {
             self.capture_failed = false;
             self.capture_retry_at = None;
         }
-        let want = self.desktop_capture && self.desktop_glass && self.style == 0 && g.window.is_minimized() != Some(true) && !self.capture_failed;
+        let want = self.desktop_capture && self.desktop_glass && self.style == 0 && !self.tray.hidden && g.window.is_minimized() != Some(true) && !self.capture_failed;
         let pos = g.window.inner_position().unwrap_or_default();
         let size = g.window.inner_size();
         let centre = (pos.x + size.width as i32 / 2, pos.y + size.height as i32 / 2);
@@ -5099,22 +5108,9 @@ impl App {
     #[cfg(not(windows))]
     fn sync_capture(&mut self) {}
 
-    fn draw(&mut self) {
-        let t0 = Instant::now();
-        // At most one draw per screen refresh, but never hold back a resize.
-        let resizing = self.gpu.as_ref().is_some_and(|g| g.force_fit || [g.config.width, g.config.height] != g.desired);
-        let focused = self.gpu.as_ref().is_some_and(|g| g.window.has_focus());
-        let gap = frame_gap(self.gap, self.rain_only, focused, self.fps_limit);
-        if !resizing && self.bench.is_none() && t0 < self.slot + gap {
-            self.due = Some(self.slot + gap);
-            return;
-        }
-        self.due = None;
-        // Real time for the song; at most a 30th of a second per step for the springs.
-        let real = self.last.elapsed().as_secs_f32().min(1.0);
-        let dt = real.min(1.0 / 30.0);
-        self.last = Instant::now();
-        self.slot = pace(self.slot, t0, gap);
+    /// Answers from the background, the playing song and what follows it: everything that must
+    /// go on whether or not the window is drawn. `real` is the time since the last frame.
+    fn advance(&mut self, real: f32) {
         while let Ok(got) = self.rx.try_recv() {
             let Some(got) = accounts::current(got, self.account) else { continue };
             match got {
@@ -5437,6 +5433,29 @@ impl App {
         }
         self.follow_lyrics();
         self.tell_media();
+    }
+
+    fn draw(&mut self) {
+        // Hidden by the clock: `about_to_wait` keeps the songs going.
+        if self.tray.hidden {
+            return;
+        }
+        let t0 = Instant::now();
+        // At most one draw per screen refresh, but never hold back a resize.
+        let resizing = self.gpu.as_ref().is_some_and(|g| g.force_fit || [g.config.width, g.config.height] != g.desired);
+        let focused = self.gpu.as_ref().is_some_and(|g| g.window.has_focus());
+        let gap = frame_gap(self.gap, self.rain_only, focused, self.fps_limit);
+        if !resizing && self.bench.is_none() && t0 < self.slot + gap {
+            self.due = Some(self.slot + gap);
+            return;
+        }
+        self.due = None;
+        // Real time for the song; at most a 30th of a second per step for the springs.
+        let real = self.last.elapsed().as_secs_f32().min(1.0);
+        let dt = real.min(1.0 / 30.0);
+        self.last = Instant::now();
+        self.slot = pace(self.slot, t0, gap);
+        self.advance(real);
         if let Some(g) = &mut self.gpu
             && (g.force_fit || [g.config.width, g.config.height] != g.desired)
         {
@@ -5934,6 +5953,7 @@ fn main() {
         account: 0,
         accounts: Default::default(),
         phone: Default::default(),
+        tray: Default::default(),
         update_note: String::new(),
         ended_naturally: false,
         radio_coming: false,

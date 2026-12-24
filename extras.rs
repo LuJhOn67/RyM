@@ -109,6 +109,7 @@ impl App {
             }
             g.window.request_redraw();
         }
+        self.tray_icon_changed(img);
     }
 
     fn set_icon(&mut self, choice: String, img: &image::RgbaImage) {
@@ -402,6 +403,7 @@ impl App {
         y = self.more_rows(ui, fonts, x, y, max_x, k);
         y = self.account_rows(ui, fonts, x, y, max_x, k);
         y = self.phone_rows(ui, fonts, x, y, k);
+        y = self.close_rows(ui, fonts, x, y, k);
 
         head(ui, fonts, self.tr("مصدر الصوت ومجلدات الأغاني", "Audio source & music folders"), y);
         y += 34.0 * k;

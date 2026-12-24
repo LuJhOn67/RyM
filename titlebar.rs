@@ -138,7 +138,7 @@ impl App {
                 match i {
                     0 => window.set_minimized(true),
                     1 => window.set_maximized(!maximized),
-                    _ => self.quit = true,
+                    _ => self.close_requested(),
                 }
             }
         }
