@@ -327,7 +327,7 @@ impl App {
             }
             _ => {}
         }
-        y += 40.0 * k;
+        y = self.look_rows(ui, fonts, x, y + 40.0 * k, k);
         let focus = match self.focus.left(Instant::now()) {
             Some((_, left)) => format!("{}: {}", self.tr("مؤقت التركيز", "Focus timer"), core::mm_ss(left)),
             None => format!("{}: {}", self.tr("مؤقت التركيز", "Focus timer"), on(false, ar)),

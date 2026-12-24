@@ -121,7 +121,7 @@ impl App {
 
     /// Runs `job` (a file dialog and what follows it) on a thread of its own: closing the app
     /// would wait for one on tokio's blocking pool. `None`: the dialog was cancelled.
-    fn on_thread(&self, job: impl FnOnce() -> Option<Got> + Send + 'static) {
+    pub(super) fn on_thread(&self, job: impl FnOnce() -> Option<Got> + Send + 'static) {
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         std::thread::spawn(move || {
             if let Some(got) = job() {

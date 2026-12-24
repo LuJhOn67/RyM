@@ -335,7 +335,7 @@ impl App {
                 self.seek_to(done);
             }
             ui.rect(line, 1.5 * k, white(0.2));
-            ui.rect([line[0], line[1], line[2] * done, line[3]], 1.5 * k, white(0.92));
+            ui.accent_rect([line[0], line[1], line[2] * done, line[3]], 1.5 * k, 0.92);
             self.pill_progress_w = line[2];
             ui.fade = prev_fade;
         }
@@ -537,7 +537,7 @@ impl App {
             self.seek_to(done);
         }
         ui.rect(track, 2.0 * k, [1.0, 1.0, 1.0, 0.22]);
-        ui.rect([track[0], track[1], track[2] * done, track[3]], 2.0 * k, [1.0, 1.0, 1.0, 0.94]);
+        ui.accent_rect([track[0], track[1], track[2] * done, track[3]], 2.0 * k, 0.94);
         let knob = 12.0 * k * if ui.is_active(SEEK_BAR) { 1.2 } else { 1.0 };
         ui.rect([seek_x + seek_w * done - knob / 2.0, seek_y + 2.0 * k - knob / 2.0, knob, knob], knob / 2.0, [1.0; 4]);
         let elapsed_s = rymplayer::fmt_time(self.at);

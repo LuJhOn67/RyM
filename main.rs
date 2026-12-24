@@ -20,6 +20,7 @@ mod follow;
 mod aiset;
 mod more;
 mod keys;
+mod look;
 
 #[cfg(windows)]
 use rym_engine::capture;
@@ -308,6 +309,8 @@ struct App {
     /// The glass's look (see STYLES), and the cover's average colour for the last one.
     style: usize,
     tint: [u8; 3],
+    /// The theme and accent of the frame being drawn.
+    look: look::Look,
     /// How much red and blue bend apart at the glass's edge.
     disp: f32,
     /// The theme text this app last wrote: the watcher sends it back, and it isn't applied
@@ -854,6 +857,8 @@ enum Got {
     Cache(u64, Option<u64>),
     /// A background job's own words, for the toast.
     Said(String),
+    /// A colour file picked in the settings.
+    Colors(Result<rymplayer::themes::Theme, String>),
     /// A picture picked for the app icon: its path, and the picture if it could be read.
     Icon(String, Option<image::RgbaImage>),
     /// A music folder picked in the settings.
@@ -2068,7 +2073,8 @@ impl App {
         if self.page != Page::Settings {
             self.leave_ai(&mut ui);
         }
-        ui.light = self.is_light_bg();
+        self.look = self.look_now();
+        (ui.light, ui.colors, ui.accent) = (self.look.light, self.look.colors, self.look.accent);
         // A menu opened by this frame's click (the ••• button) must not be closed by that same click.
         let menu_before = self.menu.is_some();
         // The mini player draws no menu, so one left open must not freeze it.
@@ -2511,7 +2517,7 @@ impl App {
             self.seek_to(done);
         }
         ui.rect(bar, 2.0 * k, [1.0, 1.0, 1.0, 0.2]);
-        ui.rect([bar[0], bar[1], bar[2] * done, bar[3]], 2.0 * k, [1.0; 4]);
+        ui.accent_rect([bar[0], bar[1], bar[2] * done, bar[3]], 2.0 * k, 1.0);
     }
 
     /// The songs, one row each: the one playing lit, the one under the pointer a little.
@@ -3277,13 +3283,15 @@ impl App {
     }
 
     fn roles(&self) -> Option<rymplayer::material::Roles> {
-        (self.style == EXPRESSIVE).then(|| rymplayer::material::scheme(u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]), true))
+        let [r, g, b] = self.look.seed.unwrap_or(self.tint);
+        (self.style == EXPRESSIVE).then(|| rymplayer::material::scheme(u32::from_be_bytes([0, r, g, b]), true))
     }
 
     /// What marks the chosen tab or row: a pill in the cover's secondary colour when
     /// expressive, else white at `a`.
     fn picked(&self, a: f32) -> [f32; 4] {
-        self.roles().map_or([1.0, 1.0, 1.0, a], |r| rgba(r.secondary_container, 1.0))
+        let [red, green, blue] = self.look.accent.unwrap_or([1.0; 3]);
+        self.roles().map_or([red, green, blue, a], |r| rgba(r.secondary_container, 1.0))
     }
 
     /// Corner radius for a highlight `h` tall: a full pill when expressive.
@@ -5104,6 +5112,7 @@ impl App {
                     self.skip_segments = segs;
                 }
                 Got::Said(msg) => self.toast(msg),
+                Got::Colors(theme) => self.colors_read(theme),
                 Got::Icon(path, img) => self.icon_picked(path, img),
                 Got::Folder(dir) => self.folder_picked(dir),
                 Got::Tool(said) => {
@@ -5373,7 +5382,7 @@ impl App {
             progress: (self.at / self.length()).min(1.0),
             k,
             style: style_val,
-            tint: glass::rgb(self.tint),
+            tint: glass::rgb(self.look.bg.unwrap_or(self.tint)),
             ..Default::default()
         };
         // Expressive: the window is the scheme's surface, the panels its container.
@@ -5429,7 +5438,7 @@ impl App {
         // The screen behind the window: its corner in the monitor's pixels, and whether a picture is in.
         // A maximized or full-screen window has no edges to bend at.
         let edged = !g.window.is_maximized() && g.window.fullscreen().is_none();
-        let flags = glass::flags(g.config.format.is_srgb(), self.song_color, self.is_light_bg()) + if edged { glass::EDGES } else { 0.0 };
+        let flags = glass::flags(g.config.format.is_srgb(), self.song_color, self.look.light) + if edged { glass::EDGES } else { 0.0 } + if self.look.bg.is_some() { glass::THEMED } else { 0.0 };
         #[cfg(windows)]
         let cap = match &self.capture {
             Some(c) if c.total() > 0 && g.glass.desk_idx.is_some() => {
@@ -5707,6 +5716,7 @@ fn main() {
     let el = EventLoop::<UserEvent>::with_user_event().build().unwrap();
     let mut app = App {
         tint: average(&picture),
+        look: Default::default(),
         tracks,
         audio,
         rt: tokio::runtime::Runtime::new().unwrap(),
