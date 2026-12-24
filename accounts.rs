@@ -118,6 +118,8 @@ impl App {
         self.liked_tracks.clear();
         self.playlists.clear();
         self.forget_feed();
+        // Their dropped answers would leave these waiting.
+        (self.radio_coming, self.search_asked_for) = (false, None);
         self.start_sign_in();
     }
 

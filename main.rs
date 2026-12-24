@@ -1230,7 +1230,7 @@ impl App {
         self.view_title = Some(if ar { format!("الفنان: {name}…") } else { format!("Artist: {name}…") });
         self.toast(if ar { format!("جاي يفتح صفحة الفنان: {name}…") } else { format!("Opening artist: {name}…") });
         let header = if ar { format!("الفنان: {name}") } else { format!("Artist: {name}") };
-        self.ask(async move {
+        self.ask_account(async move {
             let played = rymplayer::recent::load();
             let (likes, plays) = artist_numbers(&name, &liked, &played);
             let numbers = if ar { format!("إعجاباتك: {likes} · تشغيلاتك: {plays}") } else { format!("Your likes: {likes} · Your plays: {plays}") };
@@ -1269,7 +1269,7 @@ impl App {
         self.page = Page::Songs;
         self.toast(if ar { format!("جاي يفتح الألبوم: {title}…") } else { format!("Opening album: {title}…") });
         let header = if ar { format!("الألبوم: {title}") } else { format!("Album: {title}") };
-        self.ask(async move {
+        self.ask_account(async move {
             let res = async {
                 let api = match signed().await {
                     Ok(a) => a,
@@ -1292,7 +1292,7 @@ impl App {
                 self.page = Page::Songs;
                 self.toast(if ar { format!("جاي يفتح القائمة: {title}…") } else { format!("Opening playlist: {title}…") });
                 let header = if ar { format!("القائمة: {title}") } else { format!("Playlist: {title}") };
-                self.ask(async move {
+                self.ask_account(async move {
                     let res = async {
                         let api = match signed().await {
                             Ok(a) => a,
@@ -1308,7 +1308,7 @@ impl App {
                 self.page = Page::Songs;
                 self.toast(if ar { format!("جاي يفتح المكس: {title}…") } else { format!("Opening mix: {title}…") });
                 let header = if ar { format!("مكس: {title}") } else { format!("Mix: {title}") };
-                self.ask(async move {
+                self.ask_account(async move {
                     let res = async {
                         let api = match signed().await {
                             Ok(a) => a,
@@ -1428,7 +1428,7 @@ impl App {
         let title = track.title.clone();
         self.toast(if self.config.arabic { format!("جاي يجهّز راديو من: {title}…") } else { format!("Starting radio from: {title}…") });
         let q = rymplayer::queue::Queue { songs: self.tracks.clone(), current: Some(self.song), added: 0 };
-        self.ask(async move {
+        self.ask_account(async move {
             let res = async {
                 let api = match signed().await {
                     Ok(a) => a,
@@ -1909,7 +1909,7 @@ impl App {
     /// Fetches YouTube Music account search history & live suggestions for `input`.
     fn request_search_suggestions(&mut self, input: String) {
         self.search_asked_for = Some(input.clone());
-        self.ask(async move {
+        self.ask_account(async move {
             let Ok(api) = suggest_api().await else { return Got::SearchSuggestions(input, Vec::new()) };
             let list = api.search_suggestions(input.clone()).await.unwrap_or_default();
             Got::SearchSuggestions(input, list)
@@ -1946,7 +1946,7 @@ impl App {
                     let ar = self.config.arabic;
                     self.page = Page::Songs;
                     self.toast(if ar { "جاي يفتح صفحة الفنان…" } else { "Opening artist…" });
-                    self.ask(async move {
+                    self.ask_account(async move {
                         let res = async {
                             let api = match signed().await {
                                 Ok(a) => a,
@@ -1961,7 +1961,7 @@ impl App {
                 }
                 Target::Spotify { link, .. } => {
                     self.toast(if self.config.arabic { "جاي يستورد رابط سبوتيفاي…" } else { "Importing Spotify link…" });
-                    self.ask(async move {
+                    self.ask_account(async move {
                         let res = async {
                             let api = match signed().await {
                                 Ok(a) => a,
@@ -2039,7 +2039,7 @@ impl App {
         }
         self.for_you_at = Some(Instant::now());
         let account = self.account;
-        self.ask(async move {
+        self.ask_account(async move {
             let api = match signed().await {
                 Ok(a) => Ok(a),
                 Err(_) => rymplayer::api::Api::guest().await,
