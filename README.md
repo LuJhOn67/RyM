@@ -12,7 +12,7 @@ engine that mixes songs like a DJ.
 
 </div>
 
-> **8.0 Beta (computers only)** is out as a [pre-release](../../releases/tag/v8.0.0-rev.1). The stable version is still 7.7.5, and the Android app is unchanged. Parts marked *8.0 Beta* below are only in it.
+> **8.0 Beta (computers only)** is out as a [pre-release](../../releases/tag/v8.0.0-rev.1). The stable version is still 7.7.5, and the Android app is unchanged. Parts marked *8.0 Beta* below are only in it. It also carries an experimental Windows player on our new engine, `RyM-Engine-Experimental.exe`.
 
 ## The apps
 
@@ -155,7 +155,7 @@ Get the files from [Releases](../../releases/latest):
 (`libfuse2`; without it, run it with `--appimage-extract-and-run`), ALSA (with `pipewire-alsa` or
 `pulseaudio-alsa`), and WebKitGTK 4.1 for the Google sign-in window. Media keys work through MPRIS.
 
-**8.0 Beta:** get it from [its release page](../../releases/tag/v8.0.0-rev.1) (no `.apk` there).
+**8.0 Beta:** get it from [its release page](../../releases/tag/v8.0.0-rev.1) (no `.apk` there). `RyM-Engine-Experimental.exe` on that page is an experimental Windows player drawn by our new engine (liquid glass, the desktop refracted through the window, rain on the glass). It uses the same data as RyM, so copy `%LOCALAPPDATA%\RymPlayer\data` before you try it and don't run both at once. It has no phone linking and doesn't update itself.
 
 **Optional:** [yt-dlp](https://github.com/yt-dlp/yt-dlp) (`pip install -U yt-dlp`, with Node.js) for
 the best download quality, the SoundCloud and video plugins, and as a backup when YouTube refuses a
@@ -226,7 +226,7 @@ cd android && ./gradlew assembleRelease                                         
 
 [التنزيل](../../releases/latest) · [الدسكورد](https://discord.gg/MruRQzuSrd) · [الصور](#screenshots)
 
-> **8.0 Beta (للحاسبة فقط)** متاحة [كإصدار تجريبي](../../releases/tag/v8.0.0-rev.1). النسخة المستقرة ما زالت 7.7.5، وتطبيق الأندرويد لم يتغيّر. ما عليه علامة *8.0 Beta* موجود فيها فقط.
+> **8.0 Beta (للحاسبة فقط)** متاحة [كإصدار تجريبي](../../releases/tag/v8.0.0-rev.1). النسخة المستقرة ما زالت 7.7.5، وتطبيق الأندرويد لم يتغيّر. ما عليه علامة *8.0 Beta* موجود فيها فقط. وفيها أيضًا مشغّل تجريبي لويندوز على محرّكنا الجديد: `RyM-Engine-Experimental.exe`.
 
 ### التطبيقات
 
@@ -334,6 +334,8 @@ cd android && ./gradlew assembleRelease                                         
 (`libfuse2`، وإن لم يكن موجودًا فشغّله بالخيار `--appimage-extract-and-run`)، وإلى ALSA (مع
 `pipewire-alsa` أو `pulseaudio-alsa`)، وإلى WebKitGTK 4.1 لنافذة تسجيل الدخول بحساب Google.
 وتعمل أزرار الوسائط عبر MPRIS.
+
+**8.0 Beta:** نزّله من [صفحة الإصدار](../../releases/tag/v8.0.0-rev.1) (لا يوجد فيها ملف `.apk`). والملف `RyM-Engine-Experimental.exe` في الصفحة نفسها مشغّل تجريبي لويندوز يرسمه محرّكنا الجديد (زجاج سائل، وانكسار سطح المكتب خلف النافذة، ومطر على الزجاج). وهو يستعمل بيانات RyM نفسها، فانسخ المجلد `%LOCALAPPDATA%\RymPlayer\data` قبل تجربته ولا تشغّلهما معًا. ولا يحتوي على ربط الهاتف، ولا يحدّث نفسه.
 
 **اختياري:** أداة [yt-dlp](https://github.com/yt-dlp/yt-dlp) (`pip install -U yt-dlp` مع Node.js)
 لأعلى جودة تنزيل، ولإضافتَي SoundCloud والفيديو، وكبديل حين يرفض YouTube إرسال الأغنية. ووجود
