@@ -135,9 +135,37 @@ pub fn settings() -> Option<Settings> {
     if provider.needs_key() && key.is_none() {
         return None;
     }
+    if !may_send(key.is_some(), &base) {
+        return None;
+    }
     let auto = c.ai_model.trim().is_empty();
     let model = if auto { auto_model(provider).unwrap_or_else(|| provider.default_model().to_string()) } else { c.ai_model.trim().to_string() };
     Some(Settings { provider, base, model, key, auto })
+}
+
+/// Whether asking `address` keeps the key, if there is one, private: https, or this computer itself.
+fn may_send(key: bool, address: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(address) else { return !key };
+    let host = url.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']');
+    !key || url.scheme() == "https" || (url.scheme() == "http" && (host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())))
+}
+
+/// What to tell the user when [`settings`] gives nothing (English, for `i18n::tr`).
+/// `can_remove`: this app's key field can also remove the saved key.
+pub fn why_not(can_remove: bool) -> &'static str {
+    let c = crate::config::Config::load();
+    reason(Provider::from_name(&c.ai_provider), &c.ai_base, can_remove)
+}
+
+/// A custom server needs no key, so its http address is only held back because a saved key
+/// (perhaps another provider's) would go with it.
+fn reason(provider: Provider, base: &str, can_remove: bool) -> &'static str {
+    match (provider, base.trim()) {
+        (Provider::Custom, "") => "Type the server's address first",
+        (Provider::Custom, b) if !may_send(true, b) && can_remove => "That http address isn't encrypted: the saved key isn't sent there. Use https, or empty the API key field and press Enter",
+        (Provider::Custom, b) if !may_send(true, b) => "That http address isn't encrypted: the saved key isn't sent there. Use https",
+        _ => "Pick an AI and paste its key first",
+    }
 }
 
 /// Which helps are on (the settings), each on its own.
@@ -1180,6 +1208,26 @@ pub fn forget_picks() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_only_travels_encrypted_or_stays_on_this_computer() {
+        for safe in ["https://api.example.com/v1", "http://localhost:1234/v1", "http://127.0.0.1:11434", "http://[::1]:8080/v1"] {
+            assert!(may_send(true, safe), "{safe}");
+        }
+        for open in ["http://192.168.1.5:1234/v1", "http://localhost.evil.com", "http://127.0.0.1.evil.com", "http://localhost:1@evil.com", "localhost:1234", "ftp://example.com", ""] {
+            assert!(!may_send(true, open), "{open}");
+        }
+        assert!(may_send(false, "http://192.168.1.5:1234/v1"), "no key, nothing to give away");
+    }
+
+    #[test]
+    fn the_reason_names_what_is_missing_and_what_this_app_can_do() {
+        assert_eq!(reason(Provider::Custom, "  ", true), "Type the server's address first");
+        assert!(reason(Provider::Custom, "http://192.168.1.5/v1", true).ends_with("press Enter"));
+        assert!(reason(Provider::Custom, "http://192.168.1.5/v1", false).ends_with("Use https"));
+        assert_eq!(reason(Provider::Custom, "https://a.com/v1", true), "Pick an AI and paste its key first");
+        assert_eq!(reason(Provider::Gemini, "", true), "Pick an AI and paste its key first");
+    }
 
     #[test]
     fn a_taste_fix_reads_the_artists_from_the_answer() {

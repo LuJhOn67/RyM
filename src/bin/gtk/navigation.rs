@@ -212,7 +212,7 @@ pub(super) fn accounts_settings(ui: &Shared, page: &gtk::Box, config: &Config) {
     {
         let ui = ui.clone();
         row.1.connect_clicked(move |_| match rymplayer::ai::settings() {
-            None => about.set_text(tr("Pick an AI and paste its key first")),
+            None => about.set_text(tr(rymplayer::ai::why_not(false))),
             Some(s) => {
                 about.set_text(tr("Asking…"));
                 post(&ui, async move { Ev::SettingText("ai", rymplayer::ai::test(&s).await.unwrap_or_else(|e| e.to_string())) });

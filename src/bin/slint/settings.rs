@@ -559,7 +559,7 @@ pub(super) fn choose(st: &Shared, id: &str, step: i32) {
             // Automatic, then each of the provider's models (read the first time).
             if st.borrow().ai_models.is_empty() {
                 let Some(s) = rymplayer::ai::settings() else {
-                    st.borrow_mut().ai_text = tr("Pick an AI and paste its key first").into();
+                    st.borrow_mut().ai_text = tr(rymplayer::ai::why_not(true)).into();
                     fill_settings(st);
                     return;
                 };
@@ -762,7 +762,7 @@ pub(super) fn set_text(st: &Shared, id: &str, text: &str) {
             return;
         }
         let Some(s) = rymplayer::ai::settings() else {
-            st.borrow_mut().taste_text = tr("Pick an AI and paste its key first").into();
+            st.borrow_mut().taste_text = tr(rymplayer::ai::why_not(true)).into();
             fill_settings(st);
             return;
         };
@@ -1431,7 +1431,7 @@ pub(super) fn press(st: &Shared, id: &str) {
         }
         "ai-test" => {
             let Some(s) = rymplayer::ai::settings() else {
-                st.borrow_mut().ai_text = tr("Pick an AI and paste its key first").into();
+                st.borrow_mut().ai_text = tr(rymplayer::ai::why_not(true)).into();
                 fill_settings(st);
                 return;
             };
@@ -1441,7 +1441,7 @@ pub(super) fn press(st: &Shared, id: &str) {
         }
         "ai-best" => {
             let Some(s) = rymplayer::ai::settings() else {
-                st.borrow_mut().ai_text = tr("Pick an AI and paste its key first").into();
+                st.borrow_mut().ai_text = tr(rymplayer::ai::why_not(true)).into();
                 fill_settings(st);
                 return;
             };
@@ -1456,7 +1456,7 @@ pub(super) fn press(st: &Shared, id: &str) {
         }
         "ai-taste" => {
             let Some(s) = rymplayer::ai::settings() else {
-                st.borrow_mut().taste_text = tr("Pick an AI and paste its key first").into();
+                st.borrow_mut().taste_text = tr(rymplayer::ai::why_not(true)).into();
                 fill_settings(st);
                 return;
             };
