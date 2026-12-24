@@ -84,6 +84,7 @@ impl App {
             _ => {}
         }
         y += 44.0 * k;
+        y = self.key_rows(ui, fonts, x, y, k);
 
         ui.text(fonts, self.tr("تنزيل من رابط (يوتيوب أو أي موقع)", "Download from a link (YouTube or any site)"), x, y, 13.0, [1.0, 1.0, 1.0, 0.6], f32::MAX);
         y += 22.0 * k;

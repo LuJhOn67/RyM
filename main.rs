@@ -19,6 +19,7 @@ mod points;
 mod follow;
 mod aiset;
 mod more;
+mod keys;
 
 #[cfg(windows)]
 use rym_engine::capture;
@@ -485,6 +486,9 @@ struct App {
     /// A reset date being typed, and the button waiting for its second press.
     reset_date_text: String,
     autoeq_text: String,
+    /// The shortcut being set in Settings, and whether their list is open.
+    binding: Option<&'static str>,
+    show_keys: bool,
     /// The link typed to download from, and the performance monitor's numbers.
     link_text: String,
     perf: more::Perf,
@@ -1621,6 +1625,33 @@ impl App {
         }
     }
 
+    /// Puts the keys in the search field (the capsule's popover in liquid glass).
+    fn focus_search(&mut self) {
+        let pill = self.pill_mode();
+        if pill {
+            self.search_open = true;
+            self.request_search_suggestions(self.query.clone());
+        }
+        if let Some(ui) = &mut self.ui {
+            ui.focus = Some(if pill { SEARCH_POP } else { SEARCH });
+            ui.anchor = 0;
+            ui.caret = self.query.len();
+        }
+        if let Some(g) = &self.gpu {
+            g.window.request_redraw();
+        }
+    }
+
+    fn next_style(&mut self) {
+        let was_expressive = self.style == EXPRESSIVE;
+        self.style = (self.style + 1) % STYLES.len();
+        if was_expressive && self.style != EXPRESSIVE {
+            self.line = None;
+        }
+        self.save_theme();
+        self.title();
+    }
+
     /// Keyboard handling: text editing & clipboard when a field is focused, otherwise
     /// list navigation, page shortcuts, play/pause, and style switching.
     fn typed(&mut self, key: &winit::event::KeyEvent) {
@@ -1629,6 +1660,12 @@ impl App {
         let shift = self.mods.shift_key();
         let k = self.gpu.as_ref().map_or(1.0, |g| g.window.scale_factor() as f32);
 
+        if self.binding_key(&key.logical_key) {
+            if let Some(g) = &self.gpu {
+                g.window.request_redraw();
+            }
+            return;
+        }
         // Global shortcuts (F11 fullscreen, F12 / Ctrl+Shift+S screenshot, Ctrl+M mini-player, Ctrl+F search, Ctrl+1..4 pages).
         if matches!(&key.logical_key, Key::Named(NamedKey::F11)) {
             self.toggle_fullscreen();
@@ -1646,27 +1683,8 @@ impl App {
         if ctrl
             && let Key::Character(c) = &key.logical_key {
                 match c.to_ascii_lowercase().as_str() {
-                    "m" => {
-                        self.toggle_mini_mode();
-                        return;
-                    }
                     "f" => {
-                        if self.pill_mode() {
-                            self.search_open = true;
-                            self.request_search_suggestions(self.query.clone());
-                            if let Some(ui) = &mut self.ui {
-                                ui.focus = Some(SEARCH_POP);
-                                ui.anchor = 0;
-                                ui.caret = self.query.len();
-                            }
-                        } else if let Some(ui) = &mut self.ui {
-                            ui.focus = Some(SEARCH);
-                            ui.anchor = 0;
-                            ui.caret = self.query.len();
-                        }
-                        if let Some(g) = &self.gpu {
-                            g.window.request_redraw();
-                        }
+                        self.focus_search();
                         return;
                     }
                     "1" | "2" | "3" | "4" | "5" => {
@@ -1685,6 +1703,9 @@ impl App {
             }
 
         let focused = self.ui.as_ref().is_some_and(|u| u.focus.is_some());
+        if self.shortcut(&key.logical_key, focused) {
+            return;
+        }
         if focused {
             let Some(ui) = &mut self.ui else { return };
             ui.shift_key = shift;
@@ -1738,36 +1759,7 @@ impl App {
                     self.kb_row = None;
                 }
             }
-            Key::Named(NamedKey::Tab) if self.menu.is_none() => {
-                let was_expressive = self.style == EXPRESSIVE;
-                self.style = (self.style + 1) % STYLES.len();
-                if was_expressive && self.style != EXPRESSIVE {
-                    self.line = None;
-                }
-                self.save_theme();
-                self.title();
-            }
-            Key::Named(NamedKey::Space) => {
-                self.toggle();
-            }
-            Key::Named(NamedKey::ArrowLeft) => {
-                let len = self.length();
-                self.seek_to((self.at - self.config.seek_step.max(1) as f32) / len);
-            }
-            Key::Named(NamedKey::ArrowRight) => {
-                let len = self.length();
-                self.seek_to((self.at + self.config.seek_step.max(1) as f32) / len);
-            }
-            Key::Character(c) if c.eq_ignore_ascii_case("l") && !ctrl => {
-                if let Some(t) = self.tracks.get(self.song).cloned() {
-                    self.toggle_like(t);
-                }
-            }
-            Key::Character(c) if c.eq_ignore_ascii_case("r") && !ctrl => {
-                self.repeat = self.repeat.next();
-                let lbl = self.repeat.label(self.config.arabic);
-                self.toast(lbl);
-            }
+            Key::Named(NamedKey::Tab) if self.menu.is_none() => self.next_style(),
             Key::Character(c) if c.eq_ignore_ascii_case("s") && !ctrl => {
                 self.shuffle = !self.shuffle;
                 let msg = if self.shuffle { self.tr("الخلط: شغال", "Shuffle: On") } else { self.tr("الخلط: طافي", "Shuffle: Off") }.to_string();
@@ -5813,6 +5805,8 @@ fn main() {
         ai: Default::default(),
         reset_date_text: String::new(),
         autoeq_text: String::new(),
+        binding: None,
+        show_keys: false,
         link_text: String::new(),
         perf: more::Perf::default(),
         reset_asked: None,
