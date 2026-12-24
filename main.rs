@@ -486,6 +486,8 @@ struct App {
     /// A reset date being typed, and the button waiting for its second press.
     reset_date_text: String,
     autoeq_text: String,
+    /// What the last tool update said.
+    tools_note: String,
     /// The focus timer, and the rain as it was before it.
     focus: rymplayer::player_core::Focus,
     focus_rain: Option<bool>,
@@ -856,6 +858,8 @@ enum Got {
     Icon(String, Option<image::RgbaImage>),
     /// A music folder picked in the settings.
     Folder(String),
+    /// What updating a tool said.
+    Tool(String),
     /// The calm music the focus timer asked for.
     FocusSongs(anyhow::Result<Vec<Track>>),
     /// The link VLC plays the song from.
@@ -5102,6 +5106,10 @@ impl App {
                 Got::Said(msg) => self.toast(msg),
                 Got::Icon(path, img) => self.icon_picked(path, img),
                 Got::Folder(dir) => self.folder_picked(dir),
+                Got::Tool(said) => {
+                    self.tools_note = said.clone();
+                    self.toast(said);
+                }
                 Got::FocusSongs(Ok(list)) if self.focus.on() && !list.is_empty() => self.play_from(list, 0),
                 Got::FocusSongs(_) => {}
                 Got::InVlc(t, link) if t == self.ticket => self.vlc_ready(link),
@@ -5835,6 +5843,7 @@ fn main() {
         ai: Default::default(),
         reset_date_text: String::new(),
         autoeq_text: String::new(),
+        tools_note: String::new(),
         focus: Default::default(),
         focus_rain: None,
         output: Default::default(),
@@ -5877,15 +5886,11 @@ fn main() {
         let msg = app.tr("RyM Engine سكّر فجأة آخر مرة، انحفظ تقرير بالمجلد", "RyM Engine closed unexpectedly last time; a report was saved").to_string();
         app.toast(msg);
     }
-    // Is a newer RyM out? Asked once, in the background; Settings shows the answer quietly.
-    let beta = app.config.beta_updates;
-    app.ask(async move {
-        Got::Update(match rymplayer::updates::check(beta).await {
-            Ok(Some(r)) => Some(Some(r.version)),
-            Ok(None) => Some(None),
-            Err(_) => None,
-        })
-    });
+    // shortcut: looks on every open; RyM's 12-hour mark isn't written, or RyM would skip its own look.
+    if app.config.auto_update_check {
+        app.check_updates();
+    }
+    app.weekly_ytdlp();
     if app.style == EXPRESSIVE || app.style == 0 {
         app.set_page(Page::Home);
     }
