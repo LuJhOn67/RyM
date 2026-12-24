@@ -447,6 +447,7 @@ mod tests {
         assert_eq!(parse_version("v6.7"), vec![6, 7]);
         assert_eq!(parse_version("6.7.0"), vec![6, 7]);
         assert_eq!(parse_version("v0.7.0-preview"), vec![0, 7]);
+        assert!(newer("8.0.0-rev.1", "7.7.5") && newer("8.0", "8.0.0-rev.1") && !newer("8.0.0-rev.1", "8.0"));
         assert!(newer("6.10", "6.9"));
         assert!(newer("v6.8", "6.7"));
         assert!(!newer("6.7.0", "6.7"));

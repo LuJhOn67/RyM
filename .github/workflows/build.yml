@@ -168,7 +168,8 @@ jobs:
           cp art/RyM-linux-x86_64/RyM-x86_64.AppImage art/RyM-linux-x86_64/RyM-Slint-x86_64.AppImage art/RyM-linux-x86_64/RyM-linux-x86_64.tar.gz out/
           cp art/RyM-linux-x86_64/RyM-x86_64.deb art/RyM-linux-x86_64/RyM-x86_64.rpm art/RyM-linux-x86_64/RyM-x86_64.pkg.tar.zst out/
           # Only one APK: the phone's updater takes the first one it finds.
-          cp art/RyM-android/app-arm64-v8a-release.apk "out/RyM-Android-$v.apk"
+          # A "rev" beta (v8.0.0-rev.1) is for computers only: the phone app is unchanged.
+          case "$v" in *-rev.*) ;; *) cp art/RyM-android/app-arm64-v8a-release.apk "out/RyM-Android-$v.apk" ;; esac
           ls -la out
 
       - name: Release

@@ -1255,6 +1255,8 @@ fn wire(ui: &AppWindow, st: &Shared) {
             if let Some(a) = &st.borrow().audio {
                 a.seek(secs.max(0.0));
             }
+            // Shown at once: a held arrow key steps again before the next tick.
+            with_app(&st, |app| app.set_position(secs.max(0.0)));
         });
     }
     {

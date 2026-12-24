@@ -101,23 +101,29 @@ pub fn flush() {
         Ok(mut p) if !p.is_empty() => std::mem::take(&mut *p),
         _ => return,
     };
-    let mut s = load();
     let now = crate::updates::now();
+    let written = crate::update_json(&path(), |s: &mut Stats| add(s, &pending, now));
+    // Not written (the file couldn't be read): kept for the next time.
+    if !written && let Ok(mut p) = PENDING.lock() {
+        for (artist, ms) in pending {
+            *p.entry(artist).or_default() += ms;
+        }
+    }
+}
+
+/// `pending` (artist -> ms) added to `s`, on the day and month of `now`.
+fn add(s: &mut Stats, pending: &BTreeMap<String, u64>, now: u64) {
     let today: u64 = pending.values().sum();
     *s.days.entry(day_of(now)).or_default() += today;
     let oldest = day_of(now.saturating_sub(14 * 86_400));
     s.days.retain(|d, _| *d >= oldest);
     let month = s.months.entry(month_of(now)).or_default();
-    for (artist, ms) in pending {
+    for (artist, &ms) in pending {
         s.total_ms += ms;
         month.ms += ms;
         if !artist.is_empty() {
-            *month.artists.entry(artist).or_default() += ms;
+            *month.artists.entry(artist.clone()).or_default() += ms;
         }
-    }
-    if let Ok(json) = serde_json::to_string(&s) {
-        let _ = std::fs::create_dir_all(crate::data_dir());
-        let _ = crate::write_atomic(&path(), json);
     }
 }
 

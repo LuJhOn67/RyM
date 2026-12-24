@@ -521,6 +521,40 @@ component KeyFocus inherits FocusScope {
     }
 }
 
+// The same for a slider: Tab lands on it and the arrows move it (step: +1 up, -1 down), before
+// the window's own arrow shortcuts.
+component SliderFocus inherits FocusScope {
+    callback step(int);
+    width: 100%;
+    height: 100%;
+    focus-on-click: false;
+    key-pressed(e) => {
+        if (!e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift) {
+            if (e.text == Key.RightArrow || e.text == Key.UpArrow) {
+                root.step(1);
+                return accept;
+            }
+            if (e.text == Key.LeftArrow || e.text == Key.DownArrow) {
+                root.step(-1);
+                return accept;
+            }
+        }
+        if (App.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift)) {
+            return accept;
+        }
+        reject
+    }
+    if root.has-focus: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-width: 2px;
+        border-color: Theme.accent;
+        border-radius: 5px;
+    }
+}
+
 component Icon inherits Rectangle {
     in property <image> source;
     in property <length> size: 48px * Ui.k;
@@ -574,9 +608,14 @@ component FadeImage inherits Rectangle {
 component PageIn inherits Rectangle {
     width: 100%;
     height: 100%;
+    // The share of its size it grows from (1: only the fade and the rise).
+    in property <percent> from: 100%;
     property <bool> shown;
-    init => { self.shown = true; }
+    Timer { interval: 30ms; running: !root.shown; triggered => { root.shown = true; } }
     opacity: self.shown ? 1 : 0;
+    transform-origin: { x: self.width / 2, y: self.height };
+    transform-scale: self.shown ? 100% : root.from;
+    animate transform-scale { duration: 360ms * Ui.motion; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     y: self.shown ? 0px : 14px * Ui.k;
     animate opacity { duration: 240ms * Ui.motion; easing: ease-out; }
     animate y { duration: 320ms * Ui.motion; easing: cubic-bezier(0.22, 1, 0.36, 1); }
@@ -1365,6 +1404,7 @@ component Wave inherits Rectangle {
     }
     TouchArea {
         accessible-role: slider;
+        SliderFocus { step(d) => { App.seek(max(0, min(App.duration, App.position + 5 * d))); } }
         accessible-label: App.tr("Position");
         accessible-value: App.pos-text;
         accessible-value-minimum: 0;
@@ -1406,6 +1446,7 @@ component Volume inherits Rectangle {
     }
     TouchArea {
         accessible-role: slider;
+        SliderFocus { step(d) => { App.set-volume(max(0, min(App.volume-max, App.volume + 0.05 * d))); } }
         accessible-label: App.tr("Volume");
         accessible-value: round(App.volume * 100) + "%";
         accessible-action-increment => { App.set-volume(min(App.volume-max, App.volume + 0.05)); }
@@ -1441,6 +1482,7 @@ component FlatVolume inherits Rectangle {
     }
     TouchArea {
         accessible-role: slider;
+        SliderFocus { step(d) => { App.set-volume(max(0, min(App.volume-max, App.volume + 0.05 * d))); } }
         accessible-label: App.tr("Volume");
         accessible-value: round(App.volume * 100) + "%";
         accessible-action-increment => { App.set-volume(min(App.volume-max, App.volume + 0.05)); }
@@ -1487,7 +1529,7 @@ component Lyrics inherits Rectangle {
     clip: true;
     // Fades in when shown (in place of the cover, or a panel's tab).
     property <bool> shown;
-    init => { self.shown = true; }
+    Timer { interval: 30ms; running: !root.shown; triggered => { root.shown = true; } }
     opacity: self.shown ? 1 : 0;
     animate opacity { duration: 260ms * Ui.motion; easing: ease-out; }
     property <length> pills-h: (App.sources.length > 1 || App.lyrics-translatable) && !bare ? 44px * Ui.k : 0;
@@ -1691,6 +1733,7 @@ component Stage inherits Rectangle {
             }
             st := TouchArea {
                 accessible-role: slider;
+                SliderFocus { step(d) => { App.seek(max(0, min(App.duration, App.position + 5 * d))); } }
                 accessible-label: App.tr("Position");
                 accessible-value: App.pos-text;
                 accessible-value-minimum: 0;
@@ -3136,6 +3179,7 @@ component BottomBar inherits Rectangle {
         }
         TouchArea {
             accessible-role: slider;
+            SliderFocus { step(d) => { App.seek(max(0, min(App.duration, App.position + 5 * d))); } }
             accessible-label: App.tr("Position");
             accessible-value: App.pos-text;
             accessible-value-minimum: 0;
@@ -3327,6 +3371,7 @@ component NoirBar inherits Rectangle {
                 }
                 seek := TouchArea {
                     accessible-role: slider;
+                    SliderFocus { step(d) => { App.seek(max(0, min(App.duration, App.position + 5 * d))); } }
                     accessible-label: App.tr("Position");
                     accessible-value: App.pos-text;
                     accessible-value-minimum: 0;
@@ -3390,8 +3435,8 @@ component WideLayout inherits Rectangle {
         clip: Theme.noir;
         // RyM Noir: the playing song's cover, blurred, faintly behind the page.
         if Theme.noir && App.page == 0: FadeImage { width: 100%; height: 100%; source: App.backdrop; image-fit: cover; opacity: 0.26; }
-        if App.page == 0 && Theme.noir: PageIn { NoirSong { width: 100%; height: 100%; } }
-        if App.page == 0 && !Theme.noir: PageIn { WatchPage { width: 100%; height: 100%; } }
+        if App.page == 0 && Theme.noir: PageIn { from: 85%; NoirSong { width: 100%; height: 100%; } }
+        if App.page == 0 && !Theme.noir: PageIn { from: 85%; WatchPage { width: 100%; height: 100%; } }
         if App.page != 0: Pages { width: 100%; height: 100%; }
     }
     if Theme.noir: NoirBar {
@@ -3740,6 +3785,7 @@ component ShellBar inherits Rectangle {
                 }
                 seek := TouchArea {
                     accessible-role: slider;
+                    SliderFocus { step(d) => { App.seek(max(0, min(App.duration, App.position + 5 * d))); } }
                     accessible-label: App.tr("Position");
                     accessible-value: App.pos-text;
                     accessible-value-minimum: 0;
@@ -3816,14 +3862,18 @@ component ShellPanel inherits Rectangle {
             Rectangle { height: 6px * Ui.k; }
         }
         if App.show-lyrics: Lyrics { vertical-stretch: 1; }
-        if !App.show-lyrics: Flickable {
+        if !App.show-lyrics: Rectangle {
             vertical-stretch: 1;
-            content-height: rows.preferred-height;
-            rows := VerticalLayout {
-                alignment: start;
-                if App.queue.length == 0: Text { text: App.tr("Nothing is coming up"); font-size: 14px * Ui.t; color: Theme.dim; horizontal-alignment: Ui.start; }
-                for s in App.queue: SongRow { song: s; in-queue: true; cover-size: 44px * Ui.k; title-size: 14px * Ui.t; }
-            }
+            PageIn { Flickable {
+                width: 100%;
+                height: 100%;
+                content-height: rows.preferred-height;
+                rows := VerticalLayout {
+                    alignment: start;
+                    if App.queue.length == 0: Text { text: App.tr("Nothing is coming up"); font-size: 14px * Ui.t; color: Theme.dim; horizontal-alignment: Ui.start; }
+                    for s in App.queue: SongRow { song: s; in-queue: true; cover-size: 44px * Ui.k; title-size: 14px * Ui.t; }
+                }
+            } }
         }
     }
 }
@@ -3863,14 +3913,18 @@ component ShellNow inherits Rectangle {
             ShellTab { height: 40px * Ui.k; text: App.tr("Lyrics"); on: App.show-lyrics; clicked => { App.show-lyrics = true; } }
         }
         if !root.tabs || App.show-lyrics: Lyrics { vertical-stretch: 1; }
-        if root.tabs && !App.show-lyrics: Flickable {
+        if root.tabs && !App.show-lyrics: Rectangle {
             vertical-stretch: 1;
-            content-height: rows.preferred-height;
-            rows := VerticalLayout {
-                alignment: start;
-                if App.queue.length == 0: Text { text: App.tr("Nothing is coming up"); font-size: 14px * Ui.t; color: Theme.dim; horizontal-alignment: Ui.start; }
-                for s in App.queue: SongRow { song: s; in-queue: true; cover-size: 52px * Ui.k; title-size: 15px * Ui.t; }
-            }
+            PageIn { Flickable {
+                width: 100%;
+                height: 100%;
+                content-height: rows.preferred-height;
+                rows := VerticalLayout {
+                    alignment: start;
+                    if App.queue.length == 0: Text { text: App.tr("Nothing is coming up"); font-size: 14px * Ui.t; color: Theme.dim; horizontal-alignment: Ui.start; }
+                    for s in App.queue: SongRow { song: s; in-queue: true; cover-size: 52px * Ui.k; title-size: 15px * Ui.t; }
+                }
+            } }
         }
     }
 }
@@ -3926,7 +3980,7 @@ component ShellLayout inherits Rectangle {
         border-color: Theme.glass-rim;
         clip: true;
         if Theme.liquid == 2: GlassSheen { border-radius: parent.border-radius; }
-        if App.page == 0: PageIn { ShellNow { width: 100%; height: 100%; tabs: root.top || root.panel-w == 0; } }
+        if App.page == 0: PageIn { from: 85%; ShellNow { width: 100%; height: 100%; tabs: root.top || root.panel-w == 0; } }
         // The page with room around it.
         if App.page != 0: Pages { x: 20px * Ui.k; width: parent.width - 28px * Ui.k; height: 100%; }
     }

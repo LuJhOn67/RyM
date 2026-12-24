@@ -1,6 +1,6 @@
 [package]
 name = "rymplayer"
-version = "7.7.5"
+version = "8.0.0-rev.1"
 edition = "2024"
 license = "MIT"
 autobins = false
@@ -16,8 +16,6 @@ reqwest = { version = "0.13.5", features = ["json"] }
 rodio = { version = "0.23", default-features = false, features = ["playback"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-# Signing in on a Chrome or Edge page: its cookies read over its local DevTools port.
-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 symphonia = { version = "0.6.1", default-features = false, features = ["mkv", "ogg", "isomp4", "aac", "opt-simd", "mp3", "flac", "wav", "pcm", "vorbis", "alac", "id3v2"] }
 symphonia-adapter-libopus = "0.3"
 # The Google sign-in window (feature "webview", on by default).
@@ -53,6 +51,11 @@ slint = { version = "1.19.1", optional = true, features = ["renderer-skia", "ren
 # Writes the picked app icon into RyM's own .exe (src/exe_icon.rs).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+# Signing in on a Chrome or Edge page: its cookies read over its local DevTools port
+# (Windows uses pipes instead).
+[target.'cfg(not(windows))'.dependencies]
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = { version = "0.8", optional = true }

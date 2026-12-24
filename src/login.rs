@@ -218,10 +218,138 @@ enum Browser {
     Closed(&'static str),
 }
 
+/// The browser's DevTools over two pipes only it and RyM hold (one JSON message, then a zero byte).
+#[cfg(windows)]
+struct DevTools {
+    to: std::io::PipeWriter,
+    from: std::sync::mpsc::Receiver<serde_json::Value>,
+    id: u64,
+}
+
+#[cfg(windows)]
+impl DevTools {
+    fn new(to: std::io::PipeWriter, from: std::io::PipeReader) -> DevTools {
+        let (send, got) = std::sync::mpsc::channel();
+        // A thread of its own, so a browser that never answers can be given up on.
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for message in std::io::BufReader::new(from).split(0) {
+                let Ok(message) = message else { break };
+                if let Ok(v) = serde_json::from_slice(&message)
+                    && send.send(v).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        DevTools { to, from: got, id: 0 }
+    }
+
+    fn call(&mut self, method: &str) -> Result<serde_json::Value, String> {
+        use std::io::Write;
+        self.id += 1;
+        write!(self.to, "{}\0", serde_json::json!({ "id": self.id, "method": method })).map_err(|e| e.to_string())?;
+        loop {
+            let v = self.from.recv_timeout(std::time::Duration::from_secs(20)).map_err(|_| "the browser didn't answer".to_string())?;
+            if v["id"] == self.id {
+                return Ok(v);
+            }
+        }
+    }
+}
+
+/// The browser's DevTools on a local port.
+/// shortcut: while that browser is open any program on this PC could reach the port too (Windows
+/// uses pipes; here it needs file descriptors 3 and 4 handed to the child).
+#[cfg(not(windows))]
+struct DevTools {
+    ws: tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
+    id: u64,
+}
+
+#[cfg(not(windows))]
+impl DevTools {
+    fn call(&mut self, method: &str) -> Result<serde_json::Value, String> {
+        self.id += 1;
+        self.ws.send(tungstenite::Message::text(serde_json::json!({ "id": self.id, "method": method }).to_string())).map_err(|e| e.to_string())?;
+        loop {
+            if let tungstenite::Message::Text(t) = self.ws.read().map_err(|e| e.to_string())?
+                && let Ok(v) = serde_json::from_str::<serde_json::Value>(&t)
+                && v["id"] == self.id
+            {
+                return Ok(v);
+            }
+        }
+    }
+}
+
+/// The browser on a profile of its own at `dir`.
+fn browser_command(exe: &std::path::Path, dir: &std::path::Path, args: &[&str]) -> std::process::Command {
+    let mut command = std::process::Command::new(exe);
+    command
+        .arg(format!("--user-data-dir={}", dir.display()))
+        // Device-bound sessions off, as in the window (a copied session would die in minutes).
+        .args(["--no-first-run", "--no-default-browser-check", "--disable-features=EnableBoundSessionCredentials,DeviceBoundSessions"])
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    command
+}
+
+/// Starts the browser; the second value connects to its DevTools.
+#[cfg(windows)]
+fn start_browser(exe: &std::path::Path, dir: &std::path::Path, args: &[&str]) -> std::io::Result<(std::process::Child, impl FnOnce() -> Result<DevTools, String>)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    let (their_in, our_out) = std::io::pipe()?;
+    let (our_in, their_out) = std::io::pipe()?;
+    let theirs = [their_in.as_raw_handle(), their_out.as_raw_handle()];
+    for handle in theirs {
+        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    let child = browser_command(exe, dir, args)
+        .arg("--remote-debugging-pipe")
+        // What it reads from, then what it writes to.
+        .arg(format!("--remote-debugging-io-pipes={},{}", theirs[0] as usize, theirs[1] as usize))
+        .spawn()?;
+    // The browser holds its own copies now; ours would keep the pipe open after it closed.
+    drop((their_in, their_out));
+    Ok((child, move || {
+        let mut tools = DevTools::new(our_out, our_in);
+        tools.call("Browser.getVersion")?;
+        Ok(tools)
+    }))
+}
+
+/// Starts the browser; the second value connects to its DevTools.
+#[cfg(not(windows))]
+fn start_browser(exe: &std::path::Path, dir: &std::path::Path, args: &[&str]) -> std::io::Result<(std::process::Child, impl FnOnce() -> Result<DevTools, String>)> {
+    // Port 0: the browser picks one and writes it to DevToolsActivePort.
+    let child = browser_command(exe, dir, args).arg("--remote-debugging-port=0").spawn()?;
+    let file = dir.join("DevToolsActivePort");
+    Ok((child, move || {
+        let started = std::time::Instant::now();
+        let url = loop {
+            if let Ok(t) = std::fs::read_to_string(&file)
+                && let [port, path, ..] = t.lines().collect::<Vec<_>>()[..]
+            {
+                break format!("ws://127.0.0.1:{}{}", port.trim(), path.trim());
+            }
+            if started.elapsed() > std::time::Duration::from_secs(20) {
+                return Err("the browser didn't open its DevTools port".to_string());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        };
+        let (ws, _) = tungstenite::connect(url.as_str()).map_err(|_| "DevTools didn't answer".to_string())?;
+        Ok(DevTools { ws, id: 0 })
+    }))
+}
+
 /// Signs in on a Chrome or Edge page of its own: a fresh profile (any account can sign in, nothing
-/// of the user's browser is touched), its DevTools on a local port RyM reads the cookies from.
-/// shortcut: while that browser is open any program on this PC could reach the port too; it lives
-/// only until the sign-in ends or [`SIGN_IN_LIMIT`] (a pipe in place of the port would close that).
+/// of the user's browser is touched), whose cookies RyM reads through its DevTools.
 fn browser_sign_in() -> Browser {
     use std::time::{Duration, Instant};
     let Some(exe) = chromium() else { return Browser::Unavailable("no Chrome or Edge".into()) };
@@ -230,46 +358,17 @@ fn browser_sign_in() -> Browser {
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return Browser::Unavailable(e.to_string());
     }
-    let child = std::process::Command::new(&exe)
-        .arg(format!("--user-data-dir={}", dir.display()))
-        // Port 0: the browser picks one and writes it to DevToolsActivePort. Device-bound sessions
-        // off, as in the window (a copied session would die in minutes).
-        .args(["--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--disable-features=EnableBoundSessionCredentials,DeviceBoundSessions", SIGN_IN])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    let mut child = match child {
-        Ok(c) => c,
+    let (mut child, connect) = match start_browser(&exe, &dir, &[SIGN_IN]) {
+        Ok(started) => started,
         Err(e) => return Browser::Unavailable(format!("{}: {e}", exe.display())),
     };
     let result = (|| {
         let started = Instant::now();
-        let url = loop {
-            if let Ok(t) = std::fs::read_to_string(dir.join("DevToolsActivePort"))
-                && let [port, path, ..] = t.lines().collect::<Vec<_>>()[..]
-            {
-                break format!("ws://127.0.0.1:{}{}", port.trim(), path.trim());
-            }
-            if started.elapsed() > Duration::from_secs(20) {
-                return Browser::Unavailable("the browser didn't open its DevTools port".into());
-            }
-            std::thread::sleep(Duration::from_millis(250));
+        let mut devtools = match connect() {
+            Ok(tools) => tools,
+            Err(why) => return Browser::Unavailable(why),
         };
-        let Ok((mut ws, _)) = tungstenite::connect(url.as_str()) else { return Browser::Unavailable("DevTools didn't answer".into()) };
-        let mut id = 0u64;
-        let mut call = |method: &str| -> Result<serde_json::Value, tungstenite::Error> {
-            id += 1;
-            ws.send(tungstenite::Message::text(serde_json::json!({ "id": id, "method": method }).to_string()))?;
-            loop {
-                if let tungstenite::Message::Text(t) = ws.read()?
-                    && let Ok(v) = serde_json::from_str::<serde_json::Value>(&t)
-                    && v["id"] == id
-                {
-                    return Ok(v);
-                }
-            }
-        };
+        let mut call = |method: &str| devtools.call(method);
         // Signed in: a few seconds more for the page's scripts to set the rest, then read again.
         let mut seen: Option<(Instant, String)> = None;
         loop {
@@ -286,7 +385,7 @@ fn browser_sign_in() -> Browser {
                 let since = seen.map_or_else(Instant::now, |(t, _)| t);
                 seen = Some((since, header));
             }
-            // The DevTools port stays open no longer than a sign-in takes.
+            // The browser stays open for RyM no longer than a sign-in takes.
             if started.elapsed() > SIGN_IN_LIMIT {
                 let _ = call("Browser.close");
                 return Browser::Closed("signing in took over 15 minutes; try again");
@@ -350,6 +449,45 @@ async fn sign_in_window() -> anyhow::Result<String> {
 mod tests {
     use super::music_cookies;
     use serde_json::json;
+
+    #[cfg(windows)]
+    #[test]
+    fn devtools_over_pipes_takes_its_own_answer() {
+        use std::io::{BufRead, Write};
+        let (their_in, our_out) = std::io::pipe().unwrap();
+        let (our_in, mut their_out) = std::io::pipe().unwrap();
+        let browser = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            std::io::BufReader::new(their_in).read_until(0, &mut asked).unwrap();
+            assert_eq!(asked.pop(), Some(0), "a message ends with a zero byte");
+            let asked: serde_json::Value = serde_json::from_slice(&asked).unwrap();
+            assert_eq!(asked["method"], "Storage.getCookies");
+            // An event and another call's answer come first.
+            write!(their_out, "{{\"method\":\"x\"}}\0{{\"id\":99}}\0{{\"id\":1,\"result\":7}}\0").unwrap();
+        });
+        let mut tools = super::DevTools::new(our_out, our_in);
+        assert_eq!(tools.call("Storage.getCookies").unwrap()["result"], 7);
+        browser.join().unwrap();
+        assert!(tools.call("Storage.getCookies").is_err(), "a closed browser is an error, not a wait");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "starts a real browser"]
+    fn a_real_browser_answers_over_the_pipes() {
+        let exe = super::chromium().expect("Chrome or Edge");
+        let dir = std::env::temp_dir().join(format!("rym-devtools-test-{}", std::process::id()));
+        let (mut child, connect) = super::start_browser(&exe, &dir, &["--headless=new", "about:blank"]).unwrap();
+        let answer = connect().and_then(|mut t| {
+            let cookies = t.call("Storage.getCookies")?;
+            let _ = t.call("Browser.close");
+            Ok(cookies)
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(answer.expect("no answer")["result"]["cookies"].is_array());
+    }
 
     #[test]
     fn only_music_cookies_once_signed_in() {

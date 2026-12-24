@@ -26,28 +26,21 @@ pub fn load() -> Vec<Played> {
     std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
-fn save(list: &[Played]) {
-    if let Ok(json) = serde_json::to_string(list) {
-        let _ = std::fs::create_dir_all(crate::data_dir());
-        let _ = crate::write_atomic(&path(), json);
-    }
-}
-
 /// A song started playing: it goes to the front, its count goes up.
 pub fn played(t: &Track) {
     if t.link.is_some() || t.video_id.is_empty() {
         return;
     }
-    let mut list = load();
-    let plays = match list.iter().position(|p| p.track.video_id == t.video_id) {
-        Some(i) => list.remove(i).plays + 1,
-        None => 1,
-    };
-    let mut track = t.clone();
-    track.album = String::new();
-    list.insert(0, Played { track, plays, last: crate::updates::now() });
-    list.truncate(KEEP);
-    save(&list);
+    crate::update_json(&path(), |list: &mut Vec<Played>| {
+        let plays = match list.iter().position(|p| p.track.video_id == t.video_id) {
+            Some(i) => list.remove(i).plays + 1,
+            None => 1,
+        };
+        let mut track = t.clone();
+        track.album = String::new();
+        list.insert(0, Played { track, plays, last: crate::updates::now() });
+        list.truncate(KEEP);
+    });
 }
 
 /// The songs, newest first.
