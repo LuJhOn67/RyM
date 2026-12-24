@@ -15,6 +15,7 @@ mod pill;
 mod alarm;
 mod titlebar;
 mod extras;
+mod phone;
 mod points;
 mod follow;
 mod aiset;
@@ -472,6 +473,7 @@ struct App {
     /// Counts sign-ins and sign-outs: what was asked for another account is dropped.
     account: u32,
     accounts: accounts::Accounts,
+    phone: phone::Phone,
     /// How far the Home page is scrolled, and how tall its content was last drawn.
     home_scroll: f32,
     home_scroll_to: f32,
@@ -861,6 +863,17 @@ fn text_picture(fonts: &mut FontSystem, text: &str, width: f32, size: f32, line:
 
 /// Results from `rt`, each tagged with the `ticket` of the opening it belongs to.
 enum Got {
+    /// A phone's note on the Wi-Fi.
+    Peer(rymplayer::link::Announce, std::net::IpAddr),
+    /// The phone took the music from here.
+    LinkPause,
+    /// The phone's remote (or a like made on it): what, and its value.
+    Remote(String, f32),
+    LinkKey(anyhow::Result<String>),
+    /// The phone's name, and what it was playing.
+    TookOver(String, anyhow::Result<rymplayer::link::State>),
+    /// The phone's top songs, for Mix Tastes.
+    Blended(anyhow::Result<Vec<Track>>),
     /// Songs or playlists of the signed-in account, with the account's number when asked.
     Account(u32, Box<Got>),
     /// Bytes of played songs on disk, and the bytes just freed if they were cleared.
@@ -1198,6 +1211,7 @@ impl App {
             self.liked_tracks.retain(|t| t.video_id != track.video_id);
         }
         rymplayer::likes::save(&self.liked_tracks, &self.likes);
+        self.tell_like(&track.video_id, liked);
         self.toast(match (liked, self.config.arabic) { (true, true) => format!("انضاف للمعجبة ♥ {}", track.title), (false, true) => format!("انشال من المعجبة: {}", track.title), (true, false) => format!("Added to liked ♥ {}", track.title), (false, false) => format!("Removed from liked: {}", track.title) });
         if rymplayer::is_youtube(&track.video_id) && rymplayer::secret::has_cookie() {
             let vid = track.video_id;
@@ -1535,6 +1549,9 @@ impl App {
         let left = left.map(|t| (t, if self.ended_naturally { length } else { self.at }, length));
         let manual = !std::mem::take(&mut self.ended_naturally);
         self.follow_on = !manual;
+        if manual && self.playing {
+            self.phone.played_here();
+        }
         self.song = (self.song as isize + by).rem_euclid(names.len() as isize) as usize;
         self.counted = false;
         self.ticket += 1;
@@ -2319,6 +2336,7 @@ impl App {
         }
 
         self.phones_card(&mut ui, fonts, sw, sh, k);
+        self.peer_card(&mut ui, fonts, sw, sh, k);
 
         // Popup context menu on top of everything.
         let mut menu_act = None;
@@ -4895,6 +4913,7 @@ impl ApplicationHandler<UserEvent> for App {
             el.exit();
             return;
         }
+        self.tell_phones();
         let alarm = self.check_alarm();
         let background = self.background();
         use winit::event_loop::ControlFlow;
@@ -5334,9 +5353,18 @@ impl App {
                 }
                 Got::Downloaded(title, Ok(_)) => self.toast(if self.config.arabic { format!("انحفظت بالأوفلاين ✓ {title}") } else { format!("Saved offline ✓ {title}") }),
                 Got::Downloaded(title, Err(e)) => self.toast(if self.config.arabic { format!("فشل تنزيل {title}: {e}") } else { format!("Download failed {title}: {e}") }),
+                Got::Peer(note, ip) => self.heard_peer(note, ip),
+                Got::LinkPause => self.phone_took_music(),
+                Got::Remote(what, value) => self.remote(&what, value),
+                Got::LinkKey(key) => self.link_key(key),
+                Got::TookOver(device, state) => self.took_over(device, state),
+                Got::Blended(theirs) => self.blended(theirs),
                 Got::SignedIn(Ok(_)) => {
                     self.signing_in = false;
                     self.forget_feed();
+                    // Maybe another account than before: its own key is asked for.
+                    self.phone.forget();
+                    self.phone_key();
                     self.toast(if self.config.arabic { "تم تسجيل الدخول ✓" } else { "Signed in ✓" });
                 }
                 Got::SignedIn(Err(e)) => {
@@ -5905,6 +5933,7 @@ fn main() {
         for_you_at: None,
         account: 0,
         accounts: Default::default(),
+        phone: Default::default(),
         update_note: String::new(),
         ended_naturally: false,
         radio_coming: false,
@@ -5978,6 +6007,7 @@ fn main() {
         app.check_updates();
     }
     app.weekly_ytdlp();
+    app.start_phone();
     if app.style == EXPRESSIVE || app.style == 0 {
         app.set_page(Page::Home);
     }

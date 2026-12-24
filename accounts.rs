@@ -116,6 +116,7 @@ impl App {
         rymplayer::likes::forget();
         self.likes = Default::default();
         self.liked_tracks.clear();
+        self.phone.forget();
         self.playlists.clear();
         self.forget_feed();
         // Their dropped answers would leave these waiting.
