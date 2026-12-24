@@ -311,6 +311,8 @@ struct App {
     tint: [u8; 3],
     /// The theme and accent of the frame being drawn.
     look: look::Look,
+    /// The moving wave and the turning record.
+    motion: look::Motion,
     /// How much red and blue bend apart at the glass's edge.
     disp: f32,
     /// The theme text this app last wrote: the watcher sends it back, and it isn't applied
@@ -2076,6 +2078,7 @@ impl App {
             self.leave_ai(&mut ui);
         }
         self.look = self.look_now();
+        self.move_look(dt);
         (ui.light, ui.colors, ui.accent) = (self.look.light, self.look.colors, self.look.accent);
         // A menu opened by this frame's click (the ••• button) must not be closed by that same click.
         let menu_before = self.menu.is_some();
@@ -2518,8 +2521,7 @@ impl App {
         if ui.drag_bar(SEEK_BAR, hit, bar[0], bar[2], &mut done) {
             self.seek_to(done);
         }
-        ui.rect(bar, 2.0 * k, [1.0, 1.0, 1.0, 0.2]);
-        ui.accent_rect([bar[0], bar[1], bar[2] * done, bar[3]], 2.0 * k, 1.0);
+        self.progress(ui, bar, done, [1.0, 1.0, 1.0, 0.2], None);
     }
 
     /// The songs, one row each: the one playing lit, the one under the pointer a little.
@@ -2979,8 +2981,7 @@ impl App {
         // Expressive: the cover big over the name, like RyM's now playing.
         let top = if self.style == EXPRESSIVE {
             let side = (sh * 0.36).clamp(120.0 * k, 300.0 * k);
-            let pic = [COVER as f32; 2];
-            ui.picture([(sw - side) / 2.0, 28.0 * k, side, side], 28.0 * k, pic);
+            self.big_cover(ui, [(sw - side) / 2.0, 28.0 * k, side, side], 28.0 * k);
             side + 20.0 * k
         } else {
             0.0
@@ -3273,8 +3274,7 @@ impl App {
         if ui.drag_bar(SEEK_BAR, hit, line[0], line[2], &mut done) {
             self.seek_to(done);
         }
-        ui.rect(line, 2.0 * k, rgba(r.surface_container_highest, 1.0));
-        ui.rect([line[0], line[1], line[2] * done, line[3]], 2.0 * k, rgba(r.primary, 1.0));
+        self.progress(ui, line, done, rgba(r.surface_container_highest, 1.0), Some(rgba(r.primary, 1.0)));
 
         ([side_w + gap, gap + top, sw - side_w - 2.0 * gap, sh - bar_h - 3.0 * gap - top], entered)
     }
@@ -4886,6 +4886,10 @@ impl App {
     /// a pixel, or the next lyrics line starts. Between a 20th of a second and one second, so
     /// a laptop isn't woken ten times a second for nothing.
     fn next_change(&self) -> std::time::Duration {
+        let hidden = self.gpu.as_ref().is_some_and(|g| g.window.is_minimized() == Some(true));
+        if let Some(every) = look::frame_every(self.motion.moved, self.playing, hidden) {
+            return every;
+        }
         // A blend's volumes move in steps: they need to be small.
         if self.audio.as_ref().is_some_and(|a| a.crossfading()) {
             return std::time::Duration::from_millis(50);
@@ -5720,6 +5724,7 @@ fn main() {
     let mut app = App {
         tint: average(&picture),
         look: Default::default(),
+        motion: Default::default(),
         tracks,
         audio,
         rt: tokio::runtime::Runtime::new().unwrap(),

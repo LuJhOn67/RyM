@@ -88,6 +88,57 @@ impl App {
         look
     }
 
+    /// Before a frame: this moment's bars, and the record a little further round.
+    pub(super) fn move_look(&mut self, dt: f32) {
+        let live = self.playing && !self.config.less_motion;
+        self.motion.moved = false;
+        self.motion.wave = match &self.audio {
+            Some(a) if live && self.config.visualizer => wave(&a.loudness(1.02), &mut self.motion.peak),
+            _ => None,
+        };
+        if live && self.config.vinyl {
+            // 33 turns a minute, faster with Nightcore and slower with Slowed.
+            let turns = 33.3 / 60.0 * self.config.speed;
+            self.motion.spin = (self.motion.spin + dt * turns * std::f32::consts::TAU) % std::f32::consts::TAU;
+        }
+    }
+
+    /// The song's line, `done` of it played: the moving wave when there is one, else a plain bar.
+    /// `fill` is the played colour; `None`: the accent.
+    pub(super) fn progress(&mut self, ui: &mut ui::Ui, line: [f32; 4], done: f32, track: [f32; 4], fill: Option<[f32; 4]>) {
+        let paint = |ui: &mut ui::Ui, r: [f32; 4], radius: f32| match fill {
+            Some(c) => ui.rect(r, radius, c),
+            None => ui.accent_rect(r, radius, 0.94),
+        };
+        let [x, y, w, h] = line;
+        let Some(bars) = &self.motion.wave else {
+            ui.rect(line, h / 2.0, track);
+            return paint(ui, [x, y, w * done, h], h / 2.0);
+        };
+        let step = w / bars.len() as f32;
+        for (i, level) in bars.iter().enumerate() {
+            let tall = h + level * 3.0 * h;
+            let bar = [x + i as f32 * step, y + h - tall, step * 0.6, tall];
+            if (i as f32 + 0.5) / bars.len() as f32 <= done {
+                paint(ui, bar, step * 0.3);
+            } else {
+                ui.rect(bar, step * 0.3, track);
+            }
+        }
+        self.motion.moved = true;
+    }
+
+    /// A big cover: a turning record when that is on, else the picture with corners `radius`.
+    pub(super) fn big_cover(&mut self, ui: &mut ui::Ui, r: [f32; 4], radius: f32) {
+        if !self.config.vinyl {
+            return ui.picture(r, radius, [COVER as f32; 2]);
+        }
+        ui.record(r, self.motion.spin);
+        let hole = r[2] * 0.11;
+        ui.rect([r[0] + (r[2] - hole) / 2.0, r[1] + (r[3] - hole) / 2.0, hole, hole], hole / 2.0, [0.0, 0.0, 0.0, 0.6]);
+        self.motion.moved |= !self.config.less_motion;
+    }
+
     /// "Smaller" and "bigger": kept for the next start, like the Slint app's.
     pub(super) fn set_zoom(&mut self, z: f32) {
         self.config.ui_zoom = z;
@@ -133,15 +184,26 @@ impl App {
             name => name,
         };
         let colours = format!("{}: {name}", self.tr("الألوان", "Colors"));
-        let cover = format!("{}: {}", self.tr("لون من غلاف الأغنية", "Accent from the cover"), match (ar, self.config.accent_from_cover) {
+        let export = self.tr("تصدير الألوان", "Export colors");
+        let import = self.tr("استيراد ألوان", "Import colors");
+        let on = |on: bool| match (ar, on) {
             (true, true) => "شغال",
             (true, false) => "طافي",
             (false, true) => "On",
             (false, false) => "Off",
-        });
-        let export = self.tr("تصدير الألوان", "Export colors");
-        let import = self.tr("استيراد ألوان", "Import colors");
-        match super::extras::button_row(ui, fonts, x, y, k, &[&colours, &cover]) {
+        };
+        let cover = format!("{}: {}", self.tr("لون من غلاف الأغنية", "Accent from the cover"), on(self.config.accent_from_cover));
+        let vinyl = format!("{}: {}", self.tr("أسطوانة فينيل", "Vinyl record"), on(self.config.vinyl));
+        let wave = format!("{}: {}", self.tr("الموجة المتحركة", "Moving wave"), on(self.config.visualizer));
+        match super::extras::button_row(ui, fonts, x, y, k, &[&colours, &cover, &vinyl, &wave]) {
+            Some(2) => {
+                self.config.vinyl = !self.config.vinyl;
+                self.save_config();
+            }
+            Some(3) => {
+                self.config.visualizer = !self.config.visualizer;
+                self.save_config();
+            }
             Some(0) => {
                 self.config.palette = next_palette(&self.config.palette, self.config.custom_theme.is_some());
                 self.save_config();
@@ -231,6 +293,34 @@ pub(super) fn dock([x, _, w, _]: [f32; 4], want: f32, k: f32) -> (f32, f32, f32)
     (b, x + edge, x + w - edge)
 }
 
+/// RyM's moving wave: the last second's loudness (a value per 10 ms) as 51 bars, against the
+/// loudest lately. `None` until a second has played.
+fn wave(loud: &[f32], peak: &mut f32) -> Option<Vec<f32>> {
+    if loud.len() < 102 {
+        return None;
+    }
+    let bars: Vec<f32> = loud.chunks(2).take(51).map(|c| (c[0] + c.get(1).copied().unwrap_or(c[0])) / 2.0).collect();
+    let top = bars.iter().copied().fold(0.0f32, f32::max);
+    *peak = (*peak * 0.97).max(top).max(0.02);
+    Some(bars.iter().map(|b| (b / *peak).sqrt().clamp(0.08, 1.0)).collect())
+}
+
+/// How soon to draw again for the wave and the record: `moved` is that the last frame showed one.
+pub(super) fn frame_every(moved: bool, playing: bool, hidden: bool) -> Option<std::time::Duration> {
+    (moved && playing && !hidden).then_some(std::time::Duration::from_millis(33))
+}
+
+/// The wave and the record, between frames.
+#[derive(Default)]
+pub(super) struct Motion {
+    wave: Option<Vec<f32>>,
+    peak: f32,
+    /// How far the record has turned, in radians.
+    spin: f32,
+    /// The last frame showed one of the two moving: keep drawing.
+    pub moved: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,5 +378,20 @@ mod tests {
         }
         assert_eq!(dock([0.0, 0.0, 800.0, 70.0], 1.4, 1.0).0, 1.4);
         assert_eq!(dock([0.0, 0.0, 800.0, 70.0], 1.0, 1.0), (1.0, 40.0, 760.0));
+    }
+
+    #[test]
+    fn the_wave_is_rym_s_bars_and_only_a_visible_moving_one_wakes_the_window() {
+        let mut peak = 0.0;
+        assert_eq!(wave(&[0.5; 101], &mut peak), None, "not a second of sound yet");
+        let bars = wave(&[0.5; 102], &mut peak).unwrap();
+        assert_eq!((bars.len(), bars[0], peak), (51, 1.0, 0.5));
+        // Quieter now: measured against the loudest lately, which fades slowly.
+        let soft = wave(&[0.125; 102], &mut peak).unwrap();
+        assert!((soft[0] - (0.125f32 / 0.485).sqrt()).abs() < 1e-3, "{}", soft[0]);
+        assert_eq!(wave(&[0.0; 102], &mut peak).unwrap()[0], 0.08);
+        // Wake-ups: only for something that moved in the last frame, while playing, on a window in sight.
+        assert!(frame_every(true, true, false).is_some());
+        assert_eq!((frame_every(false, true, false), frame_every(true, false, false), frame_every(true, true, true)), (None, None, None));
     }
 }

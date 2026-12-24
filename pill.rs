@@ -336,8 +336,7 @@ impl App {
             if card_a > 0.5 && ui.drag_bar(SEEK_BAR, hit, line[0], line[2], &mut done) {
                 self.seek_to(done);
             }
-            ui.rect(line, 1.5 * k, white(0.2));
-            ui.accent_rect([line[0], line[1], line[2] * done, line[3]], 1.5 * k, 0.92);
+            self.progress(ui, line, done, white(0.2), None);
             self.pill_progress_w = line[2];
             ui.fade = prev_fade;
         }
@@ -509,8 +508,9 @@ impl App {
         let pic_y = lay.pic_y + (lay.side - side) * 0.5;
         let cover_rect = [pic_x, pic_y, side, side];
         self.bar_cover_rect = [pic_x + ui.shift[0], pic_y + ui.shift[1], side, side];
-        ui.picture(cover_rect, 24.0 * k, [COVER as f32; 2]);
-        ui.border(cover_rect, 24.0 * k, 1.0 * k, [1.0, 1.0, 1.0, 0.18]);
+        self.big_cover(ui, cover_rect, 24.0 * k);
+        let corner = if self.config.vinyl { side / 2.0 } else { 24.0 * k };
+        ui.border(cover_rect, corner, 1.0 * k, [1.0, 1.0, 1.0, 0.18]);
         // Clicking the big cover smoothly collapses back to the normal view.
         ui.claim(cover_rect);
         if ui.hovered(cover_rect) && ui.pressed {
@@ -538,8 +538,7 @@ impl App {
         if self.expand_anim.x > 0.5 && ui.drag_bar(SEEK_BAR, hit, seek_x, seek_w, &mut done) {
             self.seek_to(done);
         }
-        ui.rect(track, 2.0 * k, [1.0, 1.0, 1.0, 0.22]);
-        ui.accent_rect([track[0], track[1], track[2] * done, track[3]], 2.0 * k, 0.94);
+        self.progress(ui, track, done, [1.0, 1.0, 1.0, 0.22], None);
         let knob = 12.0 * k * if ui.is_active(SEEK_BAR) { 1.2 } else { 1.0 };
         ui.rect([seek_x + seek_w * done - knob / 2.0, seek_y + 2.0 * k - knob / 2.0, knob, knob], knob / 2.0, [1.0; 4]);
         let elapsed_s = rymplayer::fmt_time(self.at);
