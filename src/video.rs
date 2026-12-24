@@ -56,10 +56,12 @@ pub async fn download_at(url: &str, height: Option<u32>) -> Result<PathBuf> {
         let h = height.unwrap_or(1080);
         cmd.args(["-f", &format!("bv*[height<={h}]+ba/b[height<={h}]/b"), "--merge-output-format", "mp4"]);
     } else {
-        cmd.args(["-f", "ba/b"]);
-        // `-x` (pull the sound out) needs ffmpeg; without it, the bare sound stream is kept (.webm or .m4a).
+        // `-x` (pull the sound out) needs ffmpeg. Without it only a bare sound stream will do
+        // (.webm or .m4a): a site that has none fails here, rather than saving a whole video.
         if has_ffmpeg() {
-            cmd.arg("-x");
+            cmd.args(["-f", "ba/b", "-x"]);
+        } else {
+            cmd.args(["-f", "ba"]);
         }
     }
     cmd.args(["--no-playlist", "--restrict-filenames", "-P"])
