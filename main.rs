@@ -16,6 +16,7 @@ mod alarm;
 mod titlebar;
 mod extras;
 mod phone;
+mod saver;
 mod tray;
 mod points;
 mod follow;
@@ -478,6 +479,7 @@ struct App {
     accounts: accounts::Accounts,
     phone: phone::Phone,
     tray: tray::Tray,
+    saver: saver::Saver,
     /// How far the Home page is scrolled, and how tall its content was last drawn.
     home_scroll: f32,
     home_scroll_to: f32,
@@ -4925,6 +4927,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.tell_phones();
         let alarm = self.check_alarm();
         let background = self.background();
+        let saver = self.screen_saver();
         use winit::event_loop::ControlFlow;
         let tick = if self.loading {
             Some(Instant::now() + std::time::Duration::from_millis(100))
@@ -4933,7 +4936,7 @@ impl ApplicationHandler<UserEvent> for App {
         };
         let toast_end = self.status.as_ref().filter(|_| !unseen).map(|(_, t)| *t + std::time::Duration::from_millis(3600));
         self.draw_at = [self.due, tick, toast_end, self.sleep_until, self.capture_retry_at.filter(|t| *t > Instant::now()), #[cfg(windows)] self.capture_starting.as_ref().map(|(s, _)| s.deadline()).filter(|t| *t > Instant::now())].into_iter().flatten().min();
-        let soonest = [self.draw_at, alarm, background].into_iter().flatten().min();
+        let soonest = [self.draw_at, alarm, background, saver].into_iter().flatten().min();
         el.set_control_flow(match soonest {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,
@@ -5954,6 +5957,7 @@ fn main() {
         accounts: Default::default(),
         phone: Default::default(),
         tray: Default::default(),
+        saver: Default::default(),
         update_note: String::new(),
         ended_naturally: false,
         radio_coming: false,
