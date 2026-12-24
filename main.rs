@@ -861,6 +861,8 @@ fn text_picture(fonts: &mut FontSystem, text: &str, width: f32, size: f32, line:
 
 /// Results from `rt`, each tagged with the `ticket` of the opening it belongs to.
 enum Got {
+    /// Songs or playlists of the signed-in account, with the account's number when asked.
+    Account(u32, Box<Got>),
     /// Bytes of played songs on disk, and the bytes just freed if they were cleared.
     Cache(u64, Option<u64>),
     /// A background job's own words, for the toast.
@@ -1876,7 +1878,7 @@ impl App {
                             let id = p.id.clone();
                             self.playlists.clear();
                             self.kb_row = None;
-                            self.ask(async move { Got::List(Shelf::Mine, async { signed().await?.playlist_tracks(id).await }.await) });
+                            self.ask_account(async move { Got::List(Shelf::Mine, async { signed().await?.playlist_tracks(id).await }.await) });
                         }
                     } else if row < self.list_len() {
                         self.activate_row(row);
@@ -2001,6 +2003,12 @@ impl App {
         });
     }
 
+    /// [`App::ask`] for the account's own lists: see [`accounts::current`].
+    fn ask_account(&self, job: impl std::future::Future<Output = Got> + Send + 'static) {
+        let account = self.account;
+        self.ask(async move { Got::Account(account, Box::new(job.await)) });
+    }
+
     /// Shows `page`; the Home page's numbers are read again each time it opens.
     fn set_page(&mut self, page: Page) {
         self.page = page;
@@ -2061,10 +2069,10 @@ impl App {
         self.view_title = None;
         self.playlists.clear();
         match shelf {
-            Shelf::Recent => self.ask(async move { Got::List(shelf, Ok(rymplayer::recent::tracks())) }),
-            Shelf::Liked => self.ask(async move { Got::List(shelf, Ok(rymplayer::likes::load().0)) }),
-            Shelf::Home => self.ask(async move { Got::List(shelf, async { signed().await?.home().await }.await) }),
-            Shelf::Mine => self.ask(async move { Got::Playlists(shelf, async { signed().await?.library_playlists().await }.await) }),
+            Shelf::Recent => self.ask_account(async move { Got::List(shelf, Ok(rymplayer::recent::tracks())) }),
+            Shelf::Liked => self.ask_account(async move { Got::List(shelf, Ok(rymplayer::likes::load().0)) }),
+            Shelf::Home => self.ask_account(async move { Got::List(shelf, async { signed().await?.home().await }.await) }),
+            Shelf::Mine => self.ask_account(async move { Got::Playlists(shelf, async { signed().await?.library_playlists().await }.await) }),
             Shelf::Downloads => {
                 // RyM's folders: Music, the ones from the settings, and where RyM saves.
                 let mut dirs = rymplayer::local::folders(&self.config.local_folders);
@@ -2085,7 +2093,7 @@ impl App {
                 } else {
                     "No AI picks yet (enable RyM AI in Settings or play a few songs)"
                 };
-                self.ask(async move {
+                self.ask_account(async move {
                     let res = async {
                         let api = match signed().await {
                             Ok(a) => a,
@@ -2888,7 +2896,7 @@ impl App {
             }
             if let Some(id) = open {
                 self.playlists.clear();
-                self.ask(async move { Got::List(Shelf::Mine, async { signed().await?.playlist_tracks(id).await }.await) });
+                self.ask_account(async move { Got::List(Shelf::Mine, async { signed().await?.playlist_tracks(id).await }.await) });
             }
             return;
         }
@@ -5089,6 +5097,7 @@ impl App {
         self.last = Instant::now();
         self.slot = pace(self.slot, t0, gap);
         while let Ok(got) = self.rx.try_recv() {
+            let Some(got) = accounts::current(got, self.account) else { continue };
             match got {
                 Got::Song(t, song) if t == self.ticket => {
                     let i = self.song;

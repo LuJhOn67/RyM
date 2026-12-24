@@ -32,6 +32,14 @@ fn should_share(share: bool, key: &str, id: &str, shared: &str) -> bool {
     (share || !key.is_empty()) && rymplayer::is_youtube(id) && id != shared
 }
 
+/// A reply asked for under an account that has since been left is dropped.
+pub(super) fn current(got: Got, account: u32) -> Option<Got> {
+    match got {
+        Got::Account(asked, inner) => (asked == account).then_some(*inner),
+        other => Some(other),
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Accounts {
     /// Last.fm's token, between "Connect" and "Finish connecting".
@@ -107,6 +115,7 @@ impl App {
         rymplayer::secret::forget_cookie();
         rymplayer::likes::forget();
         self.likes = Default::default();
+        self.liked_tracks.clear();
         self.playlists.clear();
         self.forget_feed();
         self.start_sign_in();
@@ -227,5 +236,13 @@ mod tests {
         assert!(!should_share(false, "", "dQw4w9WgXcQ", ""), "neither shared nor linked");
         assert!(!should_share(true, "", "dQw4w9WgXcQ", "dQw4w9WgXcQ"), "already sent");
         assert!(!should_share(true, "", "file:C:/Music/song.mp3", ""), "a file on this computer");
+    }
+
+    #[test]
+    fn a_reply_from_the_account_before_is_dropped() {
+        let reply = || Got::Account(1, Box::new(Got::Said("x".into())));
+        assert!(matches!(current(reply(), 1), Some(Got::Said(_))));
+        assert!(current(reply(), 2).is_none());
+        assert!(current(Got::Said("y".into()), 2).is_some());
     }
 }
