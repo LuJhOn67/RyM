@@ -12,6 +12,8 @@ engine that mixes songs like a DJ.
 
 </div>
 
+> **8.0 Beta (computers only)** is out as a [pre-release](../../releases/tag/v8.0.0-rev.1). The stable version is still 7.7.5, and the Android app is unchanged. Parts marked *8.0 Beta* below are only in it.
+
 ## The apps
 
 | App | Platform | What it is |
@@ -102,6 +104,8 @@ settings and plugins.
 - **Liquid Aurora**: the cover's four main colors glow behind everything and pulse with the bass.
 - **Vinyl record**: the cover turns like a record, faster with Nightcore and slower with Slowed.
 - Frosted glass over the cover, and glowing frames in the cover's color.
+- **See-through window on Windows** (*8.0 Beta*): Mica, Acrylic or "Clear, no blur", with an amount you set, your own background blur, and **Pure glass** without the song's colors. While the background blur runs, RyM is left out of screenshots and screen recording.
+- **Animations** (*8.0 Beta*): lyrics and Up next fade in, and the playing page grows out of the player bar.
 - Themes travel as `.json` files: export one on the PC and import it on the phone, or the other way round.
 - English and Arabic: short modern Arabic, proper Arabic plurals, Western digits, and the layout right to left while the seekbar, time and playback buttons stay left to right. On Windows the title bar follows the system's light or dark mode.
 
@@ -127,6 +131,7 @@ settings and plugins.
 - Closing the window keeps the music playing from the tray (or quits, as you choose).
 - Plugins: video player and downloader, Spotify to YouTube Music, SoundCloud. Optional playback in VLC.
 - Downloads go to `Music\RymPlayer`. Updates are checked from inside the app.
+- **Sound only from a link** (*8.0 Beta*, with the video plugin): saves just the sound.
 
 ## Download
 
@@ -150,6 +155,8 @@ Get the files from [Releases](../../releases/latest):
 (`libfuse2`; without it, run it with `--appimage-extract-and-run`), ALSA (with `pipewire-alsa` or
 `pulseaudio-alsa`), and WebKitGTK 4.1 for the Google sign-in window. Media keys work through MPRIS.
 
+**8.0 Beta:** get it from [its release page](../../releases/tag/v8.0.0-rev.1) (no `.apk` there).
+
 **Optional:** [yt-dlp](https://github.com/yt-dlp/yt-dlp) (`pip install -U yt-dlp`, with Node.js) for
 the best download quality, the SoundCloud and video plugins, and as a backup when YouTube refuses a
 stream. [Python](https://www.python.org) on the PC lets RyM use ytmusicapi; without it, the built-in
@@ -160,7 +167,7 @@ Settings, sign-in data and the song cache live in `%LOCALAPPDATA%\RymPlayer` (Wi
 
 ## Keys
 
-**RyM Slint:** `Space` play/pause, `←` `→` skip back/forward (5 s; 10, 15 or 30 in Settings), `↑` `↓` volume, `Ctrl` `+` / `-` / `0` app size, `Ctrl+T` next theme.
+**RyM Slint:** `Space` play/pause, `←` `→` skip back/forward (5 s; 10, 15 or 30 in Settings), `↑` `↓` volume, `Tab` to a time or volume slider then the arrows to move it (*8.0 Beta*), `Ctrl` `+` / `-` / `0` app size, `Ctrl+T` next theme.
 
 **Terminal:**
 
@@ -219,6 +226,8 @@ cd android && ./gradlew assembleRelease                                         
 
 [التنزيل](../../releases/latest) · [الدسكورد](https://discord.gg/MruRQzuSrd) · [الصور](#screenshots)
 
+> **8.0 Beta (للحاسبة فقط)** متاحة [كإصدار تجريبي](../../releases/tag/v8.0.0-rev.1). النسخة المستقرة ما زالت 7.7.5، وتطبيق الأندرويد لم يتغيّر. ما عليه علامة *8.0 Beta* موجود فيها فقط.
+
 ### التطبيقات
 
 | التطبيق | النظام | الوصف |
@@ -269,6 +278,9 @@ cd android && ./gradlew assembleRelease                                         
 - **الشفق السائل (Liquid Aurora)**: تتوهج ألوان الغلاف الأربعة الرئيسية خلف الواجهة وتنبض مع الجهير.
 - **الأسطوانة**: يدور الغلاف كأسطوانة، أسرع مع Nightcore وأبطأ مع Slowed.
 - زجاج ضبابي فوق الغلاف، وإطارات متوهجة بلون الغلاف.
+- **نافذة شفافة على ويندوز** (*8.0 Beta*): Mica أو Acrylic أو «شفاف بدون بلر»، بمقدار تحدّده، وبلر للخلفية تتحكم به، و**زجاج صافي** بدون ألوان الأغنية. ما دام بلر الخلفية يعمل، لا يظهر RyM في لقطات الشاشة وتسجيلها.
+- **الحركات** (*8.0 Beta*): الكلمات و«التالي» تظهر بنعومة، وصفحة التشغيل تكبر من شريط المشغّل.
+- **التحكم بالكيبورد** (*8.0 Beta*): `Tab` للوصول إلى شريط الوقت أو الصوت، والأسهم لتحريكه.
 - تنتقل الثيمات كملفات `.json`: صدّر ثيمًا من الحاسوب واستورده في الهاتف، أو العكس.
 - العربية والإنجليزية: عربية عصرية مختصرة، وجمع عربي صحيح، وأرقام 0-9، والواجهة من اليمين إلى اليسار مع بقاء شريط التقدّم والوقت وأزرار التشغيل من اليسار إلى اليمين. وعلى ويندوز يتبع شريط العنوان الوضع الفاتح أو الداكن للنظام.
 
@@ -294,6 +306,7 @@ cd android && ./gradlew assembleRelease                                         
 - إغلاق النافذة يُبقي الموسيقى تعمل من شريط المهام بجانب الساعة، أو يغلق البرنامج، بحسب اختيارك.
 - إضافات: مشغّل الفيديو والمحمّل، وتحويل Spotify إلى YouTube Music، وSoundCloud. والتشغيل عبر VLC اختياري.
 - تُحفظ التنزيلات في `Music\RymPlayer`، ويُفحص وجود التحديثات من داخل البرنامج.
+- **صوت فقط من رابط** (*8.0 Beta*، مع إضافة الفيديو).
 
 ### مشاكل معروفة
 
