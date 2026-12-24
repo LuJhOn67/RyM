@@ -85,7 +85,7 @@ impl App {
             let _ = window.drag_resize_window(edge);
             return true;
         }
-        let in_bar = self.mouse[1] < self.bar_height(window.scale_factor() as f32);
+        let in_bar = self.mouse[1] < self.bar_height(super::look::scale(window, &self.config));
         if !(in_bar || self.mini_mode) || self.ui.as_ref().is_some_and(|ui| ui.covers(self.mouse)) {
             return false;
         }

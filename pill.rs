@@ -169,63 +169,64 @@ impl App {
         ui.claim(bar);
         let white = |a: f32| [1.0, 1.0, 1.0, a];
         let cy = bar[1] + bar[3] / 2.0;
+        let (factor, left, right) = super::look::dock(bar, super::look::button(&self.config), k);
+        // One button's own scale.
+        let bk = k * factor;
         let button = |ui: &mut ui::Ui, cx: f32, size: f32, icon: &'static str, a: f32| {
-            let b = [cx - 22.0 * k, cy - 22.0 * k, 44.0 * k, 44.0 * k];
+            let b = [cx - 22.0 * bk, cy - 22.0 * bk, 44.0 * bk, 44.0 * bk];
             ui.claim(b);
             let hot = ui.hovered(b);
             if hot {
-                ui.rect(b, 22.0 * k, white(if ui.down { 0.22 } else { 0.12 }));
+                ui.rect(b, 22.0 * bk, white(if ui.down { 0.22 } else { 0.12 }));
             }
             ui.icon(icon, [cx - size / 2.0, cy - size / 2.0, size, size], white(a));
             hot && ui.pressed
         };
-        let left = bar[0] + 40.0 * k;
         let play = if self.playing { icons::PAUSE } else { icons::PLAY };
         self.play_pop.step(0.0, dt);
-        for (i, (cx, base_size, icon)) in [(left, 22.0, icons::PREVIOUS), (left + 48.0 * k, 28.0, play), (left + 96.0 * k, 22.0, icons::NEXT)].into_iter().enumerate() {
-            let b = [cx - 22.0 * k, cy - 22.0 * k, 44.0 * k, 44.0 * k];
+        for (i, (cx, base_size, icon)) in [(left, 22.0, icons::PREVIOUS), (left + 48.0 * bk, 28.0, play), (left + 96.0 * bk, 22.0, icons::NEXT)].into_iter().enumerate() {
+            let b = [cx - 22.0 * bk, cy - 22.0 * bk, 44.0 * bk, 44.0 * bk];
             let hot = ui.hovered(b);
             self.hover[i].step(if hot { 1.0 } else { 0.0 }, dt);
             let pop = if i == 1 { -0.22 * self.play_pop.x.clamp(-0.35, 1.0) } else { 0.0 };
             if i == 1 && self.play_pop.x.abs() > 0.02 {
-                let ring_s = (40.0 + 18.0 * (1.0 - self.play_pop.x.clamp(0.0, 1.0))) * k;
+                let ring_s = (40.0 + 18.0 * (1.0 - self.play_pop.x.clamp(0.0, 1.0))) * bk;
                 let ring_a = 0.35 * self.play_pop.x.clamp(0.0, 1.0);
                 ui.border([cx - ring_s / 2.0, cy - ring_s / 2.0, ring_s, ring_s], ring_s / 2.0, 1.5 * k, white(ring_a));
             }
             if i == 1 && self.loading {
                 // The song is still opening: a ring breathes around the button.
                 let a = 0.35 + 0.25 * (self.loading_since.elapsed().as_secs_f32() * 5.0).sin();
-                ui.border([cx - 21.0 * k, cy - 21.0 * k, 42.0 * k, 42.0 * k], 21.0 * k, 2.0 * k, white(a));
+                ui.border([cx - 21.0 * bk, cy - 21.0 * bk, 42.0 * bk, 42.0 * bk], 21.0 * bk, 2.0 * k, white(a));
             }
             let scale = (1.0 + 0.16 * self.hover[i].x.max(0.0) + pop).max(0.7);
-            if button(ui, cx, base_size * k * scale, icon, 0.88 + 0.12 * self.hover[i].x.clamp(0.0, 1.0)) {
+            if button(ui, cx, base_size * bk * scale, icon, 0.88 + 0.12 * self.hover[i].x.clamp(0.0, 1.0)) {
                 *act = Some(i as u8);
             }
         }
 
         // Right: the microphone (karaoke), the queue, the volume.
-        let right = bar[0] + bar[2] - 40.0 * k;
-        let (vol_x, queue_x, mic_x) = (right, right - 46.0 * k, right - 92.0 * k);
+        let (vol_x, queue_x, mic_x) = (right, right - 46.0 * bk, right - 92.0 * bk);
         // The microphone shows the lyrics, and a second press goes back to the suggestions.
-        if button(ui, mic_x, 22.0 * k, MIC, if !self.now_expanded && self.page == Page::Playing { 1.0 } else { 0.7 }) {
+        if button(ui, mic_x, 22.0 * bk, MIC, if !self.now_expanded && self.page == Page::Playing { 1.0 } else { 0.7 }) {
             self.now_expanded = false;
             *go = Some(if self.page == Page::Playing { Page::Home } else { Page::Playing });
         }
-        if button(ui, queue_x, 22.0 * k, icons::QUEUE, if !self.now_expanded && self.page == Page::Queue { 1.0 } else { 0.7 }) {
+        if button(ui, queue_x, 22.0 * bk, icons::QUEUE, if !self.now_expanded && self.page == Page::Queue { 1.0 } else { 0.7 }) {
             self.now_expanded = false;
             *go = Some(if self.page == Page::Queue { Page::Home } else { Page::Queue });
         }
         let vmax = self.vol_max();
         let volume = self.audio.as_ref().map_or(0.0, |a| a.volume() / vmax);
         let vol_icon = if volume <= 0.001 { icons::MUTE } else { icons::VOLUME };
-        if button(ui, vol_x, 22.0 * k, vol_icon, 0.9) {
+        if button(ui, vol_x, 22.0 * bk, vol_icon, 0.9) {
             self.vol_open = !self.vol_open;
         }
         // The volume slider glides smoothly above its icon while hovered, open, or dragging.
         let base_pop = [(vol_x - 140.0 * k).clamp(12.0 * k, (sw - 180.0 * k).max(12.0 * k)), bar[1] - 54.0 * k, 168.0 * k, 42.0 * k];
         let zone = [base_pop[0] - 8.0 * k, base_pop[1] - 6.0 * k, base_pop[2] + 16.0 * k, bar[1] + 24.0 * k - base_pop[1]];
         // Only the icon opens it: the zone above lies over the seek bar when the player is expanded.
-        let vol_icon_zone = [vol_x - 22.0 * k, cy - 22.0 * k, 44.0 * k, 44.0 * k];
+        let vol_icon_zone = [vol_x - 22.0 * bk, cy - 22.0 * bk, 44.0 * bk, 44.0 * bk];
         let hot = ui.hovered(if self.vol_anim.x > 0.5 { zone } else { vol_icon_zone });
         let want_vol = self.vol_open || hot || ui.is_active(VOLUME);
         self.vol_anim.step_smooth(if want_vol { 1.0 } else { 0.0 }, dt);
@@ -259,7 +260,8 @@ impl App {
         }
         // Centre: the recessed song card smoothly fades away as the bar morphs into compact expanded controls.
         let card_a = (1.0 - e * 2.4).clamp(0.0, 1.0);
-        let card = [left + 96.0 * k + 34.0 * k, bar[1] + 8.0 * k, mic_x - 34.0 * k - (left + 96.0 * k + 34.0 * k), bar[3] - 16.0 * k];
+        let card_x = left + 96.0 * bk + 22.0 * bk + 12.0 * k;
+        let card = [card_x, bar[1] + 8.0 * k, mic_x - 22.0 * bk - 12.0 * k - card_x, bar[3] - 16.0 * k];
         if card_a > 0.02 && card[2] > 160.0 * k {
             let prev_fade = ui.fade;
             ui.fade = card_a;

@@ -10,7 +10,7 @@ const OWN: [&str; 7] = ["k", "q", "g", "s", "tab", "[", "]"];
 /// Keys that move along the songs list while it's on screen.
 const LIST: [&str; 4] = ["up", "down", "pageup", "pagedown"];
 /// RyM's actions the engine has nothing for yet.
-const MISSING: [&str; 4] = ["undo", "zoom-in", "zoom-out", "zoom-reset"];
+const MISSING: [&str; 1] = ["undo"];
 
 /// What a key press does: a binding the user set wins, then the engine's own keys (and the
 /// list's, `on_list`), then RyM's defaults.
@@ -80,6 +80,9 @@ impl App {
         };
         match id {
             "play" => self.toggle(),
+            "zoom-in" => self.set_zoom(super::look::zoom_step(self.config.ui_zoom, 0.05)),
+            "zoom-out" => self.set_zoom(super::look::zoom_step(self.config.ui_zoom, -0.05)),
+            "zoom-reset" => self.set_zoom(rymplayer::config::Config::default().ui_zoom),
             "next" => self.next(),
             "previous" => self.skip(-1),
             "back" => self.seek_to((self.at - step) / self.length()),

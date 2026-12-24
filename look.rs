@@ -88,6 +88,44 @@ impl App {
         look
     }
 
+    /// "Smaller" and "bigger": kept for the next start, like the Slint app's.
+    pub(super) fn set_zoom(&mut self, z: f32) {
+        self.config.ui_zoom = z;
+        self.save_config();
+        // The panel's line is drawn once into a picture: draw it again at the new size.
+        self.line = None;
+        if let Some(g) = &self.gpu {
+            if self.mini_mode {
+                let z = zoom(&self.config);
+                let _ = g.window.request_inner_size(winit::dpi::LogicalSize::new(420.0 * z, 136.0 * z));
+            }
+            g.window.request_redraw();
+        }
+    }
+
+    fn size_rows(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, y: f32, k: f32) -> f32 {
+        let size = format!("{}: {}%", self.tr("حجم التطبيق", "App size"), (self.config.ui_zoom * 100.0).round());
+        let buttons = format!("{}: {}", self.tr("حجم الأزرار", "Button size"), match (self.config.button_size * 10.0).round() as i32 {
+            14 => self.tr("الأكبر", "Biggest"),
+            12 => self.tr("أكبر", "Bigger"),
+            _ => self.tr("عادي", "Normal"),
+        });
+        match super::extras::button_row(ui, fonts, x, y, k, &[&size, "−", "+", &buttons]) {
+            Some(1) => self.set_zoom(zoom_step(self.config.ui_zoom, -0.05)),
+            Some(2) => self.set_zoom(zoom_step(self.config.ui_zoom, 0.05)),
+            Some(3) => {
+                self.config.button_size = match (self.config.button_size * 10.0).round() as i32 {
+                    10 => 1.2,
+                    12 => 1.4,
+                    _ => 1.0,
+                };
+                self.save_config();
+            }
+            _ => {}
+        }
+        y + 40.0 * k
+    }
+
     pub(super) fn look_rows(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, y: f32, k: f32) -> f32 {
         let ar = self.config.arabic;
         let name = match themes::current_name(&self.config.palette) {
@@ -122,7 +160,7 @@ impl App {
             Some(1) => self.import_colors(),
             _ => {}
         }
-        y + 80.0 * k
+        self.size_rows(ui, fonts, x, y + 80.0 * k, k)
     }
 
     fn export_colors(&self) {
@@ -160,6 +198,39 @@ impl App {
     }
 }
 
+/// `Config::default().ui_zoom`: what RyM calls normal is this layout as drawn.
+const NORMAL_ZOOM: f32 = 0.85;
+
+/// RyM's "App size" (`ui_zoom`) as this layout's scale.
+pub(super) fn zoom(c: &Config) -> f32 {
+    c.ui_zoom.clamp(0.5, 1.5) / NORMAL_ZOOM
+}
+
+/// Physical pixels per layout pixel: the screen's scale and the app size. The window's own size
+/// and its resize edges stay in the screen's scale alone.
+pub(super) fn scale(window: &Window, c: &Config) -> f32 {
+    window.scale_factor() as f32 * zoom(c)
+}
+
+/// One press of "smaller" or "bigger", in RyM's steps of 5%.
+pub(super) fn zoom_step(z: f32, step: f32) -> f32 {
+    (((z + step) * 20.0).round() / 20.0).clamp(0.5, 1.5)
+}
+
+/// RyM's "Button size", as the Slint app applies it: under the normal app size the buttons keep theirs.
+pub(super) fn button(c: &Config) -> f32 {
+    c.button_size.clamp(1.0, 1.4) * (NORMAL_ZOOM / c.ui_zoom.clamp(0.5, 1.5)).max(1.0)
+}
+
+/// Where the two button groups of the player capsule go: the factor that fits `bar`, then the
+/// middle of the first button on the left and of the last on the right.
+pub(super) fn dock([x, _, w, _]: [f32; 4], want: f32, k: f32) -> (f32, f32, f32) {
+    // The two groups, apart, are 36 px and then 276 px for each step of the factor.
+    let b = want.min((w / k - 36.0) / 276.0).max(1.0);
+    let edge = 40.0 * k + 22.0 * k * (b - 1.0);
+    (b, x + edge, x + w - edge)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,5 +262,31 @@ mod tests {
         assert_eq!(next_palette(&all[all.len() - 1].name, true), "Custom");
         assert_eq!(next_palette("Custom", true), "");
         assert_eq!(next_palette("gone", false), "");
+    }
+
+    #[test]
+    fn app_size_and_button_size_follow_ryms_rules() {
+        let mut c = Config::default();
+        assert_eq!(c.ui_zoom, NORMAL_ZOOM, "RyM's normal size is this layout as drawn");
+        assert_eq!((zoom(&c), button(&c)), (1.0, 1.0));
+        c.ui_zoom = 9.0;
+        assert_eq!(zoom(&c), 1.5 / NORMAL_ZOOM);
+        assert_eq!((zoom_step(0.85, 0.05), zoom_step(1.5, 0.05), zoom_step(0.5, -0.05)), (0.9, 1.5, 0.5));
+        // Below normal size the buttons don't shrink with the rest.
+        (c.ui_zoom, c.button_size) = (0.5, 1.4);
+        assert!((zoom(&c) * button(&c) - 1.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_two_button_groups_never_meet_in_the_capsule() {
+        for width in [324.0, 360.0, 414.0, 500.0, 800.0] {
+            for want in [1.0, 1.2, 1.4, 2.4] {
+                let (b, left, right) = dock([100.0, 0.0, width, 62.0], want, 1.0);
+                assert!(left - 22.0 * b >= 100.0 && right + 22.0 * b <= 100.0 + width, "{width} {want}: inside");
+                assert!(left + (96.0 + 22.0) * b <= right - (92.0 + 22.0) * b, "{width} {want}: apart");
+            }
+        }
+        assert_eq!(dock([0.0, 0.0, 800.0, 70.0], 1.4, 1.0).0, 1.4);
+        assert_eq!(dock([0.0, 0.0, 800.0, 70.0], 1.0, 1.0), (1.0, 40.0, 760.0));
     }
 }

@@ -1370,7 +1370,7 @@ impl App {
                 let sz = g.window.inner_size().to_logical::<f32>(g.window.scale_factor());
                 self.saved_full_size = [sz.width.max(400.0), sz.height.max(300.0)];
                 g.window.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
-                let _ = g.window.request_inner_size(winit::dpi::LogicalSize::new(420.0f32, 136.0f32));
+                let _ = g.window.request_inner_size(winit::dpi::LogicalSize::new(420.0 * look::zoom(&self.config), 136.0 * look::zoom(&self.config)));
             } else {
                 g.window.set_window_level(winit::window::WindowLevel::Normal);
                 // Leaving full screen restores the size it was entered from, so that goes first.
@@ -1546,12 +1546,14 @@ impl App {
             self.show(PANEL);
         }
         let (Some(g), Some(fonts)) = (&self.gpu, &mut self.fonts) else { return };
-        let (px, w, h) = now_playing(fonts, &names, self.song, g.window.scale_factor() as f32);
+        let (px, w, h) = now_playing(fonts, &names, self.song, g.now.width() as f32 / 420.0);
+        // shortcut: the classic bar's name keeps the size the window started with, until restart
+        // (its picture can't grow; more would be a validation panic, as after moving to a sharper screen).
         g.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &g.now, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             &px,
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            wgpu::Extent3d { width: w.min(g.now.width()), height: h.min(g.now.height()), depth_or_array_layers: 1 },
         );
         g.window.request_redraw();
     }
@@ -1561,7 +1563,7 @@ impl App {
         self.line = None;
         let (Some(g), Some(fonts)) = (&self.gpu, &mut self.fonts) else { return };
         let t = g.glass.views[1].texture();
-        let (px, w, h) = text_picture(fonts, text, t.width() as f32, 26.0 * g.window.scale_factor() as f32, 38.0 * g.window.scale_factor() as f32, Some(t.height()), true);
+        let (px, w, h) = text_picture(fonts, text, t.width() as f32, 26.0 * look::scale(&g.window, &self.config), 38.0 * look::scale(&g.window, &self.config), Some(t.height()), true);
         g.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             &px,
@@ -1689,7 +1691,7 @@ impl App {
         use winit::keyboard::{Key, NamedKey};
         let ctrl = self.mods.control_key();
         let shift = self.mods.shift_key();
-        let k = self.gpu.as_ref().map_or(1.0, |g| g.window.scale_factor() as f32);
+        let k = self.gpu.as_ref().map_or(1.0, |g| look::scale(&g.window, &self.config));
 
         if self.binding_key(&key.logical_key) {
             if let Some(g) = &self.gpu {
@@ -3218,10 +3220,11 @@ impl App {
         ui.text(fonts, title, tx, bar[1] + 20.0 * k, 16.0, rgba(r.on_surface, 1.0), tw - 70.0 * k);
         ui.text(fonts, artist, tx, bar[1] + 46.0 * k, 13.0, rgba(r.on_surface_variant, 1.0), tw - 70.0 * k);
         let (cx, cy) = (sw / 2.0, bar[1] + 36.0 * k);
+        let bk = k * look::button(&self.config).min(1.5);
         let buttons = [
-            ([cx - 37.0 * k - 12.0 * k - 54.0 * k, cy - 21.0 * k, 54.0 * k, 42.0 * k], 16.0 * k, r.secondary_container, r.on_secondary_container, icons::PREVIOUS),
-            ([cx - 37.0 * k, cy - 23.0 * k, 74.0 * k, 46.0 * k], if self.playing { 14.0 } else { 23.0 } * k, r.primary, r.on_primary, if self.playing { icons::PAUSE } else { icons::PLAY }),
-            ([cx + 37.0 * k + 12.0 * k, cy - 21.0 * k, 54.0 * k, 42.0 * k], 16.0 * k, r.secondary_container, r.on_secondary_container, icons::NEXT),
+            ([cx - 37.0 * bk - 12.0 * bk - 54.0 * bk, cy - 21.0 * bk, 54.0 * bk, 42.0 * bk], 16.0 * bk, r.secondary_container, r.on_secondary_container, icons::PREVIOUS),
+            ([cx - 37.0 * bk, cy - 23.0 * bk, 74.0 * bk, 46.0 * bk], if self.playing { 14.0 } else { 23.0 } * bk, r.primary, r.on_primary, if self.playing { icons::PAUSE } else { icons::PLAY }),
+            ([cx + 37.0 * bk + 12.0 * bk, cy - 21.0 * bk, 54.0 * bk, 42.0 * bk], 16.0 * bk, r.secondary_container, r.on_secondary_container, icons::NEXT),
         ];
         for (i, (b, radius, bg, fg, label)) in buttons.into_iter().enumerate() {
             ui.claim(b);
@@ -4078,7 +4081,7 @@ impl App {
     /// The player bar and its buttons (centre and resting size), from the window's size.
     fn bar(&self, g: &Gpu) -> ([f32; 4], [[f32; 2]; BUTTONS], f32) {
         let (sw, sh) = (g.config.width as f32, g.config.height as f32);
-        let k = g.window.scale_factor() as f32;
+        let k = look::scale(&g.window, &self.config);
         let bar = [40.0 * k, sh - 112.0 * k, sw - 80.0 * k, 72.0 * k];
         let (cx, cy) = (sw / 2.0, bar[1] + bar[3] / 2.0);
         let gap = 92.0 * k;
@@ -4088,7 +4091,7 @@ impl App {
     /// Width of the active progress bar, in physical pixels.
     fn progress_width(&self, g: &Gpu) -> f32 {
         if self.style == EXPRESSIVE {
-            let (sw, k) = (g.config.width as f32, g.window.scale_factor() as f32);
+            let (sw, k) = (g.config.width as f32, look::scale(&g.window, &self.config));
             let gap = 12.0 * k;
             let tw = (sw - 2.0 * gap) * 0.3;
             (560.0 * k).min(sw - 2.0 * tw - 4.0 * gap).max(1.0)
@@ -4579,7 +4582,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.accesskit = Some(accesskit_winit::Adapter::with_event_loop_proxy(el, &window, proxy));
         }
         window.set_visible(true);
-        let scale = window.scale_factor() as f32;
+        let scale = look::scale(&window, &self.config);
         if self.bench.is_some() {
             window.set_maximized(true);
         }
@@ -4703,7 +4706,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             // Right-click on a song opens its context menu.
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
-                let k = g.window.scale_factor() as f32;
+                let k = look::scale(&g.window, &self.config);
                 self.menu = self.row_at(k).map(|row| (self.mouse, row));
                 if let Some(g) = &self.gpu {
                     g.window.request_redraw();
@@ -4744,7 +4747,7 @@ impl ApplicationHandler<UserEvent> for App {
                 // Click on the glass player bar's progress line to seek.
                 if state == ElementState::Pressed && self.style != EXPRESSIVE && !self.mini_mode && !self.pill_mode() {
                     let (bar, _, _) = self.bar(g);
-                    let k = g.window.scale_factor() as f32;
+                    let k = look::scale(&g.window, &self.config);
                     let side = bar[3] - 16.0 * k;
                     let x0 = bar[0] + 18.0 * k + side + 14.0 * k;
                     let x1 = bar[0] + bar[2] - bar[3] * 0.5;
@@ -4759,7 +4762,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let [mx, my] = self.mouse;
                 let inside = self.style != EXPRESSIVE && !self.pill_mode() && mx >= x && my >= y && mx <= x + w && my <= y + h;
                 // A click on a song in the list plays it (or opens its album/playlist/mix link).
-                let k = g.window.scale_factor() as f32;
+                let k = look::scale(&g.window, &self.config);
                 let row = self.row_at(k);
                 if state == ElementState::Pressed && let Some(row) = row {
                     if let Some(t) = self.tracks.get(row)
@@ -4796,7 +4799,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.panel_lyric_hand = Some(Instant::now());
                     g.window.request_redraw();
                 } else if self.page == Page::Songs {
-                    let k = g.window.scale_factor() as f32;
+                    let k = look::scale(&g.window, &self.config);
                     let end = self.max_scroll(k);
                     self.scroll_to = (self.scroll_to - step * 72.0).clamp(0.0, end);
                 } else if self.page == Page::Settings {
@@ -5350,7 +5353,7 @@ impl App {
         for (i, s) in self.hover.iter_mut().enumerate() {
             s.step(if over == Some(i) { 1.0 } else { 0.0 }, dt);
         }
-        let k = g.window.scale_factor() as f32;
+        let k = look::scale(&g.window, &self.config);
         let (sw, sh) = (g.config.width as f32, g.config.height as f32);
         self.build_ui(sw, sh, k, dt);
         if let Some(mut ak) = self.accesskit.take() {
