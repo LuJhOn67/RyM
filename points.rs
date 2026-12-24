@@ -21,7 +21,7 @@ pub(super) fn ranked_radio(q: rymplayer::queue::Queue, seed: Track, radio: Vec<T
 }
 
 /// Whether this press is the second on `what` within five seconds (for what can't be undone).
-fn pressed_twice(asked: &mut Option<(u8, Instant)>, what: u8) -> bool {
+pub(super) fn pressed_twice(asked: &mut Option<(u8, Instant)>, what: u8) -> bool {
     let sure = asked.is_some_and(|(w, at)| w == what && at.elapsed() < Duration::from_secs(5));
     *asked = if sure { None } else { Some((what, Instant::now())) };
     sure

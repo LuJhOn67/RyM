@@ -19,6 +19,7 @@ mod points;
 mod follow;
 mod aiset;
 mod more;
+mod accounts;
 mod keys;
 mod look;
 
@@ -468,6 +469,9 @@ struct App {
     home: Option<home::HomeData>,
     for_you: Vec<Track>,
     for_you_at: Option<Instant>,
+    /// Counts sign-ins and sign-outs: what was asked for another account is dropped.
+    account: u32,
+    accounts: accounts::Accounts,
     /// How far the Home page is scrolled, and how tall its content was last drawn.
     home_scroll: f32,
     home_scroll_to: f32,
@@ -915,7 +919,12 @@ enum Got {
     /// The Home page's numbers and lists, read from RyM's files.
     Home(home::HomeData),
     /// RyM's For you page.
-    ForYou(anyhow::Result<Vec<Track>>),
+    ForYou(u32, anyhow::Result<Vec<Track>>),
+    /// Last.fm: the token and the page to allow, then the session and the user's name.
+    LastFmToken(anyhow::Result<(String, String)>),
+    LastFmSession(anyhow::Result<(String, String)>),
+    /// RyM huB's key for the link code typed.
+    HubLinked(anyhow::Result<String>),
     /// A media key, or a button in Windows' media overlay.
     Media(souvlaki::MediaControlEvent),
 }
@@ -2016,13 +2025,18 @@ impl App {
         if self.for_you_at.is_some_and(|t| t.elapsed().as_secs() < 1800) {
             return;
         }
+        // A library without its own guard would send a saved AI key in the open from inside the feed.
+        if rymplayer::ai::settings().is_some() && aiset::ai_settings().is_none() {
+            return;
+        }
         self.for_you_at = Some(Instant::now());
-        self.ask(async {
+        let account = self.account;
+        self.ask(async move {
             let api = match signed().await {
                 Ok(a) => Ok(a),
                 Err(_) => rymplayer::api::Api::guest().await,
             };
-            Got::ForYou(match api {
+            Got::ForYou(account, match api {
                 Ok(api) => rymplayer::feed::refresh(api).await.map(|f| f.home),
                 Err(e) => Err(e),
             })
@@ -4027,6 +4041,7 @@ impl App {
             return;
         }
         self.media_told = Some(now);
+        self.hub_share();
         let t = self.tracks.get(self.song).cloned();
         let cover = t.as_ref().and_then(|t| t.thumb.as_deref()).map(|u| rymplayer::api::thumb_sized(u, 544));
         // Discord Rich Presence.
@@ -5200,9 +5215,13 @@ impl App {
                     self.home = Some(data);
                     self.home_at = Some(Instant::now());
                 }
-                Got::ForYou(Ok(feed)) => self.for_you = feed,
+                Got::ForYou(account, _) if account != self.account => {}
+                Got::ForYou(_, Ok(feed)) => self.for_you = feed,
+                Got::LastFmToken(a) => self.lastfm_token(a),
+                Got::LastFmSession(a) => self.lastfm_session(a),
+                Got::HubLinked(a) => self.hub_linked(a),
                 // Offline or signed out of date: the page keeps its own rows; try again on the next visit.
-                Got::ForYou(Err(_)) => self.for_you_at = None,
+                Got::ForYou(_, Err(_)) => self.for_you_at = None,
                 Got::Sources(t, all) if t == self.ticket => {
                     self.lyric_alts = all.into_iter().filter(|l| !l.synced.is_empty()).collect();
                     self.lyric_alt = 0;
@@ -5308,6 +5327,7 @@ impl App {
                 Got::Downloaded(title, Err(e)) => self.toast(if self.config.arabic { format!("فشل تنزيل {title}: {e}") } else { format!("Download failed {title}: {e}") }),
                 Got::SignedIn(Ok(_)) => {
                     self.signing_in = false;
+                    self.forget_feed();
                     self.toast(if self.config.arabic { "تم تسجيل الدخول ✓" } else { "Signed in ✓" });
                 }
                 Got::SignedIn(Err(e)) => {
@@ -5874,6 +5894,8 @@ fn main() {
         home_at: None,
         for_you: Vec::new(),
         for_you_at: None,
+        account: 0,
+        accounts: Default::default(),
         update_note: String::new(),
         ended_naturally: false,
         radio_coming: false,
