@@ -68,9 +68,26 @@ impl App {
     pub(super) fn points_rows(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, mut y: f32, k: f32) -> f32 {
         let level = self.config.discovery;
         let discovery = format!("{}: {}", self.tr("مألوف لو جديد", "Familiar or new"), rymplayer::ram_points::discovery_label(level));
-        if extras::button_row(ui, fonts, x, y, k, &[&discovery]).is_some() {
-            self.config.discovery = (level + 1) % 6;
-            self.save_config();
+        let kind = match rymplayer::ram_points::Kind::ALL.iter().find(|kind| kind.name() == self.config.only_kind) {
+            Some(kind) => rymplayer::i18n::tr(kind.name()),
+            None => self.tr("كل الأنواع", "Every kind heard"),
+        };
+        let only = format!("{}: {kind}", self.tr("هذا النوع بس", "Only this kind"));
+        match extras::button_row(ui, fonts, x, y, k, &[&discovery, &only]) {
+            Some(0) => {
+                self.config.discovery = (level + 1) % 6;
+                self.save_config();
+            }
+            Some(1) => {
+                let names: Vec<&str> = std::iter::once("").chain(rymplayer::ram_points::Kind::ALL.iter().map(|k| k.name())).collect();
+                let at = names.iter().position(|n| *n == self.config.only_kind).unwrap_or(0);
+                self.config.only_kind = names[(at + 1) % names.len()].to_string();
+                self.save_config();
+                // For you is made again for it, the next time it is opened.
+                self.for_you_at = None;
+                self.for_you.clear();
+            }
+            _ => {}
         }
         y += 40.0 * k;
 

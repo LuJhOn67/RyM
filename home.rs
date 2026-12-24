@@ -153,8 +153,49 @@ pub fn rows(h: &HomeData, up_next: &[Track], ar: bool) -> Vec<Row> {
     .collect()
 }
 
+/// RyM's "For you" page (`rymplayer::feed`) as rows, a row per shelf in the page's order.
+pub fn feed_rows(feed: &[Track], ar: bool) -> Vec<Row> {
+    use rymplayer::feed::{AI_PICKS, FOR_YOU, MORE_FOR_YOU, RECENTLY_PLAYED};
+    let mut rows: Vec<Row> = Vec::new();
+    // shortcut: songs only; a shelf's playlists and albums need a card that opens them.
+    for t in feed.iter().filter(|t| t.link.is_none() && !matches!(t.album.as_str(), "" | RECENTLY_PLAYED | AI_PICKS)) {
+        let title = match t.album.as_str() {
+            FOR_YOU if ar => "إلك",
+            MORE_FOR_YOU if ar => "المزيد إلك",
+            name => name,
+        };
+        let card = Card { label: t.title.clone(), sub: t.artist.clone(), track: Some(t.clone()) };
+        match rows.iter_mut().find(|r| r.title == title) {
+            Some(row) => row.cards.push(card),
+            None => rows.push(Row { title: title.to_string(), kind: Kind::Songs, cards: vec![card] }),
+        }
+    }
+    // Each row draws one screenful of cards; four shelves keep the page a page.
+    rows.truncate(4);
+    rows.iter_mut().for_each(|r| r.cards.truncate(30));
+    rows
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_for_you_page_becomes_a_row_per_shelf() {
+        let shelf = |id: &str, album: &str| Track { album: album.into(), ..track(id) };
+        let mut list = shelf("p", "For you");
+        list.link = Some(rymplayer::api::Link::Playlist("x".into()));
+        let feed = vec![
+            shelf("r", rymplayer::feed::RECENTLY_PLAYED),
+            shelf("a", rymplayer::feed::FOR_YOU),
+            list,
+            shelf("ai", rymplayer::feed::AI_PICKS),
+            shelf("q", "Quick picks"),
+            shelf("b", rymplayer::feed::FOR_YOU),
+        ];
+        let got: Vec<(String, Vec<String>)> = super::feed_rows(&feed, true).into_iter().map(|r| (r.title, r.cards.into_iter().map(|c| c.track.unwrap().video_id).collect())).collect();
+        // Songs only (a playlist can't be played from a card); "Recently played" and the AI's picks have rows already.
+        assert_eq!(got, [("إلك".to_string(), vec!["a".to_string(), "b".to_string()]), ("Quick picks".to_string(), vec!["q".to_string()])]);
+    }
+
     #[test]
     fn the_week_counts_only_songs_played_in_its_days() {
         let day = 86_400;

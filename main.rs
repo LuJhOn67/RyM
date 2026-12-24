@@ -466,6 +466,8 @@ struct App {
     session_at: Instant,
     /// What the Home page shows, once read.
     home: Option<home::HomeData>,
+    for_you: Vec<Track>,
+    for_you_at: Option<Instant>,
     /// How far the Home page is scrolled, and how tall its content was last drawn.
     home_scroll: f32,
     home_scroll_to: f32,
@@ -912,6 +914,8 @@ enum Got {
     Theme(String),
     /// The Home page's numbers and lists, read from RyM's files.
     Home(home::HomeData),
+    /// RyM's For you page.
+    ForYou(anyhow::Result<Vec<Track>>),
     /// A media key, or a button in Windows' media overlay.
     Media(souvlaki::MediaControlEvent),
 }
@@ -2003,7 +2007,26 @@ impl App {
             if self.home_at.is_none_or(|t| t.elapsed().as_secs() > 30) {
                 self.request_home();
             }
+            self.request_feed();
         }
+    }
+
+    /// RyM's "For you" from YouTube, kept for half an hour.
+    fn request_feed(&mut self) {
+        if self.for_you_at.is_some_and(|t| t.elapsed().as_secs() < 1800) {
+            return;
+        }
+        self.for_you_at = Some(Instant::now());
+        self.ask(async {
+            let api = match signed().await {
+                Ok(a) => Ok(a),
+                Err(_) => rymplayer::api::Api::guest().await,
+            };
+            Got::ForYou(match api {
+                Ok(api) => rymplayer::feed::refresh(api).await.map(|f| f.home),
+                Err(e) => Err(e),
+            })
+        });
     }
 
     /// Keeps the played songs under RyM's cache limit, the ones heard longest ago going first.
@@ -2726,7 +2749,11 @@ impl App {
         let shown = home::up_next_indices(&self.queue, self.tracks.len(), self.song);
         let up: Vec<Track> = shown.iter().map(|&i| self.tracks[i].clone()).collect();
         // shortcut: the rows are rebuilt each frame (about a hundred small clones); cache them if this page gets heavy.
-        (self.home.as_ref().map(|h| home::rows(h, &up, self.config.arabic)).unwrap_or_default(), shown)
+        let mut rows = self.home.as_ref().map(|h| home::rows(h, &up, self.config.arabic)).unwrap_or_default();
+        // For you comes right after what is coming next.
+        let at = usize::from(rows.first().is_some_and(|r| r.kind == home::Kind::UpNext));
+        rows.splice(at..at, home::feed_rows(&self.for_you, self.config.arabic));
+        (rows, shown)
     }
 
     /// Card `ci` of row `ri` was pressed (by the mouse or by a screen reader).
@@ -2742,7 +2769,13 @@ impl App {
                     self.activate_row(i);
                 }
             }
-            home::Kind::Songs => self.play_from(row.cards.iter().filter_map(|c| c.track.clone()).collect(), ci),
+            home::Kind::Songs => {
+                // RyM's feed rests what was shown and not opened.
+                if let Some(t) = row.cards.get(ci).and_then(|c| c.track.as_ref()) {
+                    rymplayer::feed::opened(t);
+                }
+                self.play_from(row.cards.iter().filter_map(|c| c.track.clone()).collect(), ci)
+            }
             home::Kind::Artists => {
                 if let Some(c) = row.cards.get(ci) {
                     self.set_page(Page::Songs);
@@ -5167,6 +5200,9 @@ impl App {
                     self.home = Some(data);
                     self.home_at = Some(Instant::now());
                 }
+                Got::ForYou(Ok(feed)) => self.for_you = feed,
+                // Offline or signed out of date: the page keeps its own rows; try again on the next visit.
+                Got::ForYou(Err(_)) => self.for_you_at = None,
                 Got::Sources(t, all) if t == self.ticket => {
                     self.lyric_alts = all.into_iter().filter(|l| !l.synced.is_empty()).collect();
                     self.lyric_alt = 0;
@@ -5836,6 +5872,8 @@ fn main() {
         lyric_alt: 0,
         lyric_asked: false,
         home_at: None,
+        for_you: Vec::new(),
+        for_you_at: None,
         update_note: String::new(),
         ended_naturally: false,
         radio_coming: false,
