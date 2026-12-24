@@ -399,6 +399,7 @@ impl App {
         head(ui, fonts, self.tr("التشغيل والبحث", "Playback & search"), y);
         y += 34.0 * k;
         y = self.playback_rows(ui, fonts, x, y, k);
+        y = self.more_rows(ui, fonts, x, y, max_x, k);
 
         head(ui, fonts, self.tr("مصدر الصوت ومجلدات الأغاني", "Audio source & music folders"), y);
         y += 34.0 * k;

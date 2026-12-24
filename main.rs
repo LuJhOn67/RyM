@@ -18,6 +18,7 @@ mod extras;
 mod points;
 mod follow;
 mod aiset;
+mod more;
 
 #[cfg(windows)]
 use rym_engine::capture;
@@ -118,14 +119,27 @@ struct Spring {
     v: f32,
 }
 
+thread_local! {
+    /// RyM's "Less motion": springs arrive at once. The window's own thread holds it.
+    static CALM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Spring {
     fn step(&mut self, target: f32, dt: f32) {
+        if CALM.get() {
+            (self.x, self.v) = (target, 0.0);
+            return;
+        }
         let (k, c) = (260.0, 22.0);
         self.v += (k * (target - self.x) - c * self.v) * dt;
         self.x += self.v * dt;
     }
     /// Critically damped spring (zero overshoot, zero shake) for page, tab, and popover transitions.
     fn step_smooth(&mut self, target: f32, dt: f32) {
+        if CALM.get() {
+            (self.x, self.v) = (target, 0.0);
+            return;
+        }
         let (k, c, h) = (280.0, 34.0, dt * 0.5);
         for _ in 0..2 {
             self.v += (k * (target - self.x) - c * self.v) * h;
@@ -232,7 +246,7 @@ fn entrance(t: f32, n: usize) -> f32 {
 /// Snaps within `0.25` px and returns whether another frame is needed.
 fn smooth_approach(cur: &mut f32, target: f32, speed: f32, dt: f32) -> bool {
     let diff = target - *cur;
-    if diff.abs() < 0.25 {
+    if diff.abs() < 0.25 || CALM.get() {
         *cur = target;
         return false;
     }
@@ -471,6 +485,9 @@ struct App {
     /// A reset date being typed, and the button waiting for its second press.
     reset_date_text: String,
     autoeq_text: String,
+    /// The link typed to download from, and the performance monitor's numbers.
+    link_text: String,
+    perf: more::Perf,
     reset_asked: Option<(u8, Instant)>,
     /// Songs (rows of the list) to play next, in order: right-click adds one.
     queue: Vec<usize>,
@@ -542,6 +559,7 @@ const AUTOEQ_FIELD: u64 = 42;
 const KEY_FIELD: u64 = 43;
 const MODEL_FIELD: u64 = 44;
 const BASE_FIELD: u64 = 45;
+const LINK_FIELD: u64 = 46;
 /// The glass as it starts, and what "Reset glass" goes back to.
 const BLUR0: f32 = 6.0;
 const BEND0: f32 = 34.0;
@@ -2201,6 +2219,14 @@ impl App {
 
         self.window_bar(&mut ui, fonts, sw, k);
 
+        if self.config.perf_badge {
+            ui.layer = ui::OVER;
+            let [tw, th] = ui.measure(fonts, &self.perf.text, 12.0);
+            let r = [8.0 * k, sh - th - 16.0 * k, tw + 16.0 * k, th + 8.0 * k];
+            ui.rect(r, 6.0 * k, [0.0, 0.0, 0.0, 0.6]);
+            ui.text(fonts, &self.perf.text, r[0] + 8.0 * k, r[1] + 4.0 * k, 12.0, [1.0; 4], f32::MAX);
+        }
+
         // Brief status toast at top center.
         if let Some((msg, at)) = &self.status {
             if at.elapsed().as_secs_f32() < 3.5 {
@@ -3007,7 +3033,8 @@ impl App {
         let pos = self.at + self.lyrics_offset;
         let now = self.lyrics.iter().rposition(|(t, _)| *t <= pos);
         let has_rom = self.romaji.len() == self.lyrics.len() && self.config.romaji;
-        let line = if has_rom { 62.0 * k } else { 48.0 * k };
+        let f = pill::lyric_factor(self.config.lyrics_font);
+        let line = f * if has_rom { 62.0 * k } else { 48.0 * k };
         // The lyrics start under the controls and seek bar.
         let first = seek_y + 38.0 * k;
         let middle = (sh * 0.62).max(first + 2.0 * line);
@@ -3022,16 +3049,16 @@ impl App {
                 let start_t = self.lyrics[i].0;
                 let end_t = self.lyrics.get(i + 1).map_or(self.length(), |(t, _)| *t);
                 let fill = ((pos - start_t) / (end_t - start_t).max(0.2)).clamp(0.0, 1.0);
-                let [tw, th] = ui.measure(fonts, text, 30.0);
+                let [tw, th] = ui.measure(fonts, text, 30.0 * f);
                 let bw = (tw + 28.0 * k).min(sw - 32.0 * k);
                 let bx = (sw - bw) / 2.0;
                 let bh = th + 8.0 * k;
                 ui.rect([bx, y - 4.0 * k, bw, bh], bh / 2.0, [1.0, 1.0, 1.0, 0.08]);
                 ui.rect([bx, y - 4.0 * k, bw * fill, bh], bh / 2.0, self.picked(0.22));
             }
-            centred(ui, fonts, text, y, if lit { 30.0 } else { 24.0 }, if lit { 1.0 } else { 0.4 });
+            centred(ui, fonts, text, y, f * if lit { 30.0 } else { 24.0 }, if lit { 1.0 } else { 0.4 });
             if has_rom && let Some(rom) = self.romaji.get(i) && !rom.is_empty() {
-                centred(ui, fonts, rom, y + if lit { 34.0 } else { 28.0 } * k, 15.0, if lit { 0.72 } else { 0.28 });
+                centred(ui, fonts, rom, y + f * if lit { 34.0 } else { 28.0 } * k, 15.0, if lit { 0.72 } else { 0.28 });
             }
         }
     }
@@ -4220,6 +4247,7 @@ fn has_video(t: &Track) -> bool {
 /// The value after `now` in `list` (which goes up), or the first when `now` is the last or past it.
 /// Hands the library the settings it keeps for itself, as RyM's own window does.
 fn apply_settings(c: &rymplayer::config::Config) {
+    CALM.set(c.less_motion);
     rymplayer::i18n::set_arabic(c.arabic);
     rymplayer::fx::set(c.fx());
     rymplayer::stream::use_source(c.source);
@@ -5296,7 +5324,7 @@ impl App {
         self.rect[0] = self.rect[0].clamp(40.0 - self.rect[2], (sw - 40.0).max(0.0));
         self.rect[1] = self.rect[1].clamp(40.0 - self.rect[3], (sh - 40.0).max(0.0));
         let style_val = self.style as f32 + if self.desktop_glass { 10.0 } else { 0.0 };
-        let aurora_bass = if self.style == 0 && self.config.aurora {
+        let aurora_bass = if self.style == 0 && self.config.aurora && !self.config.less_motion {
             let b = self.audio.as_ref().map_or(0.0, |a| a.bands().0);
             b.max(0.08)
         } else {
@@ -5468,6 +5496,9 @@ impl App {
         g.queue.submit([enc.finish()]);
         let t1 = Instant::now();
         g.queue.present(frame);
+        if self.config.perf_badge && self.perf.frame(Instant::now(), t0.elapsed()) {
+            self.perf.text += &format!(" · {} MB", win::working_set() >> 20);
+        }
         if let Some((buf, tw, th, bpr, is_bgra)) = shot_readback {
             buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
             let _ = g.device.poll(wgpu::PollType::wait_indefinitely());
@@ -5782,6 +5813,8 @@ fn main() {
         ai: Default::default(),
         reset_date_text: String::new(),
         autoeq_text: String::new(),
+        link_text: String::new(),
+        perf: more::Perf::default(),
         reset_asked: None,
         queue: Vec::new(),
         menu: None,
@@ -5831,6 +5864,17 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn less_motion_makes_springs_jump() {
+        super::CALM.set(true);
+        let mut s = super::Spring::default();
+        s.step(1.0, 0.016);
+        assert!(s.x == 1.0 && !s.moving(1.0), "still at {}", s.x);
+        s.step_smooth(3.0, 0.016);
+        assert!(s.x == 3.0 && !s.moving(3.0), "still at {}", s.x);
+        super::CALM.set(false);
+    }
+
     use super::lyric_frac;
     use rymplayer::api::Track;
 

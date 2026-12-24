@@ -23,21 +23,27 @@ pub(super) fn tab(page: Page, ar: bool) -> (&'static str, &'static str) {
     }
 }
 
-/// The size a lyrics line is drawn at: 68 points, smaller when it is too wide for `max_w`.
-pub(super) fn fit_size(width_at_68: f32, max_w: f32) -> f32 {
-    (68.0 * (max_w / width_at_68.max(1.0)).min(1.0)).max(34.0)
+/// RyM's "Lyrics size" (pixels, 25 as it comes) as a factor on the engine's sizes.
+pub(super) fn lyric_factor(px: u8) -> f32 {
+    px.clamp(14, 48) as f32 / 25.0
+}
+
+/// The size the sung line is drawn at: 68 points times `f`, smaller when it is too wide for `max_w`.
+pub(super) fn fit_size(width_at_68: f32, max_w: f32, f: f32) -> f32 {
+    (68.0 * f).min(68.0 * max_w / width_at_68.max(1.0)).max(34.0 * f.min(1.0))
 }
 
 /// The size a line is cut at and how much it is drawn scaled, `w` being how much it is the line
 /// sung now (0 to 1). On its way it is cut at the big size and scaled: cutting a new size for each
 /// step made the line jump and shake.
-fn lyric_size(w: f32, big: f32) -> (f32, f32) {
+fn lyric_size(w: f32, big: f32, rest: f32) -> (f32, f32) {
+    let rest = rest.min(big);
     if w <= 0.001 {
-        (26.0, 1.0)
+        (rest, 1.0)
     } else if w >= 0.999 {
         (big, 1.0)
     } else {
-        (big, (26.0 + (big - 26.0) * w) / big)
+        (big, (rest + (big - rest) * w) / big)
     }
 }
 
@@ -681,7 +687,8 @@ impl App {
             ui.text(fonts, msg, area[0] + 8.0 * k, area[1] + 8.0 * k, 15.0, [1.0, 1.0, 1.0, 0.45], area[2] - 16.0 * k);
             return;
         }
-        let row = 40.0 * k;
+        let f = lyric_factor(self.config.lyrics_font);
+        let row = 40.0 * k * f.max(1.0);
         let now = self.lyrics.iter().rposition(|(t, _)| *t <= self.at + self.lyrics_offset);
         let max_scroll = (self.lyrics.len() as f32 * row - area[3]).max(0.0);
         if self.panel_lyric_hand.is_some_and(|t| t.elapsed().as_secs_f32() > 3.0) {
@@ -711,7 +718,7 @@ impl App {
             let sung = now == Some(j);
             let a = if sung { 1.0 } else if hot { 0.8 } else { 0.5 };
             let text = self.lyrics[j].1.clone();
-            let size = if sung { 18.0 } else { 15.0 };
+            let size = f * if sung { 18.0 } else { 15.0 };
             let [_, th] = ui.measure(fonts, &text, size);
             ui.text(fonts, &text, area[0] + 12.0 * k, ry + (row - th) / 2.0, size, [1.0, 1.0, 1.0, a], area[2] - 24.0 * k);
             if hot && ui.pressed {
@@ -764,10 +771,11 @@ impl App {
                 // 1 on the line being sung, 0 a line away: size, brightness and glow follow it.
                 let w = (1.0 - d.abs()).clamp(0.0, 1.0);
                 let text = self.lyrics[j].1.clone();
-                let big = fit_size(ui.measure(fonts, &text, 68.0)[0], max_w);
-                let (size, scale) = lyric_size(w, big);
+                let f = lyric_factor(self.config.lyrics_font);
+                let big = fit_size(ui.measure(fonts, &text, 68.0)[0], max_w, f);
+                let (size, scale) = lyric_size(w, big, 26.0 * f);
                 let [tw, th] = ui.measure(fonts, &text, size).map(|v| v * scale);
-                let y = mid + d * 92.0 * k - th / 2.0;
+                let y = mid + d * 92.0 * k * f - th / 2.0;
                 let x = ((sw - tw) / 2.0).max(16.0 * k);
                 let a = (0.2 + 0.8 * w) * (2.2 - d.abs()).clamp(0.0, 1.0);
                 if w > 0.2 {
@@ -787,7 +795,7 @@ impl App {
             }
         } else {
             // No line yet (or no lyrics): the song's name, big, with the same glow.
-            let size = fit_size(ui.measure(fonts, title, 68.0)[0], max_w).min(56.0);
+            let size = fit_size(ui.measure(fonts, title, 68.0)[0], max_w, 1.0).min(56.0);
             let [w, h] = ui.measure(fonts, title, size);
             glow(ui, fonts, title, (sw - w) / 2.0, mid - h, size, 1.0, k, 1.0, 1.0, max_w);
             centred(ui, fonts, artist, mid + 8.0 * k, 22.0, 0.6);
@@ -876,7 +884,7 @@ mod tests {
     fn a_lyric_line_changes_size_without_stepping() {
         let big = 68.0;
         let size = |w: f32| {
-            let (cut, scale) = super::lyric_size(w, big);
+            let (cut, scale) = super::lyric_size(w, big, 26.0);
             assert!(cut == 26.0 || cut == big, "cut at {cut}: another size on the way");
             cut * scale
         };
@@ -885,10 +893,23 @@ mod tests {
             assert!((b - a).abs() < 0.5, "jumps from {a} to {b}");
         }
         // At rest it is drawn as it was cut, so it stays sharp.
-        assert_eq!((super::lyric_size(0.0, big), super::lyric_size(1.0, big)), ((26.0, 1.0), (big, 1.0)));
+        assert_eq!((super::lyric_size(0.0, big, 26.0), super::lyric_size(1.0, big, 26.0)), ((26.0, 1.0), (big, 1.0)));
     }
 
-    use super::{confirm_forget, expanded_layout, fit_size, merge_search_items};
+    use super::{confirm_forget, expanded_layout, merge_search_items};
+
+    #[test]
+    fn the_lyrics_size_setting_scales_both_lines() {
+        use super::{fit_size, lyric_factor, lyric_size};
+        assert_eq!(lyric_factor(25), 1.0, "RyM's default is the size the engine already drew");
+        assert_eq!((lyric_factor(5), lyric_factor(255)), (14.0 / 25.0, 48.0 / 25.0), "Slint's limits");
+        assert_eq!(fit_size(200.0, 1000.0, 1.5), 102.0);
+        // A bigger setting never pushes the sung line past the room, nor under the resting one.
+        assert_eq!(fit_size(1360.0, 1000.0, 1.5), 50.0);
+        let big = fit_size(2000.0, 1000.0, lyric_factor(48));
+        let rest = lyric_size(0.0, big, 26.0 * lyric_factor(48)).0;
+        assert!(rest <= big, "resting {rest} above sung {big}");
+    }
 
     #[test]
     fn deleting_an_account_search_needs_a_second_press() {
@@ -939,6 +960,7 @@ mod tests {
 
     #[test]
     fn lyrics_fit_the_room() {
+        let fit_size = |w: f32, max: f32| super::fit_size(w, max, 1.0);
         assert_eq!(fit_size(400.0, 1000.0), 68.0, "a short line is full size");
         assert_eq!(fit_size(2000.0, 1000.0), 34.0, "twice too wide: half size, which is the floor");
         assert!((fit_size(1360.0, 1000.0) - 50.0).abs() < 0.01);
