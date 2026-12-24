@@ -365,6 +365,7 @@ struct App {
     #[cfg(windows)]
     capture: Option<capture::Capture>,
     /// A capture on its way, and whether it reopens one that was running.
+    #[cfg(windows)]
     capture_starting: Option<(capture::Starting, bool)>,
     /// The capture did not start or fell over: not tried again until the switch is turned off and on.
     capture_failed: bool,
@@ -4758,7 +4759,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.draw();
                 // A frame this long is a freeze the user feels: the trace names it.
                 if t.elapsed().as_millis() >= 500 {
+                    #[cfg(windows)]
                     trace(format_args!("slow frame: {:?}, capture {}, starting {}", t.elapsed(), self.capture.is_some(), self.capture_starting.is_some()));
+                    #[cfg(not(windows))]
+                    trace(format_args!("slow frame: {:?}", t.elapsed()));
                 }
             }
             _ => {}
@@ -4782,7 +4786,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.playing.then(|| Instant::now() + self.next_change())
         };
         let toast_end = self.status.as_ref().map(|(_, t)| *t + std::time::Duration::from_millis(3600));
-        self.draw_at = [self.due, tick, toast_end, self.sleep_until, self.capture_retry_at.filter(|t| *t > Instant::now()), self.capture_starting.as_ref().map(|(s, _)| s.deadline()).filter(|t| *t > Instant::now())].into_iter().flatten().min();
+        self.draw_at = [self.due, tick, toast_end, self.sleep_until, self.capture_retry_at.filter(|t| *t > Instant::now()), #[cfg(windows)] self.capture_starting.as_ref().map(|(s, _)| s.deadline()).filter(|t| *t > Instant::now())].into_iter().flatten().min();
         let soonest = [self.draw_at, alarm].into_iter().flatten().min();
         el.set_control_flow(match soonest {
             Some(t) => ControlFlow::WaitUntil(t),
@@ -4868,8 +4872,11 @@ impl App {
             }
         }
         if !want {
-            // A start still on its way is given up (never waited for).
-            self.capture_starting = None;
+            // A start still on its way is given up (never waited for). One that reopens (another
+            // monitor) left the window hidden from screenshots: show it again.
+            if self.capture_starting.take().is_some() && let Some(h) = hwnd {
+                let _ = capture::hide_from_capture(h, false);
+            }
             return;
         }
         if self.capture_retry_at.is_some_and(|t| Instant::now() < t) {
@@ -5714,6 +5721,7 @@ fn main() {
         capture_forced: std::env::var_os("RYM_ENGINE_CAPTURE").is_some(),
         #[cfg(windows)]
         capture: None,
+        #[cfg(windows)]
         capture_starting: None,
         capture_failed: false,
         capture_retry_at: None,

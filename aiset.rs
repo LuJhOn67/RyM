@@ -98,6 +98,24 @@ fn private(address: &str) -> bool {
     url.scheme() == "https" || (url.scheme() == "http" && (host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())))
 }
 
+/// What keeps the AI from being asked.
+#[derive(Debug, PartialEq)]
+enum Missing {
+    Address,
+    Https,
+    Key,
+}
+
+/// Which it is, when there are no settings to ask with. A custom server needs no key, so with an
+/// http address the settings are only held back because a saved key would be sent in the open.
+fn missing(provider: Provider, base: &str) -> Missing {
+    match (provider, base.trim()) {
+        (Provider::Custom, "") => Missing::Address,
+        (Provider::Custom, b) if !private(b) => Missing::Https,
+        _ => Missing::Key,
+    }
+}
+
 /// Whether two addresses are the same server (scheme, host and port).
 fn same_server(a: &str, b: &str) -> bool {
     let server = |s| reqwest::Url::parse(s).ok().map(|u| u.origin()).filter(|o| o.is_tuple());
@@ -346,10 +364,10 @@ impl App {
 
     /// Why [`ai_settings`] has nothing to give.
     pub(super) fn why_not(&self) -> &'static str {
-        if ai::settings().is_some() {
-            self.tr("العنوان http مو مشفّر، وما أرسل المفتاح عليه. استعمل https", "That http address isn't encrypted: the key isn't sent there. Use https")
-        } else {
-            self.tr("اختار الذكاء الاصطناعي وحط مفتاحه", "Pick an AI and paste its key first")
+        match missing(self.provider(), &self.config.ai_base) {
+            Missing::Address => self.tr("اكتب عنوان السيرفر أول", "Type the server's address first"),
+            Missing::Https => self.tr("العنوان http مو مشفّر، وما أرسل المفتاح عليه. استعمل https أو امسح المفتاح", "That http address isn't encrypted: the key isn't sent there. Use https, or remove the key"),
+            Missing::Key => self.tr("اختار الذكاء الاصطناعي وحط مفتاحه", "Pick an AI and paste its key first"),
         }
     }
 
@@ -485,6 +503,15 @@ mod tests {
 
     fn track(id: &str) -> Track {
         Track { video_id: id.into(), title: id.into(), artist: "a".into(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None }
+    }
+
+    #[test]
+    fn the_reason_names_what_is_missing() {
+        assert_eq!(missing(Provider::Custom, "  "), Missing::Address);
+        assert_eq!(missing(Provider::Custom, "http://192.168.1.5/v1"), Missing::Https);
+        assert_eq!(missing(Provider::Custom, "https://a.com/v1"), Missing::Key);
+        assert_eq!(missing(Provider::Gemini, ""), Missing::Key);
+        assert_eq!(missing(Provider::Off, ""), Missing::Key);
     }
 
     #[test]
