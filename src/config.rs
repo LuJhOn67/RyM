@@ -398,6 +398,8 @@ pub struct Config {
     pub ai_picks: bool,
     /// yt-dlp updates from the nightly builds instead of the stable ones.
     pub ytdlp_nightly: bool,
+    /// YouTube's puzzles solved in Node.js first, instead of the JavaScript engine built into RyM.
+    pub js_node: bool,
     /// Seamless Music the other way: this computer tells the phones what it plays.
     pub link_announce: bool,
     /// The window's X in the Slint app: "ask", "tray" (keeps playing in the background, by the
@@ -673,6 +675,7 @@ impl Default for Config {
             ai_up_next: true,
             ai_picks: true,
             ytdlp_nightly: false,
+            js_node: false,
             link_announce: true,
             close_action: "ask".into(),
             ytdlp_auto_update: true,
@@ -987,6 +990,7 @@ impl Config {
         if c.discord_app_id.trim().is_empty() {
             c.discord_app_id = DISCORD_APP_ID.into();
         }
+        crate::ytjs::prefer_node(c.js_node);
         c.palette = crate::themes::current_name(&c.palette).to_string();
         if !c.focus_palette.is_empty() {
             c.palette = std::mem::take(&mut c.focus_palette);
@@ -998,6 +1002,7 @@ impl Config {
     }
 
     pub fn save(&self) {
+        crate::ytjs::prefer_node(self.js_node);
         if let Ok(s) = serde_json::to_string_pretty(self) {
             let _ = std::fs::create_dir_all(crate::data_dir());
             let _ = crate::write_atomic(&path(), s);

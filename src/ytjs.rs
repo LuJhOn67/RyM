@@ -3,12 +3,13 @@
 //! those clients send with their request.
 //!
 //! The puzzles are solved by yt-dlp's own solver (github.com/yt-dlp/ejs, Unlicense; its bundled
-//! parsers are ISC and MIT, see `assets/ejs/LICENSE`) run in Node.js when it's installed, else (or
-//! when it fails) in QuickJS built into RyM: the same answers, a little slower.
+//! parsers are ISC and MIT, see `assets/ejs/LICENSE`) run in QuickJS built into RyM, or in Node.js
+//! when the setting says so (the same answers, a little quicker); each stands in when the other fails.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -23,6 +24,22 @@ const PLAYER_FOR: Duration = Duration::from_secs(6 * 3600);
 fn http() -> &'static reqwest::Client {
     static C: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     C.get_or_init(|| reqwest::Client::builder().timeout(Duration::from_secs(20)).build().expect("http client"))
+}
+
+static NODE_FIRST: AtomicBool = AtomicBool::new(false);
+/// The engine that last solved puzzles, and how long it took.
+static LAST: Mutex<Option<(&str, Duration)>> = Mutex::new(None);
+const BUILT_IN: &str = "Built-in";
+
+/// The "JavaScript engine" setting: Node.js first instead of the built-in one. The settings hand
+/// it over as they're read and saved.
+pub fn prefer_node(on: bool) {
+    NODE_FIRST.store(on, Ordering::Relaxed);
+}
+
+/// Which engine solved last ("Built-in" or "Node.js") and how long it took, for the settings.
+pub fn last_run() -> Option<(&'static str, Duration)> {
+    LAST.lock().ok().and_then(|l| *l)
 }
 
 /// Node.js, when it's installed (on the PATH or in its usual folder).
@@ -161,7 +178,7 @@ pub async fn solve(sig: &[String], n: &[String]) -> Result<(Vec<String>, Vec<Str
             Some(pre) => json!({ "type": "preprocessed", "preprocessed_player": pre, "requests": requests }),
             None => json!({ "type": "player", "player": player.code, "requests": requests, "output_preprocessed": true }),
         };
-        let out = run_js(node(), solver_script(&input)).await?;
+        let out = run_js(node(), NODE_FIRST.load(Ordering::Relaxed), solver_script(&input)).await?;
         let v: Value = serde_json::from_str(&out).context("the solver's answer")?;
         if v["type"] == "error" {
             bail!("solver: {}", v["error"].as_str().unwrap_or("failed"));
@@ -196,18 +213,31 @@ fn solver_script(input: &Value) -> String {
     format!("{LIB}\nvar require = (name) => lib.lib[name];\n{CORE}\nvar answer = JSON.stringify(jsc.default({input}));\n")
 }
 
-/// Runs a [`solver_script`] and returns its `answer`: in Node.js when it's there (faster), else,
-/// or when Node.js fails, in the built-in QuickJS.
-async fn run_js(node: Option<PathBuf>, script: String) -> Result<String> {
-    let mut before = String::new();
-    if let Some(node) = node {
-        match run_node(&node, format!("{script}console.log(answer);\n")).await {
-            Ok(out) => return Ok(out.trim().to_string()),
-            Err(e) => before = format!("{e:#}; "),
+/// Runs a [`solver_script`] and returns its `answer`: in the built-in QuickJS, or in Node.js first
+/// when `node_first`; whichever comes second only runs if the first one fails.
+async fn run_js(node: Option<PathBuf>, node_first: bool, script: String) -> Result<String> {
+    let mut failed = Vec::new();
+    for use_node in [node_first, !node_first] {
+        let started = Instant::now();
+        let (name, ran) = match (use_node, &node) {
+            (true, Some(node)) => ("Node.js", run_node(node, format!("{script}console.log(answer);\n")).await.map(|o| o.trim().to_string())),
+            (true, None) => continue,
+            (false, _) => {
+                let script = script.clone();
+                (BUILT_IN, tokio::task::spawn_blocking(move || run_quickjs(&script, Duration::from_secs(30))).await?)
+            }
+        };
+        match ran {
+            Ok(out) => {
+                if let Ok(mut last) = LAST.lock() {
+                    *last = Some((name, started.elapsed()));
+                }
+                return Ok(out);
+            }
+            Err(e) => failed.push(format!("{e:#}")),
         }
     }
-    let ran = tokio::task::spawn_blocking(move || run_quickjs(&script, Duration::from_secs(30))).await?;
-    ran.map_err(|e| anyhow!("{before}{e:#}"))
+    Err(anyhow!("{}", failed.join("; ")))
 }
 
 /// The script in QuickJS, which can reach no file and no network. Its own thread: parsing the
@@ -307,9 +337,24 @@ mod tests {
     #[tokio::test]
     async fn quickjs_stands_in_when_node_is_missing_or_broken() {
         let body = "var answer = JSON.stringify(structuredClone({ a: [1] }));";
-        assert_eq!(super::run_js(None, body.into()).await.unwrap(), r#"{"a":[1]}"#);
-        let broken = Some(std::path::PathBuf::from("no-such-node"));
-        assert_eq!(super::run_js(broken, body.into()).await.unwrap(), r#"{"a":[1]}"#);
+        for node_first in [false, true] {
+            assert_eq!(super::run_js(None, node_first, body.into()).await.unwrap(), r#"{"a":[1]}"#);
+            let broken = Some(std::path::PathBuf::from("no-such-node"));
+            assert_eq!(super::run_js(broken, node_first, body.into()).await.unwrap(), r#"{"a":[1]}"#);
+        }
+    }
+
+    /// The built-in engine first unless the setting says Node.js, and each one stands in for the
+    /// other. (Needs Node.js installed; without it there is no order to check.)
+    #[tokio::test]
+    async fn the_chosen_engine_runs_first_and_the_other_stands_in() {
+        let Some(node) = super::node() else { return };
+        let which = "var answer = typeof process === 'object' ? 'node' : 'built-in';";
+        assert_eq!(super::run_js(Some(node.clone()), false, which.into()).await.unwrap(), "built-in");
+        assert_eq!(super::run_js(Some(node.clone()), true, which.into()).await.unwrap(), "node");
+        // Only Node.js has `process`: the built-in one fails here and Node.js takes over.
+        let only_node = "var answer = process.release.name;";
+        assert_eq!(super::run_js(Some(node), false, only_node.into()).await.unwrap(), "node");
     }
 
     #[test]
@@ -324,7 +369,7 @@ mod tests {
     #[tokio::test]
     async fn quickjs_runs_the_bundled_solver() {
         let body = super::solver_script(&serde_json::json!({ "type": "preprocessed", "preprocessed_player": "", "requests": [] }));
-        let out = super::run_js(None, body).await.unwrap();
+        let out = super::run_js(None, false, body).await.unwrap();
         assert!(out.contains(r#""type":"result""#), "{out}");
     }
 
@@ -345,10 +390,10 @@ mod tests {
         let requests = serde_json::json!([{ "type": "n", "challenges": ["Rrxi8ylaFdlr9lcwV"] }]);
         let body = super::solver_script(&serde_json::json!({ "type": "player", "player": code, "requests": requests, "output_preprocessed": true }));
         let t = std::time::Instant::now();
-        let built_in = super::run_js(None, body.clone()).await.unwrap();
+        let built_in = super::run_js(None, false, body.clone()).await.unwrap();
         println!("quickjs, first reading {:?}", t.elapsed());
         let t = std::time::Instant::now();
-        assert_eq!(built_in, super::run_js(super::node(), body).await.unwrap());
+        assert_eq!(built_in, super::run_js(super::node(), true, body).await.unwrap());
         println!("node, first reading {:?} (node found: {})", t.elapsed(), super::node().is_some());
     }
 }
