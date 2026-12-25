@@ -190,7 +190,8 @@ pub fn parse(bytes: &[u8]) -> Option<Announce> {
 /// and nowhere else (a faked one could point RyM at anything on the network).
 pub fn picture_is_safe(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else { return false };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // Lowercased: names don't care about case, so the checks below mustn't either.
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default().to_ascii_lowercase();
     host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
         // Google Cloud's rented machines are named under googleusercontent.com too.
         && !host.ends_with(".bc.googleusercontent.com")
@@ -819,7 +820,7 @@ mod network_tests {
         for good in ["https://i.ytimg.com/vi/x/hq.jpg", "https://lh3.googleusercontent.com/a=w544"] {
             assert!(picture_is_safe(good), "{good}");
         }
-        for bad in ["http://i.ytimg.com/x", "https://192.168.1.1/admin", "https://ytimg.com.evil.example/x", "https://evilytimg.com/x", "file:///C:/x.png", "https://i.ytimg.com@192.168.1.1/x", "https://4.3.2.1.bc.googleusercontent.com/x", "https://192.168.1.1\\@i.ytimg.com/x"] {
+        for bad in ["http://i.ytimg.com/x", "https://192.168.1.1/admin", "https://ytimg.com.evil.example/x", "https://evilytimg.com/x", "file:///C:/x.png", "https://i.ytimg.com@192.168.1.1/x", "https://4.3.2.1.bc.googleusercontent.com/x", "https://4.3.2.1.BC.googleusercontent.com/x", "https://192.168.1.1\\@i.ytimg.com/x"] {
             assert!(!picture_is_safe(bad), "{bad}");
         }
         let note = br#"{"rym":1,"kind":"phone","device":"D","account":"a","port":1,"playing":true,"thumb":"https://192.168.1.1/x"}"#;
