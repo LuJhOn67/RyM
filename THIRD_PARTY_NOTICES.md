@@ -24,6 +24,7 @@ open-source work listed here, each under its own license.
 | yt-dlp's challenge solver (github.com/yt-dlp/ejs) | Unlicense | `assets/ejs/LICENSE` |
 | meriyah (inside the solver) | ISC | `assets/ejs/LICENSE` |
 | astring (inside the solver) | MIT | `assets/ejs/LICENSE` |
+| QuickJS-NG (inside the `rquickjs` library), by Fabrice Bellard, Charlie Gordon and the QuickJS-NG contributors: runs the solver when Node.js isn't installed | MIT | its source and license are in `rquickjs-sys` on crates.io |
 | The ytmusicapi bridge (`assets/ytm_bridge.py`) | MIT (RyM's own) | — |
 | ytmusicapi, by sigma67 (github.com/sigma67/ytmusicapi): on the PC installed with pip, on the phone inside `assets/ytmusicapi.zip` | MIT | its `ytmusicapi-*.dist-info/licenses` folder |
 | requests (phone, in `ytmusicapi.zip`) | Apache-2.0 | its `requests-*.dist-info/licenses` folder |

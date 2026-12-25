@@ -258,15 +258,13 @@ pub fn report() -> String {
     lines.into_iter().map(|(_, l)| l).collect::<Vec<_>>().join(" · ")
 }
 
-/// Gets the player script and its solver ready when the app opens (only when Node.js is there),
+/// Gets the player script and its solver ready when the app opens,
 /// so the first song from the TV or Music player doesn't wait for them.
 pub async fn warm_up() {
     // The connection to YouTube opened now (its TLS handshake done), so the first song's link
     // doesn't wait for it.
     let _ = http().head("https://www.youtube.com/generate_204").send().await;
-    if crate::ytjs::node().is_some() {
-        let _ = crate::ytjs::solve(&[], &["AAAAAAAAAAAAAAAAB".to_string()]).await;
-    }
+    let _ = crate::ytjs::solve(&[], &["AAAAAAAAAAAAAAAAB".to_string()]).await;
     // A free account's token made (or renewed) before a song needs it.
     if crate::bgutil::installed()
         && !premium_file().exists()
@@ -276,27 +274,24 @@ pub async fn warm_up() {
     }
 }
 
-/// The ways to try, in order: the one that worked last first; the TV and Music players only with
-/// Node.js (their puzzles), Music only signed in; clients refused again and again go last.
+/// The ways to try, in order: the one that worked last first; Music only signed in; clients
+/// refused again and again go last.
 ///
 /// Measured 2026-11-12: visionOS and YouTube Music's links play to the end; the Quest app's are
 /// refused ("Sign in to confirm you're not a bot"), so they come last; the iPhone app's link is
 /// quick but refused after its first piece (it now wants a PO Token), so the song stopped after
 /// ~15 s and the next one started: it isn't asked at all.
 fn order() -> Vec<Way> {
-    let node = crate::ytjs::node().is_some();
     let signed_in = account("https://music.youtube.com").is_some();
     let mut ways = vec![Way::VisionOs];
-    if node {
-        if signed_in {
-            if BEST.load(std::sync::atomic::Ordering::Relaxed) {
-                ways.insert(0, Way::Music);
-            } else {
-                ways.push(Way::Music);
-            }
+    if signed_in {
+        if BEST.load(std::sync::atomic::Ordering::Relaxed) {
+            ways.insert(0, Way::Music);
+        } else {
+            ways.push(Way::Music);
         }
-        ways.push(Way::Tv);
     }
+    ways.push(Way::Tv);
     ways.extend([Way::App(0), Way::App(1)]);
     let last = remembered().lock().ok().and_then(|r| r.clone());
     if let Some(i) = last.and_then(|l| ways.iter().position(|w| w.name() == l)) {

@@ -3,8 +3,8 @@
 //! those clients send with their request.
 //!
 //! The puzzles are solved by yt-dlp's own solver (github.com/yt-dlp/ejs, Unlicense; its bundled
-//! parsers are ISC and MIT, see `assets/ejs/LICENSE`) run in Node.js. Without Node these clients are
-//! skipped and the app clients (no puzzles) do the work as before.
+//! parsers are ISC and MIT, see `assets/ejs/LICENSE`) run in Node.js when it's installed, else (or
+//! when it fails) in QuickJS built into RyM: the same answers, a little slower.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -26,7 +26,7 @@ fn http() -> &'static reqwest::Client {
 }
 
 /// Node.js, when it's installed (on the PATH or in its usual folder).
-pub fn node() -> Option<PathBuf> {
+fn node() -> Option<PathBuf> {
     static NODE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     NODE.get_or_init(|| {
         let name = if cfg!(windows) { "node.exe" } else { "node" };
@@ -143,7 +143,6 @@ fn answers() -> &'static Mutex<Answers> {
 /// Solves the signature puzzles `sig` and the throttling puzzles `n`; the answers come back in
 /// the same order.
 pub async fn solve(sig: &[String], n: &[String]) -> Result<(Vec<String>, Vec<String>)> {
-    let node = node().ok_or_else(|| anyhow!("Node.js isn't installed"))?;
     let mut p = state().lock().await;
     ready(&mut p).await?;
     let player = p.as_mut().ok_or_else(|| anyhow!("no player script"))?;
@@ -162,10 +161,8 @@ pub async fn solve(sig: &[String], n: &[String]) -> Result<(Vec<String>, Vec<Str
             Some(pre) => json!({ "type": "preprocessed", "preprocessed_player": pre, "requests": requests }),
             None => json!({ "type": "player", "player": player.code, "requests": requests, "output_preprocessed": true }),
         };
-        // Since ejs 0.9.0 the solver `require`s its parsers (from the bundled `lib`) and is `jsc.default`.
-        let script = format!("{LIB}\nvar require = (name) => lib.lib[name];\n{CORE}\nconsole.log(JSON.stringify(jsc.default({input})));\n");
-        let out = run_node(&node, script).await?;
-        let v: Value = serde_json::from_str(out.trim()).context("the solver's answer")?;
+        let out = run_js(node(), solver_script(&input)).await?;
+        let v: Value = serde_json::from_str(&out).context("the solver's answer")?;
         if v["type"] == "error" {
             bail!("solver: {}", v["error"].as_str().unwrap_or("failed"));
         }
@@ -191,6 +188,52 @@ pub async fn solve(sig: &[String], n: &[String]) -> Result<(Vec<String>, Vec<Str
     }
     let get = |kind: char, list: &[String]| -> Result<Vec<String>> { list.iter().map(|c| known(kind, c).ok_or_else(|| anyhow!("unsolved {kind} puzzle"))).collect() };
     Ok((get('s', sig)?, get('n', n)?))
+}
+
+/// The solver as one script: its parsers, itself and the request; the answer is left in `answer`.
+fn solver_script(input: &Value) -> String {
+    // Since ejs 0.9.0 the solver `require`s its parsers (from the bundled `lib`) and is `jsc.default`.
+    format!("{LIB}\nvar require = (name) => lib.lib[name];\n{CORE}\nvar answer = JSON.stringify(jsc.default({input}));\n")
+}
+
+/// Runs a [`solver_script`] and returns its `answer`: in Node.js when it's there (faster), else,
+/// or when Node.js fails, in the built-in QuickJS.
+async fn run_js(node: Option<PathBuf>, script: String) -> Result<String> {
+    let mut before = String::new();
+    if let Some(node) = node {
+        match run_node(&node, format!("{script}console.log(answer);\n")).await {
+            Ok(out) => return Ok(out.trim().to_string()),
+            Err(e) => before = format!("{e:#}; "),
+        }
+    }
+    let ran = tokio::task::spawn_blocking(move || run_quickjs(&script, Duration::from_secs(30))).await?;
+    ran.map_err(|e| anyhow!("{before}{e:#}"))
+}
+
+/// The script in QuickJS, which can reach no file and no network. Its own thread: parsing the
+/// player script goes deep, deeper than a worker's stack.
+fn run_quickjs(script: &str, time: Duration) -> Result<String> {
+    let run = || -> Result<String> {
+        let rt = rquickjs::Runtime::new()?;
+        rt.set_max_stack_size(8 << 20);
+        rt.set_memory_limit(512 << 20);
+        let end = Instant::now() + time;
+        rt.set_interrupt_handler(Some(Box::new(move || Instant::now() > end)));
+        rquickjs::Context::full(&rt)?.with(|ctx| {
+            // Node has it, QuickJS hasn't: the solver's parser copies plain syntax nodes with it.
+            ctx.eval::<(), _>("globalThis.structuredClone ??= (v) => JSON.parse(JSON.stringify(v));")
+                .and_then(|()| ctx.eval::<(), _>(script))
+                .and_then(|()| ctx.eval::<String, _>("answer"))
+                .map_err(|e| {
+                    let said = ctx.catch().as_exception().and_then(|x| x.message());
+                    anyhow!("QuickJS: {}", said.unwrap_or_else(|| e.to_string()))
+                })
+        })
+    };
+    std::thread::scope(|s| {
+        let thread = std::thread::Builder::new().name("quickjs".into()).stack_size(16 << 20);
+        thread.spawn_scoped(s, run).context("starting QuickJS")?.join().map_err(|_| anyhow!("QuickJS stopped"))?
+    })
 }
 
 async fn run_node(node: &PathBuf, script: String) -> Result<String> {
@@ -261,6 +304,30 @@ mod tests {
         assert_eq!(super::sts_of("sts:1"), None);
     }
 
+    #[tokio::test]
+    async fn quickjs_stands_in_when_node_is_missing_or_broken() {
+        let body = "var answer = JSON.stringify(structuredClone({ a: [1] }));";
+        assert_eq!(super::run_js(None, body.into()).await.unwrap(), r#"{"a":[1]}"#);
+        let broken = Some(std::path::PathBuf::from("no-such-node"));
+        assert_eq!(super::run_js(broken, body.into()).await.unwrap(), r#"{"a":[1]}"#);
+    }
+
+    #[test]
+    fn quickjs_says_why_a_script_failed_and_stops_an_endless_one() {
+        let said = super::run_quickjs("throw new TypeError('boom')", std::time::Duration::from_secs(5)).unwrap_err();
+        assert!(said.to_string().contains("boom"), "{said}");
+        assert!(super::run_quickjs("for (;;) {}", std::time::Duration::from_millis(200)).is_err());
+    }
+
+    /// The bundled solver itself loads and answers in QuickJS (an ejs update using something
+    /// QuickJS hasn't got fails here).
+    #[tokio::test]
+    async fn quickjs_runs_the_bundled_solver() {
+        let body = super::solver_script(&serde_json::json!({ "type": "preprocessed", "preprocessed_player": "", "requests": [] }));
+        let out = super::run_js(None, body).await.unwrap();
+        assert!(out.contains(r#""type":"result""#), "{out}");
+    }
+
     /// Fetches the real player script and solves a made-up puzzle of each kind:
     /// `cargo test --lib ytjs -- --ignored --nocapture`.
     #[tokio::test]
@@ -273,5 +340,15 @@ mod tests {
         let t = std::time::Instant::now();
         let _ = super::solve(&[], &["AAAAAAAAAAAAAAAAB".into()]).await.unwrap();
         println!("second solve {:?}", t.elapsed());
+        // The built-in engine on the real script gives what Node.js gives, byte for byte.
+        let code = super::state().lock().await.as_ref().unwrap().code.clone();
+        let requests = serde_json::json!([{ "type": "n", "challenges": ["Rrxi8ylaFdlr9lcwV"] }]);
+        let body = super::solver_script(&serde_json::json!({ "type": "player", "player": code, "requests": requests, "output_preprocessed": true }));
+        let t = std::time::Instant::now();
+        let built_in = super::run_js(None, body.clone()).await.unwrap();
+        println!("quickjs, first reading {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        assert_eq!(built_in, super::run_js(super::node(), body).await.unwrap());
+        println!("node, first reading {:?} (node found: {})", t.elapsed(), super::node().is_some());
     }
 }
