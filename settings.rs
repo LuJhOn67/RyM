@@ -160,7 +160,7 @@ impl App {
         y += 30.0 * k;
         if signed_in {
             if ui.button(fonts, [x, y, 150.0 * k, 34.0 * k], self.tr("تسجيل الخروج", "Sign out")) {
-                rymplayer::secret::forget_cookie();
+                self.sign_out();
                 self.toast(self.tr("تم تسجيل الخروج", "Signed out"));
             }
         } else if ui.button(fonts, [x, y, 230.0 * k, 34.0 * k], self.tr("تسجيل الدخول بيوتيوب ميوزك", "Sign in to YouTube Music")) {

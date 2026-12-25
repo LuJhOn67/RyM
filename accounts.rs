@@ -109,8 +109,8 @@ impl App {
         self.for_you.clear();
     }
 
-    /// Signs out of YouTube as the Slint app does, then opens the sign-in for another account.
-    fn switch_account(&mut self) {
+    /// Signs out of YouTube as the Slint app does: nothing of the account stays in this window.
+    pub(super) fn sign_out(&mut self) {
         rymplayer::innertube::forget_account();
         rymplayer::secret::forget_cookie();
         rymplayer::likes::forget();
@@ -121,6 +121,10 @@ impl App {
         self.forget_feed();
         // Their dropped answers would leave these waiting.
         (self.radio_coming, self.search_asked_for) = (false, None);
+    }
+
+    fn switch_account(&mut self) {
+        self.sign_out();
         self.start_sign_in();
     }
 
