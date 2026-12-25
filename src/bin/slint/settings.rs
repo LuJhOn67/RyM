@@ -144,7 +144,7 @@ pub(super) fn fill_settings(st: &Shared) {
         switch("remote", "Remote from the phone", "Your phone can play, pause, skip, seek and set the volume here, and play along in step", c.remote_control),
         head("Playback and downloads"),
         choice("source", "Audio source", t(c.source.label())),
-        choice("quality", "Download quality", t(if c.download_best { "Best (yt-dlp)" } else { "Fast" })),
+        choice("quality", "Download quality", t(if c.download_best { "Best" } else { "Fast" })),
         choice("connections", "Download connections", c.download_connections.to_string()),
         choice("button-size", "Button size", t(match (c.button_size * 10.0).round() as i32 { 14 => "Biggest", 12 => "Bigger", _ => "Normal" })),
         choice("volume-max", "Volume up to", format!("{}%", (c.volume_max.clamp(1.0, 3.0) * 100.0).round())),

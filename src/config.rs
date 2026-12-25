@@ -236,8 +236,8 @@ pub struct Config {
     pub gui_renderer: Renderer,
     /// Where songs' audio comes from.
     pub source: Source,
-    /// Downloads in the best quality (yt-dlp with your account, 256 kbps for Premium, slower)
-    /// instead of the playback file (about 160 kbps, in seconds).
+    /// Downloads in the best quality (256 kbps for Premium) instead of the playback file (about
+    /// 160 kbps).
     pub download_best: bool,
     /// Connections a song downloads over at once (1-16).
     pub download_connections: u8,
@@ -1069,7 +1069,7 @@ impl Config {
             Setting::Player => place(&format!("{:?}", self.player)),
             Setting::Help => tr(if self.help { "Shown" } else { "Hidden" }).to_string(),
             Setting::Source => self.source.label().to_string(),
-            Setting::Download => tr(if self.download_best { "Best (yt-dlp, slower)" } else { "Fast (~160 kbps)" }).to_string(),
+            Setting::Download => tr(if self.download_best { "Best (256 kbps with Premium)" } else { "Fast (~160 kbps)" }).to_string(),
             Setting::Connections => format!("{} {}", self.download_connections, tr("at once")),
             Setting::Piece => self.piece_label(),
             Setting::Vlc => tr(if self.play_in_vlc { "VLC (when installed)" } else { "RyM (built-in)" }).to_string(),

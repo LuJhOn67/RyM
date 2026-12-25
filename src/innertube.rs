@@ -167,7 +167,7 @@ fn premium_file() -> std::path::PathBuf {
 
 /// The account got the 256 kbps stream (Premium) from YouTube Music's player: it's asked first
 /// from then on, whatever the setting (kept between runs; signing out forgets it).
-fn premium_seen() -> bool {
+pub(crate) fn premium_seen() -> bool {
     premium_file().exists() && account("https://music.youtube.com").is_some()
 }
 
@@ -553,6 +553,23 @@ fn alone(way: Way, at: usize, premium: bool, best: bool) -> bool {
 /// The best audio stream: Opus first (itag 251, 160 kbps), then AAC.
 pub async fn audio(video_id: &str) -> Result<Audio> {
     audio_skipping(video_id, &[]).await
+}
+
+/// The best stream there is, for a download. Signed in, only YouTube Music's player has Premium's
+/// 256 kbps; signed out (or a free account) no client gives more than playback's.
+pub async fn best_audio(video_id: &str) -> Result<Audio> {
+    if account("https://music.youtube.com").is_some() {
+        match web_player(Way::Music, video_id).await {
+            Ok(mut a) => {
+                a.video_id = video_id.to_string();
+                return Ok(a);
+            }
+            // Premium: the others would give less, so the caller asks yt-dlp.
+            Err(e) if premium_seen() => return Err(e),
+            Err(_) => {}
+        }
+    }
+    audio(video_id).await
 }
 
 /// Like [`audio`], without asking the clients in `skip` (their links didn't work).

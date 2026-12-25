@@ -352,8 +352,8 @@ pub async fn save_to_music(video_id: &str, artist: &str, title: &str) -> Result<
     save_to_music_as(video_id, artist, title, DOWNLOAD_BEST.load(Ordering::Relaxed)).await
 }
 
-/// Like [`save_to_music`], fast (`best` false: the file playback uses) or at the best quality
-/// (yt-dlp), as picked for this one download.
+/// Like [`save_to_music`], fast (`best` false: the file playback uses) or at the best quality, as
+/// picked for this one download.
 pub async fn save_to_music_as(video_id: &str, artist: &str, title: &str, best: bool) -> Result<PathBuf> {
     // Already a file here: copying it onto itself would empty it.
     if let Some(p) = crate::local::path_of(video_id) {
@@ -370,7 +370,7 @@ pub async fn save_to_music_as(video_id: &str, artist: &str, title: &str, best: b
         tokio::fs::copy(&src, &dest).await?;
         return Ok(dest);
     }
-    let (_, path) = ytdlp_parallel(video_id, &dir.join(&name)).await?;
+    let (_, path) = from_youtube(video_id, &dir.join(&name), true).await?;
     Ok(path)
 }
 
@@ -527,6 +527,24 @@ fn write_at(file: &std::fs::File, buf: &[u8], offset: u64) -> std::io::Result<()
     }
 }
 
+fn part_of(path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.part", path.display()))
+}
+
+/// [`save`] through a ".part" file: a download that fails leaves no half song, and whatever was
+/// there before.
+async fn save_link(url: &str, headers: &[(String, String)], path: &Path) -> Result<()> {
+    let part = part_of(path);
+    let done = match save(url, headers, &part).await {
+        Ok(()) => std::fs::rename(&part, path).map_err(anyhow::Error::from),
+        Err(e) => Err(e),
+    };
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
+}
+
 /// yt-dlp wants a Netscape cookie file; this converts the browser's `Cookie:` header.
 pub(crate) fn write_cookie_file(header: &str, path: &Path) -> Result<()> {
     let mut out = String::from("# Netscape HTTP Cookie File\n");
@@ -556,19 +574,11 @@ fn file_name(artist: &str, title: &str) -> String {
 async fn download(video_id: &str, dir: &Path) -> Result<PathBuf> {
     let base = dir.join(video_id);
     let source = if crate::soundcloud::is_soundcloud(video_id) { 3 } else { SOURCE.load(Ordering::Relaxed) };
-    let (secs, path) = match source {
+    let (secs, path) = if source == 3 {
         // SoundCloud: yt-dlp downloads and joins the pieces itself.
-        3 => ytdlp(video_id, &PathBuf::from(format!("{}.%(ext)s", base.display()))).await?,
-        // yt-dlp with your account keeps up with YouTube (Premium: 256 kbps Opus), but takes
-        // 6-7 s per song to get the link.
-        1 => ytdlp_parallel(video_id, &base).await?,
-        2 => innertube(video_id, dir).await?,
-        // InnerTube first (about half a second), yt-dlp when YouTube refuses it.
-        _ => match innertube(video_id, dir).await {
-            Ok(found) => found,
-            Err(e) if is_live(&e) => return Err(e),
-            Err(e) => ytdlp_parallel(video_id, &base).await.map_err(|y| anyhow!("InnerTube: {e}; yt-dlp: {y}"))?,
-        },
+        ytdlp(video_id, &PathBuf::from(format!("{}.%(ext)s", base.display()))).await?
+    } else {
+        from_youtube(video_id, &base, false).await?
     };
     // WebM files don't carry their length; keep the one YouTube reported next to the cache.
     if let Some(secs) = secs {
@@ -577,21 +587,46 @@ async fn download(video_id: &str, dir: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// A YouTube song into `base` plus its extension, the way the source setting says; returns its
+/// length and the file. `best`: the Premium stream when the account has one.
+async fn from_youtube(video_id: &str, base: &Path, best: bool) -> Result<(Option<f32>, PathBuf)> {
+    match SOURCE.load(Ordering::Relaxed) {
+        // yt-dlp with your account, when it's the chosen source (6-7 s per song to get the link).
+        1 => ytdlp_parallel(video_id, base).await,
+        2 => innertube(video_id, base, best).await,
+        // InnerTube first (about half a second), yt-dlp when YouTube refuses it.
+        _ => match innertube(video_id, base, best).await {
+            Ok(found) => Ok(found),
+            Err(e) if is_live(&e) => Err(e),
+            Err(e) => ytdlp_parallel(video_id, base).await.map_err(|y| anyhow!("InnerTube: {e}; yt-dlp: {y}")),
+        },
+    }
+}
+
 /// YouTube's player API straight from the app; a client whose link is refused is skipped.
-async fn innertube(video_id: &str, dir: &Path) -> Result<(Option<f32>, PathBuf)> {
+async fn innertube(video_id: &str, base: &Path, best: bool) -> Result<(Option<f32>, PathBuf)> {
     let mut skip = Vec::new();
     let mut why = Vec::new();
     loop {
-        let audio = crate::innertube::audio_skipping(video_id, &skip).await.map_err(|e| {
+        let asked = if best && skip.is_empty() {
+            crate::innertube::best_audio(video_id).await
+        } else {
+            crate::innertube::audio_skipping(video_id, &skip).await
+        };
+        let audio = asked.map_err(|e| {
             why.push(e.to_string());
             anyhow!(why.join("; "))
         })?;
-        let path = dir.join(format!("{video_id}.{}", audio.ext));
+        let path = PathBuf::from(format!("{}.{}", base.display(), audio.ext));
         keep_loudness(video_id, audio.loudness_db);
-        match save(&audio.url, &[("User-Agent".to_string(), audio.user_agent.to_string())], &path).await {
+        match save_link(&audio.url, &[("User-Agent".to_string(), audio.user_agent.to_string())], &path).await {
             Ok(()) => return Ok((audio.seconds, path)),
             Err(e) => {
                 why.push(format!("{}: {e}", audio.client));
+                // The other clients only have 160 kbps: a Premium account asks yt-dlp instead.
+                if best && crate::innertube::premium_seen() {
+                    return Err(anyhow!(why.join("; ")));
+                }
                 skip.push(audio.client.clone());
             }
         }
@@ -603,11 +638,8 @@ async fn innertube(video_id: &str, dir: &Path) -> Result<(Option<f32>, PathBuf)>
 async fn ytdlp_parallel(video_id: &str, base: &Path) -> Result<(Option<f32>, PathBuf)> {
     if let Ok((url, headers, ext, secs)) = ytdlp_link(video_id).await {
         let path = PathBuf::from(format!("{}.{ext}", base.display()));
-        match save(&url, &headers, &path).await {
-            Ok(()) => return Ok((secs, path)),
-            Err(_) => {
-                let _ = std::fs::remove_file(&path);
-            }
+        if save_link(&url, &headers, &path).await.is_ok() {
+            return Ok((secs, path));
         }
     }
     ytdlp(video_id, &PathBuf::from(format!("{}.%(ext)s", base.display()))).await
@@ -728,6 +760,24 @@ async fn ytdlp_once(video_id: &str, out: &Path, quick: bool) -> Result<(Option<f
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
+
+    /// A download that fails must not leave a half file behind: in Music it would pass for the song.
+    #[tokio::test]
+    async fn a_failed_download_leaves_no_file() {
+        let path = std::env::temp_dir().join(format!("rym-half-{}.webm", std::process::id()));
+        // Nothing listens on port 9: the request fails after the file was made.
+        assert!(save_link("http://127.0.0.1:9/x", &[], &path).await.is_err());
+        assert!(!path.exists() && !part_of(&path).exists());
+        // Downloading again over a song that's there: a failure keeps the old one.
+        std::fs::write(&path, b"old song").unwrap();
+        assert!(save_link("http://127.0.0.1:9/x", &[], &path).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old song");
+        let new = std::sync::Arc::new(vec![7u8; 600_000]);
+        save_link(&serve(new.clone()), &[], &path).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), *new);
+        assert!(!part_of(&path).exists());
+        std::fs::remove_file(&path).unwrap();
+    }
     use std::net::TcpListener;
 
     /// A local server answering `Range` requests, cutting every third answer short like a real

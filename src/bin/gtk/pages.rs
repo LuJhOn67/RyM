@@ -830,7 +830,7 @@ pub(super) fn settings_page(ui: &Shared) -> gtk::Widget {
     }
     page.append(&setting_row(tr("Audio source"), tr("Auto: YouTube's player API, yt-dlp when a song is refused"), &source));
 
-    let quality = gtk::DropDown::from_strings(&[tr("Best (yt-dlp)"), tr("Fast (playback file)")]);
+    let quality = gtk::DropDown::from_strings(&[tr("Best"), tr("Fast (playback file)")]);
     quality.set_selected(if config.download_best { 0 } else { 1 });
     {
         let ui = ui.clone();

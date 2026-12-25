@@ -297,7 +297,7 @@ pub(super) fn song_menu(st: &Shared, action: &str, key: &str) {
         }
         "like" => toggle_like(st, &t),
         "artist" => go_artist(st, &t),
-        // The song, fast (the file playback uses) or at its best (yt-dlp): only the one picked.
+        // The song, fast (the file playback uses) or at its best: only the one picked.
         "download" | "download-fast" | "download-best" => {
             rymplayer::ram_points::loved(t.clone(), rymplayer::ram_points::Love::Download);
             let best = match action {
