@@ -210,7 +210,7 @@ impl App {
         };
         ui.text(fonts, self.tr("الأدوات والتحديثات", "Tools & updates"), x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
         y += 34.0 * k;
-        let bgutil = if rymplayer::bgutil::installed() { self.tr("حدّث bgutil", "Update bgutil") } else { self.tr("نصّب bgutil", "Install bgutil") };
+        let bgutil = if rymplayer::bgutil::installed() { self.tr("حدّث مساعد التوكن", "Update token helper") } else { self.tr("نصّب مساعد التوكن", "Install token helper") };
         let labels = [self.tr("حدّث المحلّلات", "Update parsers"), self.tr("حدّث yt-dlp", "Update yt-dlp"), bgutil];
         let nightly = self.config.ytdlp_nightly;
         let pressed = super::extras::button_row(ui, fonts, x, y, k, &labels);
