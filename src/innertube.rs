@@ -374,27 +374,29 @@ fn datasync_id(page: &str) -> Option<String> {
     Some(id.to_string()).filter(|id| !id.is_empty())
 }
 
-static ACCOUNT_ID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The account's id with the sign-in (cookie) it was read with.
+static ACCOUNT_ID: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
 
-/// Signing out: the next account has its own id.
-pub(crate) fn forget_account_id() {
-    if let Ok(mut id) = ACCOUNT_ID.lock() {
-        *id = None;
-    }
+/// The kept id, only for that same sign-in: another one never gets it, even when it signed in
+/// while the page was still loading.
+fn id_for(kept: &Option<(String, String)>, cookie: &str) -> Option<String> {
+    kept.as_ref().filter(|(c, _)| c == cookie).map(|(_, id)| id.clone())
 }
 
 /// What a signed-in stream's token is bound to. The Music player's answer no longer says it, so
-/// it's read off the page, once a run.
+/// it's read off the page, once for each sign-in.
 async fn account_id() -> Option<String> {
-    if let Some(id) = ACCOUNT_ID.lock().ok()?.clone() {
+    let headers = account("https://music.youtube.com")?;
+    let cookie = headers.iter().find(|h| h.0 == "Cookie")?.1.clone();
+    if let Some(id) = id_for(&*ACCOUNT_ID.lock().ok()?, &cookie) {
         return Some(id);
     }
     let mut req = http().get("https://music.youtube.com/").header("User-Agent", music::USER_AGENT);
-    for (k, v) in account("https://music.youtube.com")? {
+    for (k, v) in headers {
         req = req.header(k, v);
     }
     let id = datasync_id(&req.send().await.ok()?.text().await.ok()?)?;
-    *ACCOUNT_ID.lock().ok()? = Some(id.clone());
+    *ACCOUNT_ID.lock().ok()? = Some((cookie, id.clone()));
     Some(id)
 }
 
@@ -874,6 +876,14 @@ mod visionos_tests {
         assert_eq!(datasync_id(r#""DATASYNC_ID":"123||""#).as_deref(), Some("123"));
         assert_eq!(datasync_id(r#""DATASYNC_ID":"""#), None);
         assert_eq!(datasync_id("signed out"), None);
+    }
+
+    #[test]
+    fn an_account_id_is_only_for_the_sign_in_it_was_read_with() {
+        let kept = Some(("SAPISID=a".to_string(), "1".to_string()));
+        assert_eq!(id_for(&kept, "SAPISID=a").as_deref(), Some("1"));
+        assert_eq!(id_for(&kept, "SAPISID=b"), None, "another account signed in meanwhile");
+        assert_eq!(id_for(&None, "SAPISID=a"), None);
     }
 
     #[test]
