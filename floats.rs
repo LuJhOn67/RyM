@@ -288,7 +288,8 @@ impl App {
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 w.down = *state == ElementState::Pressed;
-                w.pressed = w.down;
+                // Kept until drawn: a quick tap is down and up again before the next frame.
+                w.pressed |= w.down;
                 w.window.request_redraw();
             }
             WindowEvent::Moved(p) if w.kind == Kind::Desk && w.shown.is_some() => {
@@ -319,7 +320,8 @@ impl App {
         let asked = self.paint_small(&mut w, &mut fonts);
         self.fonts = Some(fonts);
         // Anywhere that isn't a button drags the window.
-        if w.pressed && asked.is_none() && !w.ui.covers(w.mouse) && !(w.kind == Kind::Desk && self.config.desk_locked) {
+        // Not after the button is up again: the window would stick to the pointer.
+        if w.pressed && w.down && asked.is_none() && !w.ui.covers(w.mouse) && !(w.kind == Kind::Desk && self.config.desk_locked) {
             let _ = w.window.drag_window();
             w.down = false;
         }
@@ -364,27 +366,35 @@ impl App {
             Kind::Desk => self.desk_window(&mut w.ui, fonts, size, k),
         };
         w.ui.end();
-        if let Some(g) = &self.gpu
-            && let wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) = w.surface.get_current_texture()
-        {
-            let view = frame.texture.create_view(&Default::default());
-            let mut enc = g.device.create_command_encoder(&Default::default());
-            // Cleared to nothing: only what is drawn shows over the desktop.
-            enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("small window"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-                })],
-                ..Default::default()
-            });
-            for layer in 0..3 {
-                w.ui.render(&g.device, &g.queue, &mut enc, &view, size, layer);
+        if let Some(g) = &self.gpu {
+            match w.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                    let view = frame.texture.create_view(&Default::default());
+                    let mut enc = g.device.create_command_encoder(&Default::default());
+                    // Cleared to nothing: only what is drawn shows over the desktop.
+                    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("small window"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                        })],
+                        ..Default::default()
+                    });
+                    for layer in 0..3 {
+                        w.ui.render(&g.device, &g.queue, &mut enc, &view, size, layer);
+                    }
+                    g.queue.submit([enc.finish()]);
+                    g.queue.present(frame);
+                }
+                // The surface must be set up again (the driver restarted, the screen changed).
+                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                    w.surface.configure(&g.device, &w.config);
+                    w.window.request_redraw();
+                }
+                _ => {}
             }
-            g.queue.submit([enc.finish()]);
-            g.queue.present(frame);
         }
         w.ui.consumed();
         asked
