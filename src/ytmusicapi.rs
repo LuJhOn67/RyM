@@ -1,14 +1,14 @@
 //! The ytmusicapi engine: github.com/sigma67/ytmusicapi (Python, MIT) for search and radio,
-//! with the built-in engine (ytmapi-rs and InnerTube, see [`crate::api`]) as the fallback.
+//! the stand-in for the built-in engine (ytmapi-rs and InnerTube, see [`crate::api`]).
 //!
 //! RyM keeps one Python process running `assets/ytm_bridge.py` (written into the data folder)
 //! and talks to it in JSON lines. Python comes from the system (the one yt-dlp's pip install
 //! uses); ytmusicapi is installed with pip the first time it's needed, and by "Update parsers".
 //!
 //! Which engine answers is a setting:
-//! - Auto: ytmusicapi first; when it fails, breaks or finds nothing, the built-in engine answers.
+//! - Auto: the built-in engine first; when it fails, breaks or finds nothing, ytmusicapi answers.
 //! - ytmusicapi only.
-//! - Built-in only (InnerTube): the rollback when a YouTube change breaks ytmusicapi.
+//! - Built-in only (InnerTube): Python is never started.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -30,11 +30,11 @@ const RETRY_AFTER: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Engine {
-    /// ytmusicapi first, the built-in engine when it fails.
+    /// The built-in engine first, ytmusicapi when it fails.
     Auto,
     /// ytmusicapi only.
     YtMusicApi,
-    /// The built-in engine only (the rollback).
+    /// The built-in engine only.
     Builtin,
 }
 
@@ -57,9 +57,9 @@ impl Engine {
 
     pub fn label(self) -> &'static str {
         match self {
-            Engine::Auto => "Auto (ytmusicapi, built-in when it fails)",
+            Engine::Auto => "Auto (built-in, ytmusicapi when it fails)",
             Engine::YtMusicApi => "ytmusicapi only (new)",
-            Engine::Builtin => "Built-in InnerTube only (rollback)",
+            Engine::Builtin => "Built-in InnerTube only (no Python)",
         }
     }
 }
@@ -100,7 +100,9 @@ impl Found for crate::api::Paged {
     }
 }
 
-/// Runs `new` (ytmusicapi) and/or `builtin` as the engine setting says.
+/// Runs `new` (ytmusicapi) and/or `builtin` as the engine setting says. Auto asks the built-in
+/// engine first; Python is started only when that fails or finds nothing (`new` isn't polled
+/// before then).
 pub async fn hybrid<T: Found, N, B>(what: &str, new: N, builtin: impl FnOnce() -> B) -> Result<T>
 where
     N: Future<Output = Result<T>>,
@@ -109,57 +111,22 @@ where
     match engine() {
         Engine::Builtin => builtin().await,
         Engine::YtMusicApi => new.await,
-        Engine::Auto => match new.await {
-            Ok(v) if v.found() => Ok(v),
-            Ok(_) => builtin().await,
-            Err(e) => {
-                note_failure(what, &e);
-                builtin().await
-            }
-        },
-    }
-}
-
-/// Like [`hybrid`], for searches: in Auto both engines are asked at once and the first answer
-/// with results is taken (the built-in one answers in about 0.5 s, ytmusicapi in 1 to 2.5 s); a
-/// first answer without results waits for the other.
-pub async fn fastest<T: Found, N, B>(what: &str, new: N, builtin: B) -> Result<T>
-where
-    N: Future<Output = Result<T>>,
-    B: Future<Output = Result<T>>,
-{
-    match engine() {
-        Engine::Builtin => builtin.await,
-        Engine::YtMusicApi => new.await,
         Engine::Auto => {
-            tokio::pin!(new);
-            tokio::pin!(builtin);
-            tokio::select! {
-                first = &mut builtin => match first {
-                    Ok(v) if v.found() => Ok(v),
-                    first => match new.await {
-                        Ok(v) if v.found() => Ok(v),
-                        Ok(v) => first.or(Ok(v)),
-                        Err(e) => {
-                            note_failure(what, &e);
-                            first
-                        }
-                    },
-                },
-                first = &mut new => match first {
-                    Ok(v) if v.found() => Ok(v),
-                    Ok(_) => builtin.await,
-                    Err(e) => {
-                        note_failure(what, &e);
-                        builtin.await
-                    }
-                },
+            let first = builtin().await;
+            match &first {
+                Ok(v) if v.found() => return first,
+                Ok(_) => {}
+                Err(e) => note_failure(what, e),
+            }
+            match new.await {
+                Ok(v) if v.found() => Ok(v),
+                _ => first,
             }
         }
     }
 }
 
-/// The last fallback, for the settings ("search: TypeError: ... → built-in").
+/// The last fallback, for the settings ("search: TypeError: ... → ytmusicapi").
 static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
 
 fn note_failure(what: &str, e: &anyhow::Error) {
@@ -532,19 +499,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auto_falls_back() {
+    async fn auto_asks_the_built_in_engine_first() {
         use_engine(Engine::Auto);
-        let r: Vec<u8> = hybrid("test", async { Err(anyhow!("parser broke")) }, || async { Ok(vec![1]) }).await.unwrap();
-        assert_eq!(r, vec![1]);
-        let r: Vec<u8> = hybrid("test", async { Ok(vec![]) }, || async { Ok(vec![2]) }).await.unwrap();
+        let python = std::cell::Cell::new(false);
+        let ask = |answer: Result<Vec<u8>>| {
+            let python = &python;
+            async move {
+                python.set(true);
+                answer
+            }
+        };
+        let r = hybrid("test", ask(Ok(vec![3])), || async { Ok(vec![4]) }).await.unwrap();
+        assert_eq!((r, python.get()), (vec![4], false), "Python isn't started when the built-in engine answers");
+        let r = hybrid("test", ask(Ok(vec![1])), || async { Err(anyhow!("parser broke")) }).await.unwrap();
+        assert_eq!(r, vec![1], "ytmusicapi stands in");
+        let r = hybrid("test", ask(Ok(vec![2])), || async { Ok(vec![]) }).await.unwrap();
         assert_eq!(r, vec![2], "an empty answer counts as a failure");
-        let r: Vec<u8> = hybrid("test", async { Ok(vec![3]) }, || async { Ok(vec![4]) }).await.unwrap();
-        assert_eq!(r, vec![3]);
+        let r = hybrid("test", ask(Err(anyhow!("no Python"))), || async { Ok(vec![]) }).await.unwrap();
+        assert!(r.is_empty(), "nothing found stays nothing, not Python's error");
+        let e = hybrid("test", ask(Err(anyhow!("no Python"))), || async { Err(anyhow!("offline")) }).await.unwrap_err();
+        assert!(e.to_string().contains("offline"), "{e}");
         use_engine(Engine::Builtin);
-        let r: Vec<u8> = hybrid("test", async { Ok(vec![3]) }, || async { Ok(vec![4]) }).await.unwrap();
-        assert_eq!(r, vec![4], "rollback skips ytmusicapi");
+        python.set(false);
+        let r = hybrid("test", ask(Ok(vec![3])), || async { Ok(vec![4]) }).await.unwrap();
+        assert_eq!((r, python.get()), (vec![4], false), "built-in only skips ytmusicapi");
         use_engine(Engine::YtMusicApi);
-        assert!(hybrid::<Vec<u8>, _, _>("test", async { Err(anyhow!("down")) }, || async { Ok(vec![4]) }).await.is_err(), "forced: no fallback");
+        assert!(hybrid::<Vec<u8>, _, _>("test", ask(Err(anyhow!("down"))), || async { Ok(vec![4]) }).await.is_err(), "forced: no fallback");
         use_engine(Engine::Auto);
     }
 }

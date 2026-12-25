@@ -130,7 +130,7 @@ impl Api {
 
     pub async fn search(self, query: String) -> Result<Vec<Track>> {
         let cookie = self.cookie();
-        crate::ytmusicapi::fastest("search", crate::ytmusicapi::search(query.clone(), "songs", cookie), self.builtin_search(query)).await
+        crate::ytmusicapi::hybrid("search", crate::ytmusicapi::search(query.clone(), "songs", cookie), || self.builtin_search(query)).await
     }
 
     /// The built-in engine's search (ytmapi-rs over InnerTube).
@@ -274,7 +274,7 @@ impl Api {
     /// Songs found for `query` (the first page), and where the next page starts.
     /// Songs first, then YouTube videos (songs that are only on YouTube, not on YouTube Music),
     /// each video once; asked at the same time. One of the two failing still gives the other.
-    /// Search results (songs, then videos): ytmusicapi, with the built-in engine as the fallback.
+    /// Search results (songs, then videos): the built-in engine, with ytmusicapi as the stand-in.
     pub async fn search_paged(self, query: String) -> Result<Paged> {
         let cookie = self.cookie();
         let q = query.clone();
@@ -295,7 +295,7 @@ impl Api {
             lead_with_video(&q_lead, &mut tracks, song_count);
             Ok(Paged { tracks, more: None })
         };
-        crate::ytmusicapi::fastest("search", new, self.builtin_search_paged(query)).await
+        crate::ytmusicapi::hybrid("search", new, || self.builtin_search_paged(query)).await
     }
 
     /// [`search_paged`](Self::search_paged), then [`youtube_match`] first when YouTube Music
@@ -420,7 +420,7 @@ impl Api {
     }
 
     /// YouTube Music's "up next" radio for a song (the song itself comes first).
-    /// A song's radio: ytmusicapi, with the built-in engine as the fallback.
+    /// A song's radio: the built-in engine, with ytmusicapi as the stand-in.
     pub async fn radio(self, video_id: String) -> Result<Vec<Track>> {
         let cookie = self.cookie();
         crate::ytmusicapi::hybrid("radio", crate::ytmusicapi::radio(video_id.clone(), cookie), || self.builtin_radio(video_id)).await
@@ -437,8 +437,8 @@ impl Api {
         Ok(tracks.into_iter().map(watch_track).collect())
     }
 
-    /// Tracks of a mix ("RD..." playlist), which only exists as a watch queue: ytmusicapi, with
-    /// the built-in engine as the fallback.
+    /// Tracks of a mix ("RD..." playlist), which only exists as a watch queue: the built-in
+    /// engine, with ytmusicapi as the stand-in.
     pub async fn mix_tracks(self, id: String) -> Result<Vec<Track>> {
         let cookie = self.cookie();
         crate::ytmusicapi::hybrid("mix", crate::ytmusicapi::mix(id.clone(), cookie), || self.builtin_mix_tracks(id)).await
