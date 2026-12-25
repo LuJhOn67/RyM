@@ -5117,7 +5117,7 @@ impl App {
             }
         }
         if let Some(c) = &self.capture {
-            c.set_window(pos.x, pos.y, size.width as i32, size.height as i32);
+            c.set_window(hwnd.unwrap_or(0), pos.x, pos.y, size.width as i32, size.height as i32);
             if c.total() > 0 && g.glass.desk_idx != Some(c.published()) {
                 g.glass.set_desk(&g.device, Some(c.published()));
             }
