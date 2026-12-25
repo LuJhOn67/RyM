@@ -65,8 +65,14 @@ object CrashReport {
             else -> return null
         }
         val version = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull()
-        // What Android kept: the native crash's or the frozen threads' trace (its top part).
-        val trace = runCatching { last.traceInputStream?.bufferedReader()?.useLines { it.take(60).joinToString("\n") } }.getOrNull().orEmpty()
+        // What Android kept: a native crash's tombstone (binary), or the frozen threads' trace (its
+        // top part).
+        val trace = runCatching {
+            last.traceInputStream?.use { input ->
+                if (last.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE) Tombstone.summary(input.readBytes())
+                else input.bufferedReader().useLines { it.take(60).joinToString("\n") }
+            }
+        }.getOrNull().orEmpty()
         return "App: RyM for Android $version\nSystem: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}\n" +
             "What: $what${last.description?.let { " ($it)" }.orEmpty()}\nWhen: ${last.timestamp / 1000} (seconds since 1970)\nMemory: ${last.pss / 1024} MB\n\n$trace"
     }
