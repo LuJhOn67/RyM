@@ -222,7 +222,7 @@ pub async fn open(video_id: String) -> Result<Playable> {
     if let Some(p) = cached(&video_id) {
         return Ok(Playable::File(p));
     }
-    // SoundCloud sends songs in pieces (HLS): yt-dlp joins them, then the song plays.
+    // SoundCloud sends songs in pieces (HLS): they're joined, then the song plays.
     if crate::soundcloud::is_soundcloud(&video_id) {
         return Ok(Playable::File(fetch(video_id).await?));
     }
@@ -310,8 +310,10 @@ fn found_of(a: &crate::innertube::Audio) -> Found {
 /// A song's direct link and the headers to send with it, for an outside player (VLC).
 pub async fn link(video_id: &str) -> Result<(String, Vec<(String, String)>)> {
     if crate::soundcloud::is_soundcloud(video_id) {
-        let (url, headers, ..) = ytdlp_link(video_id).await?;
-        return Ok((url, headers));
+        return match crate::soundcloud::stream(video_id).await {
+            Ok(s) => Ok((s.url, Vec::new())),
+            Err(e) => ytdlp_link(video_id).await.map(|(url, headers, ..)| (url, headers)).map_err(|y| anyhow!("{e}; yt-dlp: {y}")),
+        };
     }
     let (url, headers, ..) = match SOURCE.load(Ordering::Relaxed) {
         1 => ytdlp_link(video_id).await?,
@@ -527,7 +529,7 @@ fn write_at(file: &std::fs::File, buf: &[u8], offset: u64) -> std::io::Result<()
     }
 }
 
-fn part_of(path: &Path) -> PathBuf {
+pub(crate) fn part_of(path: &Path) -> PathBuf {
     PathBuf::from(format!("{}.part", path.display()))
 }
 
@@ -575,8 +577,10 @@ async fn download(video_id: &str, dir: &Path) -> Result<PathBuf> {
     let base = dir.join(video_id);
     let source = if crate::soundcloud::is_soundcloud(video_id) { 3 } else { SOURCE.load(Ordering::Relaxed) };
     let (secs, path) = if source == 3 {
-        // SoundCloud: yt-dlp downloads and joins the pieces itself.
-        ytdlp(video_id, &PathBuf::from(format!("{}.%(ext)s", base.display()))).await?
+        match crate::soundcloud::download(video_id, &base).await {
+            Ok(found) => found,
+            Err(e) => ytdlp(video_id, &PathBuf::from(format!("{}.%(ext)s", base.display()))).await.map_err(|y| anyhow!("{e}; yt-dlp: {y}"))?,
+        }
     } else {
         from_youtube(video_id, &base, false).await?
     };
