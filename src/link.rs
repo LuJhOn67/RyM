@@ -192,6 +192,8 @@ pub fn picture_is_safe(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else { return false };
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        // Google Cloud's rented machines are named under googleusercontent.com too.
+        && !host.ends_with(".bc.googleusercontent.com")
         && ["ytimg.com", "googleusercontent.com", "ggpht.com", "sndcdn.com"]
             .iter()
             .any(|site| host.strip_suffix(site).is_some_and(|sub| sub.is_empty() || sub.ends_with('.')))
@@ -203,6 +205,10 @@ const ANSWER_MAX: usize = 8 << 20;
 /// What another device answered, as long as it stays under [`ANSWER_MAX`].
 async fn answered(url: String) -> Result<String> {
     let mut response = http().get(url).send().await?.error_for_status()?;
+    // `error_for_status` lets a 3xx through.
+    if !response.status().is_success() {
+        return Err(anyhow!("the device answered {}", response.status()));
+    }
     let mut body = Vec::new();
     while let Some(piece) = response.chunk().await? {
         if body.len() + piece.len() > ANSWER_MAX {
@@ -248,7 +254,8 @@ pub fn listen(got: impl Fn(Announce, IpAddr) + Send + 'static) -> bool {
 
 fn http() -> &'static reqwest::Client {
     static C: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    C.get_or_init(|| reqwest::Client::builder().timeout(Duration::from_secs(5)).build().expect("http client"))
+    // Devices never redirect; a faked one would, to have this computer fetch another address.
+    C.get_or_init(|| reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(5)).build().expect("http client"))
 }
 
 /// Takes the phone's music over: its queue and second, then it's told to pause.
@@ -812,7 +819,7 @@ mod network_tests {
         for good in ["https://i.ytimg.com/vi/x/hq.jpg", "https://lh3.googleusercontent.com/a=w544"] {
             assert!(picture_is_safe(good), "{good}");
         }
-        for bad in ["http://i.ytimg.com/x", "https://192.168.1.1/admin", "https://ytimg.com.evil.example/x", "https://evilytimg.com/x", "file:///C:/x.png", "https://i.ytimg.com@192.168.1.1/x", "https://192.168.1.1\\@i.ytimg.com/x"] {
+        for bad in ["http://i.ytimg.com/x", "https://192.168.1.1/admin", "https://ytimg.com.evil.example/x", "https://evilytimg.com/x", "file:///C:/x.png", "https://i.ytimg.com@192.168.1.1/x", "https://4.3.2.1.bc.googleusercontent.com/x", "https://192.168.1.1\\@i.ytimg.com/x"] {
             assert!(!picture_is_safe(bad), "{bad}");
         }
         let note = br#"{"rym":1,"kind":"phone","device":"D","account":"a","port":1,"playing":true,"thumb":"https://192.168.1.1/x"}"#;
@@ -824,12 +831,17 @@ mod network_tests {
             for conn in server.incoming().flatten() {
                 let mut line = String::new();
                 BufReader::new(conn.try_clone().unwrap()).read_line(&mut line).unwrap();
+                let mut c = conn;
+                // A redirect would send this computer wherever the faker likes.
+                if line.starts_with("GET /talks") {
+                    let _ = write!(c, "HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    continue;
+                }
                 let body = if line.starts_with("GET /top") {
                     format!("[{}]", " ".repeat(ANSWER_MAX))
                 } else {
                     r#"{"songs":[{"video_id":"aaaaaaaaaaa","thumb":"https://192.168.1.1/x"},{"video_id":"bbbbbbbbbbb","thumb":"https://i.ytimg.com/b"}],"current":0,"position":0.0,"playing":true}"#.to_string()
                 };
-                let mut c = conn;
                 let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
@@ -838,6 +850,8 @@ mod network_tests {
         assert_eq!(state.songs.iter().map(|t| t.thumb.as_deref()).collect::<Vec<_>>(), [None, Some("https://i.ytimg.com/b")]);
         let err = fetch_top(ip, port, "k").await.unwrap_err().to_string();
         assert!(err.contains("too big"), "{err}");
+        let err = answered(format!("http://{ip}:{port}/talks")).await.unwrap_err().to_string();
+        assert!(err.contains("302"), "{err}");
     }
 
     /// A fake phone on this PC: the listener hears its note, and taking over reads its state and
