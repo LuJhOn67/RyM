@@ -16,6 +16,7 @@ mod alarm;
 mod titlebar;
 mod extras;
 mod phone;
+mod floats;
 mod saver;
 mod tray;
 mod points;
@@ -69,6 +70,9 @@ struct Gpu {
     /// The song on the bar (`glass.views[4]`), drawn again when the song changes.
     now: wgpu::Texture,
     bg_size: [f32; 2],
+    /// For the small windows' surfaces.
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
 }
 
 /// Custom events sent to the winit event loop (background wakeups, AccessKit, Taskbar buttons).
@@ -479,6 +483,7 @@ struct App {
     accounts: accounts::Accounts,
     phone: phone::Phone,
     tray: tray::Tray,
+    floats: floats::Floats,
     saver: saver::Saver,
     /// How far the Home page is scrolled, and how tall its content was last drawn.
     home_scroll: f32,
@@ -4121,6 +4126,7 @@ impl App {
     fn save_on_exit(&mut self) {
         // The focus timer's rain isn't the user's choice: not saved.
         self.end_focus_look();
+        self.keep_desk_place();
         // Not maximized, full screen or minimized: those aren't the user's size, and a minimized window reads 0 x 0.
         // Closed from the mini player, it is the size from before it that counts.
         if self.mini_mode {
@@ -4619,6 +4625,7 @@ impl ApplicationHandler<UserEvent> for App {
                 2 => self.next(),
                 _ => {}
             },
+            UserEvent::AccessKit(e) if self.is_small_window(e.window_id) => self.small_a11y(e),
             UserEvent::AccessKit(e) => match e.window_event {
                 accesskit_winit::WindowEvent::InitialTreeRequested => {
                     if let Some(mut ak) = self.accesskit.take() {
@@ -4669,7 +4676,7 @@ impl ApplicationHandler<UserEvent> for App {
             window.set_maximized(true);
         }
         let size = window.inner_size();
-        let gpu::Opened { surface, device, queue, config, adapter } = gpu::open(window.clone(), size.width, size.height);
+        let gpu::Opened { surface, device, queue, config, adapter, instance, handle } = gpu::open(window.clone(), size.width, size.height);
         println!("RyM Engine on {:?} ({}) · alpha {:?}", adapter.backend, adapter.name, config.alpha_mode);
         if let Some(mhz) = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()) {
             self.gap = std::time::Duration::from_secs(1000) / mhz.max(1);
@@ -4711,6 +4718,8 @@ impl ApplicationHandler<UserEvent> for App {
             glass,
             now: now_tex,
             bg_size: [pw as f32, ph as f32],
+            instance,
+            adapter: handle,
         };
         g.fit();
         let window = g.window.clone();
@@ -4721,7 +4730,11 @@ impl ApplicationHandler<UserEvent> for App {
         self.check_points_reset();
     }
 
-    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, _: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // The floating lyrics and the desktop widget handle their own.
+        if self.small_window_event(id, &event) {
+            return;
+        }
         // Anything but the redraw itself (a drag of the window, a key, the pointer) wants the screen's own pace.
         if !matches!(event, WindowEvent::RedrawRequested) {
             self.rain_only = false;
@@ -4925,6 +4938,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.due = None;
         }
         self.tell_phones();
+        self.sync_small_windows(el);
         let alarm = self.check_alarm();
         let background = self.background();
         let saver = self.screen_saver();
@@ -5957,6 +5971,7 @@ fn main() {
         accounts: Default::default(),
         phone: Default::default(),
         tray: Default::default(),
+        floats: Default::default(),
         saver: Default::default(),
         update_note: String::new(),
         ended_naturally: false,

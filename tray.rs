@@ -83,6 +83,10 @@ impl App {
 
     /// The X, wherever it is.
     pub(super) fn close_requested(&mut self) {
+        // The desktop widget stays on the wallpaper, and the music with it, as in RyM.
+        if self.floats.has_desk() {
+            return self.hide_to_tray();
+        }
         match on_close(&self.config.close_action) {
             Close::Quit => self.quit = true,
             Close::Tray => self.hide_to_tray(),
