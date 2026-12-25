@@ -5016,7 +5016,8 @@ impl App {
             self.capture_failed = false;
             self.capture_retry_at = None;
         }
-        let want = self.desktop_capture && self.desktop_glass && self.style == 0 && !self.tray.hidden && g.window.is_minimized() != Some(true) && !self.capture_failed;
+        let unseen = self.tray.hidden || g.window.is_minimized() == Some(true);
+        let want = self.desktop_capture && self.desktop_glass && self.style == 0 && !unseen && !self.capture_failed;
         let pos = g.window.inner_position().unwrap_or_default();
         let size = g.window.inner_size();
         let centre = (pos.x + size.width as i32 / 2, pos.y + size.height as i32 / 2);
@@ -5034,11 +5035,12 @@ impl App {
             }
             g.glass.desk_tex.clear();
             g.glass.set_desk(&g.device, None);
-            if let Some(tb) = &self.taskbar {
-                tb.set_acrylic(true);
-            }
         }
         if !want {
+            // Not while the window goes away: Windows would show the frosting as a grey box in its place.
+            if !unseen && let Some(tb) = &self.taskbar {
+                tb.set_acrylic(true);
+            }
             // A start still on its way is given up (never waited for). One that reopens (another
             // monitor) left the window hidden from screenshots: show it again.
             if self.capture_starting.take().is_some() && let Some(h) = hwnd {
