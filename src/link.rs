@@ -414,22 +414,38 @@ fn answer(method: &str, target: &str, p: &Playing, name: &str, port: u16, pause:
     }
 }
 
+/// A request's first line: all of it within `wait`, and no longer than 4 KB (a signed request is
+/// a small part of that). The caller has proved nothing yet, so it gets no more of either.
+fn request_line(mut client: &std::net::TcpStream, wait: Duration) -> Option<String> {
+    use std::io::Read;
+    let end = std::time::Instant::now() + wait;
+    let mut line = [0u8; 4096];
+    let mut have = 0;
+    while have < line.len() {
+        let left = end.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero())?;
+        client.set_read_timeout(Some(left)).ok()?;
+        let n = client.read(&mut line[have..]).ok().filter(|n| *n > 0)?;
+        have += n;
+        if let Some(at) = line[..have].iter().position(|b| *b == b'\n') {
+            return String::from_utf8(line[..at].to_vec()).ok();
+        }
+    }
+    None
+}
+
 /// Tells the phones what this computer plays (a note every 3 seconds; every second while it
 /// plays, so "Play along" keeps in step) and answers their `/state`, `/pause` and `/control`
 /// (with the account's key); `pause` runs when a phone took the music, `control` for the remote.
 pub fn announce(device: String, playing: std::sync::Arc<std::sync::Mutex<Playing>>, pause: impl Fn() + Send + Sync + 'static, control: impl Fn(String, f32) + Send + Sync + 'static) -> bool {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::Write;
     let Some(server) = std::net::TcpListener::bind(("0.0.0.0", TCP_PORT)).or_else(|_| std::net::TcpListener::bind(("0.0.0.0", 0))).ok() else { return false };
     let Ok(port) = server.local_addr().map(|a| a.port()) else { return false };
     let answers = playing.clone();
     let name = device.clone();
     let spawned = std::thread::Builder::new().name("rym-link-server".into()).spawn(move || {
         for client in server.incoming().flatten() {
-            let _ = client.set_read_timeout(Some(Duration::from_secs(3)));
-            let mut line = String::new();
-            if BufReader::new(&client).read_line(&mut line).is_err() {
-                continue;
-            }
+            let _ = client.set_write_timeout(Some(Duration::from_secs(3)));
+            let Some(line) = request_line(&client, Duration::from_secs(3)) else { continue };
             let mut parts = line.split_whitespace();
             let (method, target) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
             let p = answers.lock().map(|p| p.clone()).unwrap_or_default();
@@ -676,6 +692,42 @@ mod pc_tests {
 
 #[cfg(test)]
 mod tests {
+    /// A caller that proved nothing yet gets neither memory nor time beyond one short line.
+    #[test]
+    fn an_unknown_caller_cannot_hold_the_server() {
+        use std::io::Write;
+        use std::net::{TcpListener, TcpStream};
+        use std::time::{Duration, Instant};
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = server.local_addr().unwrap();
+        let pair = || (TcpStream::connect(addr).unwrap(), server.accept().unwrap().0);
+
+        let (mut phone, got) = pair();
+        phone.write_all(b"GET /state?t=1 HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        assert_eq!(super::request_line(&got, Duration::from_secs(2)).as_deref(), Some("GET /state?t=1 HTTP/1.1\r"));
+
+        let (mut flood, got) = pair();
+        flood.write_all(&[b'a'; 6000]).unwrap();
+        let t = Instant::now();
+        assert_eq!(super::request_line(&got, Duration::from_secs(2)), None);
+        assert!(t.elapsed() < Duration::from_secs(1), "waited {:?} for more of a line already too long", t.elapsed());
+
+        let (mut drip, got) = pair();
+        let feeding = std::thread::spawn(move || {
+            for _ in 0..30 {
+                if drip.write_all(b"a").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let t = Instant::now();
+        assert_eq!(super::request_line(&got, Duration::from_millis(300)), None);
+        assert!(t.elapsed() < Duration::from_secs(1), "a slow caller held it {:?}", t.elapsed());
+        drop(got);
+        feeding.join().unwrap();
+    }
+
     use super::*;
 
     #[test]

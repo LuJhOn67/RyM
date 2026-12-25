@@ -65,7 +65,7 @@ pub fn write_named(name: &str, text: &str) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         let bytes = dpapi::protect(text.trim().as_bytes()).ok_or_else(|| std::io::Error::other("DPAPI couldn't encrypt it"))?;
-        std::fs::write(sealed, bytes)
+        crate::write_atomic(&sealed, bytes)
     }
     #[cfg(not(windows))]
     {
