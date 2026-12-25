@@ -181,7 +181,36 @@ pub fn verified(key: &str, target: &str, now: u64) -> bool {
 
 /// Reads a note (anything else is ignored).
 pub fn parse(bytes: &[u8]) -> Option<Announce> {
-    serde_json::from_slice::<Announce>(bytes).ok().filter(|a| a.rym == 1)
+    let mut note = serde_json::from_slice::<Announce>(bytes).ok().filter(|a| a.rym == 1)?;
+    note.thumb = note.thumb.filter(|url| picture_is_safe(url));
+    Some(note)
+}
+
+/// A note or a queue from another device is only a claim: covers are fetched from the music sites
+/// and nowhere else (a faked one could point RyM at anything on the network).
+pub fn picture_is_safe(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && ["ytimg.com", "googleusercontent.com", "ggpht.com", "sndcdn.com"]
+            .iter()
+            .any(|site| host.strip_suffix(site).is_some_and(|sub| sub.is_empty() || sub.ends_with('.')))
+}
+
+/// The most another device's answer may weigh (a full queue or every song's points is far less).
+const ANSWER_MAX: usize = 8 << 20;
+
+/// What another device answered, as long as it stays under [`ANSWER_MAX`].
+async fn answered(url: String) -> Result<String> {
+    let mut response = http().get(url).send().await?.error_for_status()?;
+    let mut body = Vec::new();
+    while let Some(piece) = response.chunk().await? {
+        if body.len() + piece.len() > ANSWER_MAX {
+            return Err(anyhow!("the device's answer is too big"));
+        }
+        body.extend_from_slice(&piece);
+    }
+    Ok(String::from_utf8(body)?)
 }
 
 /// Tries `bind` again for a while (half a second apart): right after an update the old copy of
@@ -225,13 +254,16 @@ fn http() -> &'static reqwest::Client {
 /// Takes the phone's music over: its queue and second, then it's told to pause.
 pub async fn take_over(ip: IpAddr, port: u16, account: &str) -> Result<State> {
     let base = format!("http://{ip}:{port}");
-    let mut state: State = http().get(format!("{base}{}", signed(account, "/state", ""))).send().await?.error_for_status()?.json().await?;
+    let mut state: State = serde_json::from_str(&answered(format!("{base}{}", signed(account, "/state", ""))).await?)?;
     // Only songs by id; the one playing must be one.
     if !state.songs.get(state.current).is_some_and(|t| id_from_afar(&t.video_id)) {
         return Err(anyhow!("nothing playing on the phone"));
     }
     state.current = state.songs[..state.current].iter().filter(|t| id_from_afar(&t.video_id)).count();
     state.songs.retain(|t| id_from_afar(&t.video_id));
+    for t in &mut state.songs {
+        t.thumb = t.thumb.take().filter(|url| picture_is_safe(url));
+    }
     if state.songs.get(state.current).is_none() {
         return Err(anyhow!("nothing playing on the phone"));
     }
@@ -340,7 +372,7 @@ pub async fn sync_points(ip: IpAddr, port: u16, account: &str) -> Result<usize> 
         }
         *last = Some(std::time::Instant::now());
     }
-    let text = http().get(format!("http://{ip}:{port}{}", signed(account, "/points", ""))).send().await?.error_for_status()?.text().await?;
+    let text = answered(format!("http://{ip}:{port}{}", signed(account, "/points", ""))).await?;
     Ok(tokio::task::spawn_blocking(move || crate::ram_points::merge_scores(&text)).await?)
 }
 
@@ -356,7 +388,7 @@ pub async fn sync_talks(ip: IpAddr, port: u16, account: &str) -> Result<usize> {
         }
         *last = Some(std::time::Instant::now());
     }
-    let text = http().get(format!("http://{ip}:{port}{}", signed(account, "/talks", ""))).send().await?.error_for_status()?.text().await?;
+    let text = answered(format!("http://{ip}:{port}{}", signed(account, "/talks", ""))).await?;
     Ok(tokio::task::spawn_blocking(move || crate::talk_place::merge(&text)).await?)
 }
 
@@ -563,9 +595,12 @@ pub fn register_rym_links() {}
 
 /// Mix Tastes: the other device's top songs by RaM points (its `/top`).
 pub async fn fetch_top(ip: std::net::IpAddr, port: u16, account: &str) -> anyhow::Result<Vec<crate::api::Track>> {
-    let text = http().get(format!("http://{ip}:{port}{}", signed(account, "/top", ""))).send().await?.error_for_status()?.text().await?;
+    let text = answered(format!("http://{ip}:{port}{}", signed(account, "/top", ""))).await?;
     let mut songs: Vec<crate::api::Track> = serde_json::from_str(&text)?;
     songs.retain(from_afar);
+    for t in &mut songs {
+        t.thumb = t.thumb.take().filter(|url| picture_is_safe(url));
+    }
     Ok(songs)
 }
 
@@ -769,6 +804,41 @@ mod network_tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
+
+    /// What another device sends is only a claim: covers from the music sites alone, and an
+    /// answer of a sane size.
+    #[tokio::test]
+    async fn another_device_is_not_trusted() {
+        for good in ["https://i.ytimg.com/vi/x/hq.jpg", "https://lh3.googleusercontent.com/a=w544"] {
+            assert!(picture_is_safe(good), "{good}");
+        }
+        for bad in ["http://i.ytimg.com/x", "https://192.168.1.1/admin", "https://ytimg.com.evil.example/x", "https://evilytimg.com/x", "file:///C:/x.png", "https://i.ytimg.com@192.168.1.1/x", "https://192.168.1.1\\@i.ytimg.com/x"] {
+            assert!(!picture_is_safe(bad), "{bad}");
+        }
+        let note = br#"{"rym":1,"kind":"phone","device":"D","account":"a","port":1,"playing":true,"thumb":"https://192.168.1.1/x"}"#;
+        assert_eq!(parse(note).unwrap().thumb, None);
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for conn in server.incoming().flatten() {
+                let mut line = String::new();
+                BufReader::new(conn.try_clone().unwrap()).read_line(&mut line).unwrap();
+                let body = if line.starts_with("GET /top") {
+                    format!("[{}]", " ".repeat(ANSWER_MAX))
+                } else {
+                    r#"{"songs":[{"video_id":"aaaaaaaaaaa","thumb":"https://192.168.1.1/x"},{"video_id":"bbbbbbbbbbb","thumb":"https://i.ytimg.com/b"}],"current":0,"position":0.0,"playing":true}"#.to_string()
+                };
+                let mut c = conn;
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let state = take_over(ip, port, "k").await.unwrap();
+        assert_eq!(state.songs.iter().map(|t| t.thumb.as_deref()).collect::<Vec<_>>(), [None, Some("https://i.ytimg.com/b")]);
+        let err = fetch_top(ip, port, "k").await.unwrap_err().to_string();
+        assert!(err.contains("too big"), "{err}");
+    }
 
     /// A fake phone on this PC: the listener hears its note, and taking over reads its state and
     /// tells it to pause (a wrong account key is refused).
