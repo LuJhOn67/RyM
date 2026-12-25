@@ -11,6 +11,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod home;
+mod settings;
+mod welcome;
 mod pill;
 mod alarm;
 mod titlebar;
@@ -44,15 +46,7 @@ use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowId};
 
 const PANEL: &str = "RyM Engine\nزجاج سائل حقيقي: انكسار وبلر\nقرّب اللوحة من الشريط وشوفهن يلتحمن";
-const SONGS: &[&str] = &[
-    "Never More", "Burn My Dread", "فيروز · نسم علينا الهوى", "Mass Destruction", "Wiping All Out",
-    "كاظم الساهر · زيديني عشقاً", "Memories of You", "Aria of the Soul", "عبد الحليم · أهواك",
-    "Iwatodai Dorm", "Want to Be Close", "أم كلثوم · ألف ليلة وليلة", "Reach Out to the Truth",
-    "Your Affection", "ماجد المهندس · انسى", "The Way of Life", "Heartful Cry", "حسين الجسمي · بشرة خير",
-    "Signs of Love", "Time to Make History", "إليسا · عبالي حبيبي", "Pursuing My True Self",
-    "Kimi no Kioku", "محمد عبده · الأماكن", "Beauty of Destruction", "Living with Determination",
-];
-/// How long the made-up song lasts, in seconds.
+/// A song's length while it isn't known yet, in seconds.
 const SONG_SECS: f32 = 200.0;
 /// Back, play/pause, next.
 const BUTTONS: usize = 3;
@@ -281,14 +275,14 @@ struct App {
     mods: ModifiersState,
     hover: [Spring; BUTTONS],
     playing: bool,
-    /// Seconds into the made-up song, and which of SONGS it is.
+    /// Seconds into the song, and which of `tracks` it is.
     at: f32,
     song: usize,
     fonts: Option<FontSystem>,
     last: Instant,
     /// When the last frame was due; the next one is one gap after it.
     slot: Instant,
-    /// RyM's recently played songs (empty: the made-up SONGS, silent).
+    /// The open list: RyM's recently played songs at first (empty before anything was played).
     tracks: Vec<Track>,
     audio: Option<rymplayer::audio::Audio>,
     rt: tokio::runtime::Runtime,
@@ -506,6 +500,8 @@ struct App {
     cache_bytes: u64,
     /// How tall the Settings page came out last frame, for its scrolling.
     settings_h: f32,
+    /// Which of the Settings page's tabs is open.
+    settings_tab: usize,
     /// What the AI said about your taste, the words typed to correct it, and whether it is being asked.
     taste_text: String,
     taste_fix: String,
@@ -1050,25 +1046,26 @@ const COVER: u32 = 544;
 
 /// The bar's text for song `i`: its name, and under it the artist ("artist · name" in SONGS).
 /// Always the same size, so a new song is written into the same texture.
-fn now_playing(fonts: &mut FontSystem, names: &[String], i: usize, scale: f32) -> (Vec<u8>, u32, u32) {
-    let s = &names[i % names.len()];
-    let text = match s.split_once(" · ") {
-        Some((artist, name)) => format!("{name}\n{artist}"),
-        None => format!("{s}\nRyM"),
-    };
+fn now_playing(fonts: &mut FontSystem, (artist, title): &(String, String), scale: f32) -> (Vec<u8>, u32, u32) {
+    let text = format!("{title}\n{}", if artist.is_empty() { "RyM" } else { artist });
     text_picture(fonts, &text, 420.0 * scale, 17.0 * scale, 23.0 * scale, Some((50.0 * scale) as u32), false)
 }
 
 impl App {
     /// "artist · title" per song.
     fn names(&self) -> Vec<String> {
-        if self.tracks.is_empty() {
-            return SONGS.iter().map(|s| s.to_string()).collect();
-        }
         self.tracks.iter().map(|t| format!("{} · {}", t.artist, t.title)).collect()
     }
 
-    /// The song's length: from the player, else YouTube Music's "m:ss", else the made-up one.
+    /// The artist and the title of the song now.
+    fn now_parts(&self) -> (String, String) {
+        match self.tracks.get(self.song) {
+            Some(t) => (t.artist.clone(), t.title.clone()),
+            None => (String::new(), self.tr("ماكو أغنية بعد", "No song yet").to_string()),
+        }
+    }
+
+    /// The song's length: from the player, else YouTube Music's "m:ss", else a guess.
     fn length(&self) -> f32 {
         let known = self.tracks.get(self.song).and_then(|t| extras::listed_secs(&t.duration));
         // Finite (YouTube's text could read "inf"): Durations are made from it.
@@ -1500,7 +1497,7 @@ impl App {
             self.skip(to as isize - self.song as isize);
             return;
         }
-        let len = self.names().len();
+        let len = self.tracks.len();
         if let Some(to) = pick_next_index(self.song, len, self.shuffle, Repeat::All, self.ticket.wrapping_add(self.at.to_bits() as u64)) {
             self.skip(to as isize - self.song as isize);
         }
@@ -1518,7 +1515,7 @@ impl App {
             self.skip(to as isize - self.song as isize);
             return;
         }
-        let len = self.names().len();
+        let len = self.tracks.len();
         match pick_next_index(self.song, len, self.shuffle, self.repeat, self.ticket.wrapping_add(17)) {
             Some(to) => self.skip(to as isize - self.song as isize),
             None => {
@@ -1558,7 +1555,7 @@ impl App {
         {
             rymplayer::talk_place::note(&t.video_id, self.at, length);
         }
-        let names = self.names();
+        let Some(next_song) = song_after(self.song, by, self.tracks.len()) else { return };
         // The song being left: how much of it was heard (all of it when it ended by itself).
         let left = if self.counted { from } else { None };
         let left = left.map(|t| (t, if self.ended_naturally { length } else { self.at }, length));
@@ -1567,7 +1564,7 @@ impl App {
         if manual && self.playing {
             self.phone.played_here();
         }
-        self.song = (self.song as isize + by).rem_euclid(names.len() as isize) as usize;
+        self.song = next_song;
         self.counted = false;
         self.ticket += 1;
         self.at = 0.0;
@@ -1594,8 +1591,9 @@ impl App {
             self.panel_lyric_hand = None;
             self.show(PANEL);
         }
+        let now = self.now_parts();
         let (Some(g), Some(fonts)) = (&self.gpu, &mut self.fonts) else { return };
-        let (px, w, h) = now_playing(fonts, &names, self.song, g.now.width() as f32 / 420.0);
+        let (px, w, h) = now_playing(fonts, &now, g.now.width() as f32 / 420.0);
         // shortcut: the classic bar's name keeps the size the window started with, until restart
         // (its picture can't grow; more would be a validation panic, as after moving to a sharper screen).
         g.queue.write_texture(
@@ -1640,8 +1638,6 @@ impl App {
     fn list_len(&self) -> usize {
         if !self.playlists.is_empty() {
             self.playlists.len()
-        } else if self.tracks.is_empty() {
-            SONGS.len()
         } else {
             self.tracks.len()
         }
@@ -2434,11 +2430,6 @@ impl App {
                     }
                 }
                 9 => {
-                    if let Some(t) = self.tracks.get(self.song)
-            && self.at > 5.0
-        {
-            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
-        }
         let names = self.names();
                     if let Some(name) = names.get(row) {
                         ui::copy_text(name);
@@ -2558,14 +2549,7 @@ impl App {
         ui.picture([card[0] + 10.0 * k, card[1] + 10.0 * k, pic_s, pic_s], 12.0 * k, [COVER as f32; 2]);
         let tx = card[0] + pic_s + 22.0 * k;
         let tw = (card[0] + card[2] - tx - 78.0 * k).max(60.0 * k);
-        if let Some(t) = self.tracks.get(self.song)
-            && self.at > 5.0
-        {
-            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
-        }
-        let names = self.names();
-        let now = &names[self.song % names.len()];
-        let (artist, title) = now.split_once(" · ").unwrap_or(("", now));
+        let (artist, title) = &self.now_parts();
         ui.text(fonts, title, tx, card[1] + 12.0 * k, 16.0, [1.0; 4], tw);
         ui.text(fonts, artist, tx, card[1] + 36.0 * k, 13.0, [1.0, 1.0, 1.0, 0.68], tw);
         if ui.button(fonts, [card[0] + card[2] - 38.0 * k, card[1] + 8.0 * k, 30.0 * k, 28.0 * k], "↗") {
@@ -2624,6 +2608,9 @@ impl App {
 
     /// The Home page (expressive): the week's listening, then rows of cards, as RyM keeps them.
     fn home_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, k: f32) {
+        if self.first_run() {
+            return self.welcome_page(ui, fonts, k);
+        }
         // Expressive uses the cover's Material colours; liquid glass draws white on clear glass.
         let glass = self.style != EXPRESSIVE;
         let mut r = self.roles().unwrap_or_else(|| rymplayer::material::scheme(u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]), true));
@@ -2818,6 +2805,9 @@ impl App {
 
     /// Card `ci` of row `ri` was pressed (by the mouse or by a screen reader).
     fn home_click(&mut self, ri: usize, ci: usize) {
+        if self.first_run() {
+            return self.welcome_pick(ci);
+        }
         let (rows, shown) = self.home_rows();
         let Some(row) = rows.get(ri) else { return };
         match row.kind {
@@ -2938,12 +2928,12 @@ impl App {
             }
             return;
         }
-        if let Some(t) = self.tracks.get(self.song)
-            && self.at > 5.0
-        {
-            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
-        }
         let names = self.names();
+        if names.is_empty() {
+            let hint = self.tr("ماكو أغاني هنا بعد. اكتب اسم أغنية أو فنان فوك واضغط Enter.", "No songs here yet. Type a song or an artist above and press Enter.");
+            ui.text(fonts, hint, base_x + 16.0 * k, LIST_TOP * k + 16.0 * k, 18.0, [1.0, 1.0, 1.0, 0.65], self.page_rect[2] - base_x - 32.0 * k);
+            return;
+        }
         let hover = self.row_at(k);
         if let Some(t) = hover.and_then(|i| self.tracks.get(i)) {
             self.under = Some(t.video_id.clone());
@@ -3060,16 +3050,7 @@ impl App {
 
     /// The song's name big, and its lyrics around the line sung now.
     fn playing_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sw: f32, sh: f32, k: f32) {
-        if let Some(t) = self.tracks.get(self.song)
-            && self.at > 5.0
-        {
-            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
-        }
-        let names = self.names();
-        let (title, artist) = match names[self.song % names.len()].split_once(" · ") {
-            Some((a, t)) => (t.to_string(), a.to_string()),
-            None => (names[self.song % names.len()].clone(), String::new()),
-        };
+        let (artist, title) = self.now_parts();
         let centred = |ui: &mut ui::Ui, fonts: &mut FontSystem, text: &str, y: f32, size: f32, a: f32| {
             let w = ui.measure(fonts, text, size)[0];
             ui.text(fonts, text, ((sw - w) / 2.0).max(16.0 * k), y, size, [1.0, 1.0, 1.0, a], sw - 32.0 * k);
@@ -3190,11 +3171,6 @@ impl App {
 
     /// The songs queued to play next; each can be taken out.
     fn queue_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, k: f32) {
-        if let Some(t) = self.tracks.get(self.song)
-            && self.at > 5.0
-        {
-            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
-        }
         let names = self.names();
         let ar = self.config.arabic;
         if self.queue.is_empty() {
@@ -3302,14 +3278,7 @@ impl App {
         let bar = [gap, sh - bar_h - gap, sw - 2.0 * gap, bar_h];
         ui.rect(bar, 28.0 * k, rgba(r.surface_container_high, 1.0));
         ui.claim(bar);
-        if let Some(t) = self.tracks.get(self.song)
-            && self.at > 5.0
-        {
-            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
-        }
-        let names = self.names();
-        let now = &names[self.song % names.len()];
-        let (artist, title) = now.split_once(" · ").unwrap_or(("", now));
+        let (artist, title) = &self.now_parts();
         let tw = bar[2] * 0.3;
         let pic = [COVER as f32; 2];
         ui.picture([bar[0] + 14.0 * k, bar[1] + 14.0 * k, 56.0 * k, 56.0 * k], 14.0 * k, pic);
@@ -3413,408 +3382,6 @@ impl App {
         self.light_mode && !self.song_color && !cap_live && self.style == 0
     }
 
-    /// Full settings: account sign-in, audio speed/EQ/reverb, and glass/style look.
-    fn settings_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sw: f32, sh: f32, k: f32) {
-        let x = 64.0 * k;
-        let max_x = (sw - self.content_off[0] - 32.0 * k).min(680.0 * k).max(x + 240.0 * k);
-        let ar = self.config.arabic;
-        let max_s = (self.settings_h - (sh - LIST_TOP * k)).max(0.0);
-        self.settings_scroll_to = self.settings_scroll_to.clamp(0.0, max_s);
-        self.settings_scroll = self.settings_scroll.clamp(0.0, max_s);
-        let mut y = LIST_TOP * k + 8.0 * k - self.settings_scroll;
-
-        // 0. Language toggle (Arabic / English, synced with RyM Config).
-        let lang_lbl = if ar { "اللغة: العربية (اضغط للإنكليزية)" } else { "Language: English (click for Arabic)" };
-        let lw = ui.measure(fonts, lang_lbl, 15.0)[0] + 28.0 * k;
-        ui.rect([x, y, lw, 34.0 * k], self.round(34.0 * k), self.picked(0.18));
-        if ui.button(fonts, [x, y, lw, 34.0 * k], lang_lbl) {
-            self.toggle_language();
-        }
-        y += 48.0 * k;
-
-        // 1. Account / Sign-in section.
-        ui.text(fonts, if ar { "الحساب (YouTube Music)" } else { "Account (YouTube Music)" }, x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
-        y += 34.0 * k;
-        let signed_in = rymplayer::secret::has_cookie();
-        let status_txt = if self.signing_in {
-            if ar { "جاي يسجّل دخول…" } else { "Signing in…" }
-        } else if signed_in {
-            if ar { "مسجّل دخول ✓ (الرئيسية وقوائمي والإعجابات شغالة)" } else { "Signed in ✓ (Home, Playlists & Likes active)" }
-        } else {
-            if ar { "وضع الضيف (سجّل دخول حتى تفتح الرئيسية وقوائمك)" } else { "Guest mode (sign in for Home & Playlists)" }
-        };
-        ui.text(fonts, status_txt, x, y, 15.0, [1.0, 1.0, 1.0, 0.7], f32::MAX);
-        y += 30.0 * k;
-        if signed_in {
-            if ui.button(fonts, [x, y, 150.0 * k, 34.0 * k], if ar { "تسجيل الخروج" } else { "Sign out" }) {
-                rymplayer::secret::forget_cookie();
-                let msg = self.tr("تم تسجيل الخروج", "Signed out").to_string();
-                self.toast(msg);
-            }
-        } else if ui.button(fonts, [x, y, 230.0 * k, 34.0 * k], if ar { "تسجيل الدخول بيوتيوب ميوزك" } else { "Sign in to YouTube Music" }) {
-            self.start_sign_in();
-        }
-        // Discord RPC, Auto-Radio, Desktop Glass toggles + Last.fm status.
-        y += 46.0 * k;
-        let mut tx = x;
-        let fps_lbl = match (self.fps_limit, ar) {
-            (0, true) => "الفريمات: تلقائي".to_string(),
-            (0, false) => "Frames: Auto".to_string(),
-            (n, true) => format!("الفريمات: {n} بالثانية"),
-            (n, false) => format!("Frames: {n} fps"),
-        };
-        let toggles = [
-            (if self.config.discord { if ar { "Discord RPC: شغال" } else { "Discord RPC: On" } } else if ar { "Discord RPC: طافي" } else { "Discord RPC: Off" }, self.config.discord, 0u8),
-            (if self.auto_radio { if ar { "راديو تلقائي: شغال" } else { "Auto-Radio: On" } } else if ar { "راديو تلقائي: طافي" } else { "Auto-Radio: Off" }, self.auto_radio, 1u8),
-            (if self.desktop_glass { if ar { "زجاج على سطح المكتب: شغال" } else { "Desktop Glass: On" } } else if ar { "زجاج على سطح المكتب: طافي" } else { "Desktop Glass: Off" }, self.desktop_glass, 2u8),
-            (if self.song_color { if ar { "لون الأغنية بالخلفية: شغال" } else { "Song colour: On" } } else if ar { "لون الأغنية بالخلفية: طافي" } else { "Song colour: Off" }, self.song_color, 4u8),
-            (if self.light_mode { if ar { "وضع النهار: شغال" } else { "Light Mode: On" } } else if ar { "وضع النهار: طافي" } else { "Light Mode: Off" }, self.light_mode, 5u8),
-            (if self.rain_on { if ar { "مطر على الزجاج: شغال" } else { "Rain on glass: On" } } else if ar { "مطر على الزجاج: طافي" } else { "Rain on glass: Off" }, self.rain_on, 6u8),
-            (if self.desktop_capture { if ar { "انكسار سطح المكتب: شغال" } else { "Desktop Refraction: On" } } else if ar { "انكسار سطح المكتب: طافي" } else { "Desktop Refraction: Off" }, self.desktop_capture, 3u8),
-            (&fps_lbl, self.fps_limit > 0, 7u8),
-        ];
-        for (lbl, on, code) in toggles {
-            let w = ui.measure(fonts, lbl, 14.0)[0] + 24.0 * k;
-            if tx > x && tx + w > max_x {
-                tx = x;
-                y += 40.0 * k;
-            }
-            let r = [tx, y, w, 32.0 * k];
-            if on {
-                ui.rect(r, self.round(r[3]), self.picked(0.22));
-            }
-            if ui.button(fonts, r, lbl) {
-                match code {
-                    0 => {
-                        self.config.discord = !self.config.discord;
-                        self.save_config();
-                        if !self.config.discord {
-                            rymplayer::discord::show(&self.config.discord_app_id, rymplayer::discord::Show::Off);
-                        } else {
-                            self.media_told = None;
-                        }
-                    }
-                    1 => self.auto_radio = !self.auto_radio,
-                    2 => {
-                        self.desktop_glass = !self.desktop_glass;
-                        if let Some(tb) = &self.taskbar {
-                            tb.set_backdrop(self.desktop_glass);
-                        }
-                        self.save_theme();
-                    }
-                    3 => {
-                        self.desktop_capture = !self.desktop_capture;
-                        if self.desktop_capture {
-                            // The window has to be left out of the picture it looks at.
-                            let msg = if ar { "النافذة تختفي من تصوير ويندوز وهذا شغال — اضغط F12 للسكرين شوت 📸" } else { "Hidden from OS capture while on — press F12 for screenshot 📸" };
-                            self.status = Some((msg.to_string(), Instant::now()));
-                        }
-                        self.save_theme();
-                    }
-                    4 => {
-                        self.song_color = !self.song_color;
-                        self.save_theme();
-                    }
-                    5 => {
-                        self.light_mode = !self.light_mode;
-                        if self.light_mode && (self.song_color || self.desktop_capture) {
-                            let msg = if ar { "وضع النهار يشتغل من تطفي لون الأغنية والريفلكشن" } else { "Light Mode applies when Song colour & Reflections are off" };
-                            self.status = Some((msg.to_string(), Instant::now()));
-                        }
-                        self.save_theme();
-                    }
-                    6 => {
-                        self.rain_on = !self.rain_on;
-                        self.save_theme();
-                    }
-                    7 => {
-                        let hz = (1.0 / self.gap.as_secs_f32()).round() as u32;
-                        self.fps_limit = next_choice(self.fps_limit as f32, &fps_choices(hz)) as u32;
-                        self.save_theme();
-                    }
-                    _ => {}
-                }
-            }
-            tx += w + 8.0 * k;
-        }
-        // Row 2 of toggles: Romaji lyrics, Mini-Player widget, and Sleep Timer.
-        y += 42.0 * k;
-        let mut rx = x;
-        let rom_lbl = if self.config.romaji { if ar { "روماجي للياباني: شغال" } else { "Romaji: On" } } else if ar { "روماجي للياباني: طافي" } else { "Romaji: Off" };
-        let rw = ui.measure(fonts, rom_lbl, 14.0)[0] + 24.0 * k;
-        if self.config.romaji {
-            ui.rect([rx, y, rw, 32.0 * k], self.round(32.0 * k), self.picked(0.22));
-        }
-        if ui.button(fonts, [rx, y, rw, 32.0 * k], rom_lbl) {
-            self.config.romaji = !self.config.romaji;
-            self.save_config();
-        }
-        rx += rw + 8.0 * k;
-        let mini_lbl = if ar { "وضع الودجت المصغّر (Ctrl+M)" } else { "Mini-Player (Ctrl+M)" };
-        let mw = ui.measure(fonts, mini_lbl, 14.0)[0] + 24.0 * k;
-        if ui.button(fonts, [rx, y, mw, 32.0 * k], mini_lbl) {
-            self.toggle_mini_mode();
-        }
-        rx += mw + 8.0 * k;
-        let kar_lbl = if self.config.vocals_off { if ar { "كاريوكي (إزالة الصوت): شغال 🎤" } else { "Karaoke (Vocals Off): On 🎤" } } else if ar { "كاريوكي (إزالة الصوت): طافي" } else { "Karaoke: Off" };
-        let kw = ui.measure(fonts, kar_lbl, 14.0)[0] + 24.0 * k;
-        if self.config.vocals_off {
-            ui.rect([rx, y, kw, 32.0 * k], self.round(32.0 * k), self.picked(0.22));
-        }
-        if ui.button(fonts, [rx, y, kw, 32.0 * k], kar_lbl) {
-            self.toggle_karaoke();
-        }
-        y = self.ai_section(ui, fonts, x, y + 48.0 * k, max_x, k);
-        let sleep_lbl = match self.sleep_until {
-            Some(until) => {
-                let rem = until.saturating_duration_since(Instant::now()).as_secs();
-                if ar { format!("مؤقت النوم: باقي {}:{:02}", rem / 60, rem % 60) } else { format!("Sleep Timer: {}:{:02} left", rem / 60, rem % 60) }
-            }
-            None => if ar { "مؤقت النوم: طافي".to_string() } else { "Sleep Timer: Off".to_string() },
-        };
-        ui.text(fonts, &sleep_lbl, x, y + 6.0 * k, 15.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
-        let mut sx = x + 190.0 * k;
-        for (lbl, mins) in [(if ar { "طافي" } else { "Off" }, 0u64), (if ar { "15د" } else { "15m" }, 15), (if ar { "30د" } else { "30m" }, 30), (if ar { "60د" } else { "60m" }, 60)] {
-            let w = ui.measure(fonts, lbl, 14.0)[0] + 20.0 * k;
-            if ui.button(fonts, [sx, y, w, 30.0 * k], lbl) {
-                self.sleep_until = (mins > 0).then(|| Instant::now() + std::time::Duration::from_secs(mins * 60));
-                let msg = if mins > 0 {
-                    if ar { format!("مؤقت النوم: {mins} دقيقة") } else { format!("Sleep timer: {mins} min") }
-                } else if ar { "انطفى مؤقت النوم".into() } else { "Sleep timer off".into() };
-                self.toast(msg);
-            }
-            sx += w + 8.0 * k;
-        }
-        if !self.config.lastfm_session.is_empty() {
-            y += 40.0 * k;
-            let lfm = if ar { format!("Last.fm متصل ✓ (@{})", self.config.lastfm_user) } else { format!("Last.fm connected ✓ (@{})", self.config.lastfm_user) };
-            ui.text(fonts, &lfm, x, y, 14.0, [1.0, 1.0, 1.0, 0.7], f32::MAX);
-        }
-        y += 48.0 * k;
-
-        // 2. Audio settings: Speed, Modes, EQ presets, Reverb (synced live with RyM Config).
-        ui.text(fonts, if ar { "الصوت والمعادل (EQ)" } else { "Audio & Equalizer (EQ)" }, x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
-        y += 34.0 * k;
-        let mut mx = x;
-        for (name, spd, pitch, rev) in rymplayer::fx::MODES {
-            let w = ui.measure(fonts, name, 14.0)[0] + 24.0 * k;
-            let active = (self.config.speed - spd).abs() < 0.02 && (self.config.reverb - rev).abs() < 0.05;
-            if active {
-                ui.rect([mx, y, w, 32.0 * k], self.round(32.0 * k), self.picked(0.2));
-            }
-            if ui.button(fonts, [mx, y, w, 32.0 * k], name) {
-                self.config.speed = spd;
-                self.config.pitch = pitch;
-                self.config.reverb = rev;
-                self.apply_speed();
-                rymplayer::fx::set(self.config.fx());
-                self.save_config();
-            }
-            mx += w + 8.0 * k;
-        }
-        y += 44.0 * k;
-        let speed = self.speed_now();
-        let speed_lbl = if ar { format!("السرعة  {speed:.2}x") } else { format!("Speed  {speed:.2}x") };
-        ui.text(fonts, &speed_lbl, x, y, 16.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
-        let mut sv = ((speed - 0.5) / 1.5).clamp(0.0, 1.0);
-        if ui.slider(SPEED_SLIDER, [x, y + 26.0 * k, 360.0 * k, 26.0 * k], &mut sv) {
-            self.set_speed_now(0.5 + sv * 1.5);
-            self.config_moved = true;
-        }
-        y += 64.0 * k;
-
-        let mut ex = x;
-        for (i, (name, _)) in rymplayer::fx::PRESETS.iter().enumerate() {
-            let w = ui.measure(fonts, name, 14.0)[0] + 24.0 * k;
-            if self.config.eq_preset == i {
-                ui.rect([ex, y, w, 32.0 * k], self.round(32.0 * k), self.picked(0.2));
-            }
-            if ui.button(fonts, [ex, y, w, 32.0 * k], name) {
-                self.config.eq_preset = i;
-                rymplayer::fx::set(self.config.fx());
-                self.save_config();
-            }
-            ex += w + 8.0 * k;
-        }
-        y += 44.0 * k;
-        if self.config.eq_preset == 5 {
-            for (bi, &hz) in rymplayer::fx::BANDS.iter().enumerate() {
-                let hz_lbl = if hz >= 1000.0 { format!("{:.1}kHz", hz / 1000.0) } else { format!("{hz:.0}Hz") };
-                let db = self.config.eq_custom[bi];
-                let lbl = format!("EQ {hz_lbl}  {db:+.1} dB");
-                ui.text(fonts, &lbl, x, y, 14.0, [1.0, 1.0, 1.0, 0.78], 180.0 * k);
-                let mut v = ((db + 12.0) / 24.0).clamp(0.0, 1.0);
-                if ui.slider(EQ_SLIDER_BASE + bi as u64, [x + 184.0 * k, y, 220.0 * k, 24.0 * k], &mut v) {
-                    self.config.eq_custom[bi] = v * 24.0 - 12.0;
-                    rymplayer::fx::set(self.config.fx());
-                    self.config_moved = true;
-                }
-                y += 32.0 * k;
-            }
-            y += 10.0 * k;
-        }
-        let rev_lbl = if ar { format!("الصدى (Reverb)  {:.0}%", self.config.reverb * 100.0) } else { format!("Reverb  {:.0}%", self.config.reverb * 100.0) };
-        ui.text(fonts, &rev_lbl, x, y, 16.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
-        let mut rv = self.config.reverb.clamp(0.0, 1.0);
-        if ui.slider(REVERB_SLIDER, [x, y + 26.0 * k, 360.0 * k, 26.0 * k], &mut rv) {
-            self.config.reverb = rv;
-            rymplayer::fx::set(self.config.fx());
-            self.config_moved = true;
-        }
-        y += 68.0 * k;
-
-        // 3. Playback and downloads: the switches of RyM's Settings that the engine honours.
-        ui.text(fonts, if ar { "التشغيل والتنزيل" } else { "Playback & downloads" }, x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
-        y += 36.0 * k;
-        let on_off = |on: bool| match (ar, on) {
-            (true, true) => "شغال",
-            (true, false) => "طافي",
-            (false, true) => "On",
-            (false, false) => "Off",
-        };
-        let rows = [
-            (if ar { "صوت متساوي (Even loudness)" } else { "Even loudness" }, on_off(self.config.normalize).to_string(), self.config.normalize),
-            (if ar { "تخطي الصمت" } else { "Skip silence" }, on_off(self.config.skip_silence).to_string(), self.config.skip_silence),
-            (if ar { "تفضيل FLAC (lossless)" } else { "Prefer lossless (FLAC)" }, on_off(self.config.prefer_lossless).to_string(), self.config.prefer_lossless),
-            (if ar { "تنزيل بأفضل جودة" } else { "Best download quality" }, on_off(self.config.download_best).to_string(), self.config.download_best),
-            (if ar { "الأسهم تقفز" } else { "Arrow keys skip" }, format!("{} {}", self.config.seek_step, if ar { "ث" } else { "s" }), false),
-            (if ar { "الصوت لحد" } else { "Volume up to" }, format!("{}%", (self.vol_max() * 100.0).round()), self.vol_max() > 1.0),
-            (if ar { "اتصالات التنزيل" } else { "Download connections" }, self.config.download_connections.to_string(), false),
-            (if ar { "الأغاني المحفوظة للتشغيل" } else { "Played songs kept on this PC" }, format!("{} ({})", if ar { "امسحها" } else { "Clear" }, rymplayer::stream::size_text(self.cache_bytes)), false),
-            (if ar { "محرك JavaScript" } else { "JavaScript engine" }, js_engine(ar, self.config.js_node, rymplayer::ytjs::last_run()), self.config.js_node),
-        ];
-        for (i, (label, value, on)) in rows.iter().enumerate() {
-            ui.text(fonts, label, x, y + 6.0 * k, 15.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
-            let r = [x + 320.0 * k, y, (ui.measure(fonts, value, 14.0)[0] + 28.0 * k).max(90.0 * k), 32.0 * k];
-            if *on {
-                ui.rect(r, self.round(r[3]), self.picked(0.22));
-            }
-            if ui.button(fonts, r, value) {
-                self.change_playback_setting(i);
-            }
-            y += 42.0 * k;
-        }
-        // The alarm: on or off, then its time by hours and by fives of minutes.
-        ui.text(fonts, if ar { "المنبّه (والبرنامج مفتوح)" } else { "Alarm (while open)" }, x, y + 6.0 * k, 15.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
-        let on = self.config.alarm_on;
-        let mut lx = x + 320.0 * k;
-        let r = [lx, y, 90.0 * k, 32.0 * k];
-        if on {
-            ui.rect(r, self.round(r[3]), self.picked(0.22));
-        }
-        if ui.button(fonts, r, on_off(on)) {
-            self.config.alarm_on = !on;
-            self.config.alarm_rang = alarm::rang_when_set(chrono::Local::now().naive_local(), &self.config.alarm_time);
-            self.save_config();
-        }
-        lx += 98.0 * k;
-        ui.text(fonts, &self.config.alarm_time.clone(), lx, y + 6.0 * k, 16.0, [1.0; 4], f32::MAX);
-        lx += 58.0 * k;
-        let steps = [(if ar { "−س" } else { "−h" }, -60), (if ar { "+س" } else { "+h" }, 60), (if ar { "−د" } else { "−m" }, -5), (if ar { "+د" } else { "+m" }, 5)];
-        for (label, by) in steps {
-            if ui.button(fonts, [lx, y, 40.0 * k, 32.0 * k], label) {
-                self.config.alarm_time = alarm::shift_time(&self.config.alarm_time, by);
-                self.config.alarm_rang = alarm::rang_when_set(chrono::Local::now().naive_local(), &self.config.alarm_time);
-                self.save_config();
-            }
-            lx += 46.0 * k;
-        }
-        y += 66.0 * k;
-
-        // Extra core RyM toggles: Smart Automix, Crossfade, SponsorBlock, Liquid Aurora.
-        let mut ax = x;
-        let cf_lbl = if self.config.crossfade == 0 {
-            if ar { "Crossfade: طافي".to_string() } else { "Crossfade: Off".to_string() }
-        } else {
-            format!("Crossfade: {}s", self.config.crossfade)
-        };
-        let extra_toggles: [(&str, bool, u8); 4] = [
-            (if self.config.automix { if ar { "Automix DJ: شغال" } else { "Automix DJ: On" } } else if ar { "Automix DJ: طافي" } else { "Automix DJ: Off" }, self.config.automix, 0),
-            (&cf_lbl, self.config.crossfade > 0, 1),
-            (if self.config.sponsorblock { if ar { "SponsorBlock: شغال" } else { "SponsorBlock: On" } } else if ar { "SponsorBlock: طافي" } else { "SponsorBlock: Off" }, self.config.sponsorblock, 2),
-            (if self.config.aurora { if ar { "Liquid Aurora: شغال ✨" } else { "Liquid Aurora: On ✨" } } else if ar { "Liquid Aurora: طافي" } else { "Liquid Aurora: Off" }, self.config.aurora, 3),
-        ];
-        for (lbl, on, code) in extra_toggles {
-            let w = ui.measure(fonts, lbl, 14.0)[0] + 22.0 * k;
-            let r = [ax, y, w, 32.0 * k];
-            if on {
-                ui.rect(r, self.round(r[3]), self.picked(0.22));
-            }
-            if ui.button(fonts, r, lbl) {
-                match code {
-                    0 => self.config.automix = !self.config.automix,
-                    1 => self.config.crossfade = next_choice(self.config.crossfade as f32, &[0.0, 3.0, 6.0, 9.0]) as u8,
-                    2 => self.config.sponsorblock = !self.config.sponsorblock,
-                    3 => self.config.aurora = !self.config.aurora,
-                    _ => {}
-                }
-                self.save_config();
-            }
-            ax += w + 8.0 * k;
-        }
-        y += 46.0 * k;
-
-        // 4. Visual style & glass settings.
-        ui.text(fonts, if ar { "الستايل والزجاج" } else { "Style & Glass" }, x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
-        y += 36.0 * k;
-        let mut bx = x;
-        for (i, name) in STYLES.iter().enumerate() {
-            let w = ui.measure(fonts, name, 15.0)[0] + 28.0 * k;
-            if self.style == i {
-                ui.rect([bx, y, w, 34.0 * k], self.round(34.0 * k), self.picked(0.2));
-            }
-            if ui.button(fonts, [bx, y, w, 34.0 * k], name) {
-                self.set_style(i);
-            }
-            bx += w + 10.0 * k;
-        }
-        y += 56.0 * k;
-        let rows: [(&str, u64, f32, f32); 3] = [
-            (if ar { "البلر" } else { "Blur" }, 10, self.blur, 40.0),
-            (if ar { "الانكسار" } else { "Refraction" }, 11, self.bend, 120.0),
-            (if ar { "تشتيت الألوان" } else { "Dispersion" }, 12, self.disp, 0.5),
-        ];
-        for (label, id, value, max) in rows {
-            let shown = if max < 1.0 { format!("{label}  {value:.2}") } else { format!("{label}  {value:.0}") };
-            ui.text(fonts, &shown, x, y, 16.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
-            let mut v = value / max;
-            if ui.slider(id, [x, y + 26.0 * k, 360.0 * k, 26.0 * k], &mut v) {
-                match id {
-                    10 => self.blur = v * max,
-                    11 => self.bend = v * max,
-                    _ => self.disp = v * max,
-                }
-                self.theme_moved = true;
-                self.title();
-            }
-            y += 66.0 * k;
-        }
-        if self.rain_on {
-            let drops = (self.rain_amount * RAIN_RATE).round();
-            let shown = if ar { format!("كمية المطر  {drops} قطرة بالثانية") } else { format!("Rain  {drops} drops a second") };
-            ui.text(fonts, &shown, x, y, 16.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
-            if ui.slider(RAIN_SLIDER, [x, y + 26.0 * k, 360.0 * k, 26.0 * k], &mut self.rain_amount) {
-                self.theme_moved = true;
-            }
-            y += 66.0 * k;
-        }
-        let reset_lbl = if ar { "رجّع الزجاج للافتراضي" } else { "Reset glass" };
-        let rw = ui.measure(fonts, reset_lbl, 14.0)[0] + 24.0 * k;
-        if ui.button(fonts, [x, y, rw, 32.0 * k], reset_lbl) {
-            (self.blur, self.bend, self.disp) = (BLUR0, BEND0, DISP0);
-            self.save_theme();
-            self.title();
-        }
-        y += 44.0 * k;
-        y = self.extras_section(ui, fonts, x, y, max_x, k);
-        let foot_note = if ar { "إعدادات الصوت تنحفظ بـ RyM، والزجاج بملف engine-theme.toml" } else { "Audio saves to RyM config; glass saves to engine-theme.toml" };
-        ui.text(fonts, foot_note, x, y, 14.0, [1.0, 1.0, 1.0, 0.5], f32::MAX);
-        y += 26.0 * k;
-        let version = if self.update_note.is_empty() { format!("RyM {}", rymplayer::VERSION) } else { format!("RyM {} · {}", rymplayer::VERSION, self.update_note) };
-        ui.text(fonts, &version, x, y, 12.0, [1.0, 1.0, 1.0, 0.32], f32::MAX);
-        self.settings_h = y + 40.0 * k + self.settings_scroll - LIST_TOP * k;
-    }
-
     /// Takes the theme file's values; unknown keys and bad numbers are left alone.
     fn apply_theme(&mut self, text: &str) {
         for (key, value) in theme_values(text) {
@@ -3851,37 +3418,6 @@ impl App {
 
     /// Saves RyM's config with only the fields this window changed, laid over what is on disk
     /// now: RyM may have saved something else since this window last read it.
-    /// Row `i` of the "Playback & downloads" list was pressed: a switch flips, a choice goes to the next value.
-    fn change_playback_setting(&mut self, i: usize) {
-        match i {
-            0 => self.config.normalize = !self.config.normalize,
-            1 => self.config.skip_silence = !self.config.skip_silence,
-            2 => self.config.prefer_lossless = !self.config.prefer_lossless,
-            3 => self.config.download_best = !self.config.download_best,
-            8 => self.config.js_node ^= true,
-            4 => self.config.seek_step = next_choice(self.config.seek_step as f32, &[5.0, 10.0, 15.0, 30.0]) as u32,
-            6 => self.config.download_connections = next_choice(self.config.download_connections as f32, &[1.0, 2.0, 4.0, 8.0, 16.0]) as u8,
-            7 => {
-                let keep = self.tracks.get(self.song).map(|t| t.video_id.clone()).unwrap_or_default();
-                self.ask(async move {
-                    let done = tokio::task::spawn_blocking(move || (rymplayer::stream::clear_cache(&keep), rymplayer::stream::cache_size()));
-                    let (freed, left) = done.await.unwrap_or_default();
-                    Got::Cache(left, Some(freed))
-                });
-                return;
-            }
-            _ => {
-                self.config.volume_max = next_choice(self.vol_max(), &[1.0, 1.5, 2.0, 3.0]);
-                let vmax = self.vol_max();
-                if let Some(a) = &self.audio {
-                    a.set_volume(a.volume().min(vmax));
-                }
-            }
-        }
-        rymplayer::fx::set(self.config.fx());
-        self.save_config();
-    }
-
     fn save_config(&mut self) {
         use rymplayer::config::Config;
         let json = |c: &Config| serde_json::to_value(c).unwrap_or_default();
@@ -4017,6 +3553,10 @@ impl App {
 
     /// Play or pause.
     fn toggle(&mut self) {
+        if self.tracks.is_empty() {
+            self.toast(self.tr("دوّر على أغنية أول", "Find a song first"));
+            return;
+        }
         self.tick_listened();
         self.playing = !self.playing;
         self.listen_at = Instant::now();
@@ -4204,11 +3744,6 @@ impl App {
 
     /// Builds the AccessKit accessibility tree for screen readers (called only when active).
     fn a11y_tree(&self) -> accesskit::TreeUpdate {
-        if let Some(t) = self.tracks.get(self.song)
-            && self.at > 5.0
-        {
-            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
-        }
         let names = self.names();
         let now_song = names.get(self.song % names.len().max(1)).map_or("", String::as_str);
         let lyric = self.line.and_then(|i| self.lyrics.get(i)).map_or("", |(_, l)| l.as_str());
@@ -4718,13 +4253,7 @@ impl ApplicationHandler<UserEvent> for App {
         let mut fonts = FontSystem::new_with_locale_and_db("ar".into(), db);
         let (pw, ph) = self.picture.dimensions();
         let (txt, tw, th) = text_picture(&mut fonts, PANEL, self.rect[2] - 56.0, 26.0 * scale, 38.0 * scale, None, true);
-        if let Some(t) = self.tracks.get(self.song)
-            && self.at > 5.0
-        {
-            rymplayer::talk_place::note(&t.video_id, self.at, self.length());
-        }
-        let names = self.names();
-        let (now, nw, nh) = now_playing(&mut fonts, &names, self.song, scale);
+        let (now, nw, nh) = now_playing(&mut fonts, &self.now_parts(), scale);
         let pictures = [
             tex(pw, ph, wgpu::TextureFormat::Rgba8UnormSrgb, &self.picture),
             tex(tw, th, wgpu::TextureFormat::Rgba8Unorm, &txt),
@@ -4962,7 +4491,7 @@ impl ApplicationHandler<UserEvent> for App {
         let unseen = self.unseen();
         if unseen {
             // shortcut: the demo list's own clock stands still meanwhile (there is no sound to keep up with).
-            self.advance(0.0);
+            self.advance();
             self.due = None;
         }
         // A song the pointer rests on gets its link now, so a click starts it sooner.
@@ -5162,8 +4691,8 @@ impl App {
     fn sync_capture(&mut self) {}
 
     /// Answers from the background, the playing song and what follows it: everything that must
-    /// go on whether or not the window is drawn. `real` is the time since the last frame.
-    fn advance(&mut self, real: f32) {
+    /// go on whether or not the window is drawn.
+    fn advance(&mut self) {
         while let Ok(got) = self.rx.try_recv() {
             let Some(got) = accounts::current(got, self.account) else { continue };
             match got {
@@ -5443,6 +4972,12 @@ impl App {
             Some(a) if a.is_loaded() && !self.loading => {
                 a.tick();
                 self.at = a.position();
+                // The place in a long talk (kept every 10 s at most).
+                if self.at > 5.0
+                    && let Some(t) = self.tracks.get(self.song)
+                {
+                    rymplayer::talk_place::note(&t.video_id, self.at, a.duration().unwrap_or(0.0));
+                }
                 if self.playing
                     && self.config.sponsorblock
                     && let Some(to) = rymplayer::sponsorblock::skip_to(&self.skip_segments, self.at)
@@ -5461,12 +4996,6 @@ impl App {
                     self.advance_on_end();
                 } else if self.playing && self.session_at.elapsed().as_secs() >= 20 {
                     self.save_session();
-                }
-            }
-            _ if self.playing && self.tracks.is_empty() => {
-                self.at += real;
-                if self.at >= SONG_SECS {
-                    self.advance_on_end();
                 }
             }
             // While the next song opens the player still holds the one before: only its fade moves.
@@ -5510,7 +5039,7 @@ impl App {
         let dt = real.min(1.0 / 30.0);
         self.last = Instant::now();
         self.slot = pace(self.slot, t0, gap);
-        self.advance(real);
+        self.advance();
         if let Some(g) = &mut self.gpu
             && (g.force_fit || [g.config.width, g.config.height] != g.desired)
         {
@@ -5813,6 +5342,20 @@ fn pick_next_index(song: usize, len: usize, shuffle: bool, repeat: Repeat, seed:
     }
 }
 
+/// The song `by` places from `song` in a list of `len`, round its ends; none in an empty list.
+fn song_after(song: usize, by: isize, len: usize) -> Option<usize> {
+    (len > 0).then(|| (song as isize + by).rem_euclid(len as isize) as usize)
+}
+
+/// What is behind the glass while no song has a cover: a quiet night sky.
+fn plain_picture() -> image::RgbaImage {
+    image::RgbaImage::from_fn(640, 400, |x, y| {
+        let t = (x + y) as f32 / 1040.0;
+        let mix = |a: f32, b: f32| (a + (b - a) * t) as u8;
+        image::Rgba([mix(46.0, 14.0), mix(36.0, 58.0), mix(92.0, 88.0), 255])
+    })
+}
+
 /// Replaces `tracks` with `list`, keeping the currently playing track (if any) in `tracks`
 /// and returning its index.
 fn keep_playing(tracks: &mut Vec<Track>, song: usize, list: Vec<Track>) -> usize {
@@ -5864,16 +5407,14 @@ fn main() {
     let cli_pic = std::env::args().nth(1);
     let picture = if let Some(path) = cli_pic {
         image::open(&path).map(|i| i.to_rgba8()).unwrap_or_else(|e| {
-            eprintln!("{path}: {e}; a made-up picture in its place");
-            image::RgbaImage::from_fn(1280, 800, |x, y| image::Rgba([(x / 5) as u8, (y / 4) as u8, ((x ^ y) % 256) as u8, 255]))
+            eprintln!("{path}: {e}; RyM's plain background in its place");
+            plain_picture()
         })
     } else if let Some(cached) = tracks.get(song0).and_then(|t| load_cached_cover(&t.video_id)) {
         cached
     } else {
         let path = r"C:\Windows\Web\Wallpaper\ThemeA\img20.jpg";
-        image::open(path).map(|i| i.to_rgba8()).unwrap_or_else(|_| {
-            image::RgbaImage::from_fn(1280, 800, |x, y| image::Rgba([(x / 5) as u8, (y / 4) as u8, ((x ^ y) % 256) as u8, 255]))
-        })
+        image::open(path).map(|i| i.to_rgba8()).unwrap_or_else(|_| plain_picture())
     };
     let audio = rymplayer::audio::Audio::new().map_err(|e| eprintln!("no sound: {e}")).ok();
     // RyM's own sound: its last volume, speed and EQ.
@@ -6032,6 +5573,7 @@ fn main() {
         sleep_until: None,
         cache_bytes: 0,
         settings_h: 0.0,
+        settings_tab: 0,
         taste_text: String::new(),
         taste_fix: String::new(),
         taste_busy: false,
@@ -6459,6 +6001,14 @@ mod tests {
         let song = |id: &str| rymplayer::api::Track { video_id: id.into(), title: String::new(), artist: String::new(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None };
         assert!(!super::has_video(&song("file:C:\\Music\\x&calc&.mp3")));
         assert!(super::has_video(&song("lYBUbBu4W08")));
+    }
+
+    #[test]
+    fn an_empty_list_has_no_next_song() {
+        use super::song_after;
+        assert_eq!(song_after(0, 1, 0), None);
+        assert_eq!(song_after(0, -1, 3), Some(2));
+        assert_eq!(song_after(2, 1, 3), Some(0));
     }
 
     #[test]

@@ -267,9 +267,7 @@ impl App {
             ui.fade = card_a;
             ui.rect(card, 14.0 * k, [0.0, 0.0, 0.0, 0.32]);
             ui.border(card, 14.0 * k, 1.0 * k, white(0.09));
-            let names = self.names();
-            let now = &names[self.song % names.len()];
-            let (artist, title) = now.split_once(" · ").unwrap_or(("", now));
+            let (artist, title) = &self.now_parts();
             self.cover_pop.step(0.0, dt);
             let base_cov = [card[0] + 6.0 * k, card[1] + (card[3] - 44.0 * k) / 2.0 - 2.0 * k, 44.0 * k, 44.0 * k];
             self.bar_cover_rect = base_cov;
@@ -517,9 +515,7 @@ impl App {
             self.now_expanded = false;
         }
 
-        let names = self.names();
-        let now = &names[self.song % names.len()];
-        let (artist, title) = now.split_once(" · ").unwrap_or(("", now));
+        let (artist, title) = &self.now_parts();
         let base_y = lay.pic_y + lay.side;
         let tw = ui.measure(fonts, title, 26.0)[0].min(cover_w);
         ui.text(fonts, title, cover_x + (cover_w - tw) / 2.0, base_y + 16.0 * k, 26.0, [1.0; 4], cover_w);
@@ -739,9 +735,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn pill_lyrics(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sw: f32, ah: f32, k: f32, dt: f32) {
         let ar = self.config.arabic;
-        let names = self.names();
-        let now_name = &names[self.song % names.len()];
-        let (artist, title) = now_name.split_once(" · ").unwrap_or(("", now_name));
+        let (artist, title) = &self.now_parts();
         let pos = self.at + self.lyrics_offset;
         let now = self.lyrics.iter().rposition(|(t, _)| *t <= pos);
         let target = now.map_or(0.0, |l| l as f32);

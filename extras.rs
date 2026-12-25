@@ -279,43 +279,8 @@ impl App {
         }
     }
 
-    /// Long talks' speed, the song finder, how many played songs to keep, Gapless and AutoEq.
-    fn playback_rows(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, mut y: f32, k: f32) -> f32 {
-        let talk = format!("{}: {}×", self.tr("سرعة السوالف الطويلة", "Long talks' speed"), self.config.talk_speed);
-        let engine = rymplayer::ytmusicapi::Engine::from_index(self.config.music_engine);
-        let finder = format!("{}: {}", self.tr("محرك البحث", "Song finder"), rymplayer::i18n::tr(engine.label()));
-        match button_row(ui, fonts, x, y, k, &[&talk, &finder]) {
-            Some(0) => {
-                self.config.talk_speed = next_choice(self.config.talk_speed, &rymplayer::talk_place::SPEEDS);
-                self.save_config();
-                self.apply_speed();
-            }
-            Some(1) => {
-                self.config.music_engine = (self.config.music_engine + 1) % 3;
-                self.save_config();
-            }
-            _ => {}
-        }
-        y += 40.0 * k;
-
-        let limit = self.config.cache_limit_gb;
-        let size = if limit == 0 { self.tr("بلا حد", "No limit").to_string() } else { format!("{limit} GB") };
-        let keep = format!("{}: {size}", self.tr("أقصى حجم للأغاني المحفوظة", "Keep played songs up to"));
-        let gapless = format!("{}: {}", self.tr("Gapless (من يكون Crossfade طافي)", "Gapless (with no crossfade)"), if self.config.gapless { self.tr("شغال", "On") } else { self.tr("طافي", "Off") });
-        match button_row(ui, fonts, x, y, k, &[&keep, &gapless]) {
-            Some(0) => {
-                // Only saved here: the cache is trimmed when the next song opens, not on each press.
-                self.config.cache_limit_gb = next_choice(limit as f32, &[0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0]) as u32;
-                self.save_config();
-            }
-            Some(1) => {
-                self.config.gapless = !self.config.gapless;
-                self.save_config();
-            }
-            _ => {}
-        }
-        y += 40.0 * k;
-
+    /// AutoEq: the headphones' name, and the button that finds their curve.
+    pub(super) fn autoeq_row(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, mut y: f32, k: f32) -> f32 {
         let mut label = self.tr("AutoEq: اسم سماعتك (مثل WH-1000XM4)، يبدّل المعادل المخصص", "AutoEq: your headphones (like WH-1000XM4); replaces the custom EQ").to_string();
         if !self.config.autoeq_name.is_empty() {
             label = format!("{label} · {}", self.config.autoeq_name);
@@ -362,12 +327,9 @@ impl App {
     }
 
     /// The rows from `y` down; returns where they end.
-    pub(super) fn extras_section(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, mut y: f32, max_x: f32, k: f32) -> f32 {
-        let head = |ui: &mut ui::Ui, fonts: &mut FontSystem, text: &str, y: f32| ui.text(fonts, text, x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
+    pub(super) fn taste_section(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, mut y: f32, max_x: f32, k: f32) -> f32 {
         let row = |ui: &mut ui::Ui, fonts: &mut FontSystem, y: f32, labels: &[&str]| button_row(ui, fonts, x, y, k, labels);
-
-        head(ui, fonts, self.tr("الاقتراحات (نقاط RaM)", "Suggestions (RaM points)"), y);
-        y += 34.0 * k;
+        y = self.setting_head(ui, fonts, x, y, k, self.tr("الاقتراحات (نقاط RaM)", "Suggestions (RaM points)"));
         match row(ui, fonts, y, &[self.tr("احفظ النقاط بملف", "Save points to a file"), self.tr("ضيف نقاط من ملف", "Add points from a file")]) {
             Some(0) => self.save_points(),
             Some(1) => self.add_points(),
@@ -396,27 +358,14 @@ impl App {
             self.ask_taste(Some(words));
         }
         y += 56.0 * k;
+        y
+    }
 
-        head(ui, fonts, self.tr("التشغيل والبحث", "Playback & search"), y);
-        y += 34.0 * k;
-        y = self.playback_rows(ui, fonts, x, y, k);
-        y = self.more_rows(ui, fonts, x, y, max_x, k);
-        y = self.account_rows(ui, fonts, x, y, max_x, k);
-        y = self.phone_rows(ui, fonts, x, y, k);
-        y = self.float_rows(ui, fonts, x, y, k);
-        y = self.saver_rows(ui, fonts, x, y, k);
-        y = self.close_rows(ui, fonts, x, y, k);
-
-        head(ui, fonts, self.tr("مصدر الصوت ومجلدات الأغاني", "Audio source & music folders"), y);
-        y += 34.0 * k;
-        let source = format!("{}: {}", self.tr("المصدر", "Source"), rymplayer::i18n::tr(self.config.source.label()));
-        match row(ui, fonts, y, &[&source, self.tr("ضيف مجلد أغاني…", "Add a music folder…")]) {
-            Some(0) => {
-                self.config.source = self.config.source.next();
-                self.save_config();
-            }
-            Some(1) => self.pick_folder(),
-            _ => {}
+    /// Folders whose songs RyM lists besides the Music folder.
+    pub(super) fn folder_section(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, mut y: f32, max_x: f32, k: f32) -> f32 {
+        y = self.setting_head(ui, fonts, x, y, k, self.tr("مجلدات الأغاني", "Music folders"));
+        if button_row(ui, fonts, x, y, k, &[self.tr("ضيف مجلد أغاني…", "Add a music folder…")]).is_some() {
+            self.pick_folder();
         }
         y += 40.0 * k;
         // Besides the Music folder. Removing only takes it off RyM's list.
@@ -434,9 +383,12 @@ impl App {
             self.folders_changed();
         }
         y += 16.0 * k;
+        y
+    }
 
-        head(ui, fonts, self.tr("أيقونة البرنامج", "App icon"), y);
-        y += 34.0 * k;
+    pub(super) fn icon_section(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, mut y: f32, k: f32) -> f32 {
+        let row = |ui: &mut ui::Ui, fonts: &mut FontSystem, y: f32, labels: &[&str]| button_row(ui, fonts, x, y, k, labels);
+        y = self.setting_head(ui, fonts, x, y, k, self.tr("أيقونة البرنامج", "App icon"));
         let choice = self.config.gui_icon.clone();
         let slot = APP_ICONS.iter().position(|i| i.0 == choice.as_deref().unwrap_or(APP_ICONS[0].0));
         let name = match slot {
@@ -453,9 +405,12 @@ impl App {
             _ => {}
         }
         y += 56.0 * k;
+        y
+    }
 
-        head(ui, fonts, self.tr("المجتمع", "Community"), y);
-        y += 34.0 * k;
+    pub(super) fn community_section(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, mut y: f32, k: f32) -> f32 {
+        let row = |ui: &mut ui::Ui, fonts: &mut FontSystem, y: f32, labels: &[&str]| button_row(ui, fonts, x, y, k, labels);
+        y = self.setting_head(ui, fonts, x, y, k, self.tr("المجتمع", "Community"));
         match row(ui, fonts, y, &[self.tr("انضم للديسكورد", "Join the Discord"), self.tr("RyM على GitHub", "RyM on GitHub")]) {
             Some(0) => self.open_page(rymplayer::updates::DISCORD),
             Some(1) => self.open_page(rymplayer::updates::GITHUB),

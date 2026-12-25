@@ -177,52 +177,29 @@ impl App {
         y + 40.0 * k
     }
 
-    pub(super) fn look_rows(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, y: f32, k: f32) -> f32 {
-        let ar = self.config.arabic;
-        let name = match themes::current_name(&self.config.palette) {
+    /// The chosen colours' name.
+    pub(super) fn palette_name(&self) -> &str {
+        match themes::current_name(&self.config.palette) {
             "" => self.tr("مال التصميم", "The layout's own"),
             name => name,
-        };
-        let colours = format!("{}: {name}", self.tr("الألوان", "Colors"));
-        let export = self.tr("تصدير الألوان", "Export colors");
-        let import = self.tr("استيراد ألوان", "Import colors");
-        let on = |on: bool| match (ar, on) {
-            (true, true) => "شغال",
-            (true, false) => "طافي",
-            (false, true) => "On",
-            (false, false) => "Off",
-        };
-        let cover = format!("{}: {}", self.tr("لون من غلاف الأغنية", "Accent from the cover"), on(self.config.accent_from_cover));
-        let vinyl = format!("{}: {}", self.tr("أسطوانة فينيل", "Vinyl record"), on(self.config.vinyl));
-        let wave = format!("{}: {}", self.tr("الموجة المتحركة", "Moving wave"), on(self.config.visualizer));
-        match super::extras::button_row(ui, fonts, x, y, k, &[&colours, &cover, &vinyl, &wave]) {
-            Some(2) => {
-                self.config.vinyl = !self.config.vinyl;
-                self.save_config();
-            }
-            Some(3) => {
-                self.config.visualizer = !self.config.visualizer;
-                self.save_config();
-            }
-            Some(0) => {
-                self.config.palette = next_palette(&self.config.palette, self.config.custom_theme.is_some());
-                self.save_config();
-                if self.desktop_glass && !self.config.palette.is_empty() {
-                    self.toast(self.tr("الشفافية شغالة: يتغير لون الأشرطة بس، والباقي من تطفيها", "See-through is on: only the accent changes until it is off"));
-                }
-            }
-            Some(1) => {
-                self.config.accent_from_cover = !self.config.accent_from_cover;
-                self.save_config();
-            }
-            _ => {}
         }
-        match super::extras::button_row(ui, fonts, x, y + 40.0 * k, k, &[export, import]) {
+    }
+
+    pub(super) fn next_colours(&mut self) {
+        self.config.palette = next_palette(&self.config.palette, self.config.custom_theme.is_some());
+        self.save_config();
+        if self.desktop_glass && !self.config.palette.is_empty() {
+            self.toast(self.tr("الشفافية شغالة: يتغير لون الأشرطة بس، والباقي من تطفيها", "See-through is on: only the accent changes until it is off"));
+        }
+    }
+
+    pub(super) fn look_rows(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, y: f32, k: f32) -> f32 {
+        match super::extras::button_row(ui, fonts, x, y, k, &[self.tr("تصدير الألوان", "Export colors"), self.tr("استيراد ألوان", "Import colors")]) {
             Some(0) => self.export_colors(),
             Some(1) => self.import_colors(),
             _ => {}
         }
-        self.size_rows(ui, fonts, x, y + 80.0 * k, k)
+        self.size_rows(ui, fonts, x, y + 40.0 * k, k)
     }
 
     fn export_colors(&self) {

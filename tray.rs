@@ -201,18 +201,17 @@ impl App {
         }
     }
 
-    pub(super) fn close_rows(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, y: f32, k: f32) -> f32 {
-        let state = match on_close(&self.config.close_action) {
+    pub(super) fn close_label(&self) -> &'static str {
+        match on_close(&self.config.close_action) {
             Close::Ask => self.tr("اسألني", "Ask"),
             Close::Tray => self.tr("يبقى بالخلفية", "Keep in background"),
             Close::Quit => self.tr("يسد", "Close"),
-        };
-        let label = format!("{}: {state}", self.tr("من أسد النافذة", "When closing the window"));
-        if super::extras::button_row(ui, fonts, x, y, k, &[&label]).is_some() {
-            self.config.close_action = next_action(&self.config.close_action).to_string();
-            self.save_config();
         }
-        y + 48.0 * k
+    }
+
+    pub(super) fn next_close(&mut self) {
+        self.config.close_action = next_action(&self.config.close_action).to_string();
+        self.save_config();
     }
 }
 

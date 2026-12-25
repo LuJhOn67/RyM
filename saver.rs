@@ -92,17 +92,9 @@ impl App {
         }
     }
 
-    pub(super) fn saver_rows(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, y: f32, k: f32) -> f32 {
-        let state = match self.config.screen_saver_min {
-            0 => self.tr("طافية", "Off").to_string(),
-            n => format!("{n} {}", self.tr("دقايق خمول", "min idle")),
-        };
-        let label = format!("{}: {state}", self.tr("شاشة التوقف (الكلمات بملء الشاشة)", "Screen saver (lyrics full screen)"));
-        if super::extras::button_row(ui, fonts, x, y, k, &[&label]).is_some() {
-            self.config.screen_saver_min = next_minutes(self.config.screen_saver_min);
-            self.save_config();
-        }
-        y + 40.0 * k
+    pub(super) fn next_saver(&mut self) {
+        self.config.screen_saver_min = next_minutes(self.config.screen_saver_min);
+        self.save_config();
     }
 }
 

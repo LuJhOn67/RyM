@@ -50,7 +50,7 @@ impl Perf {
 
 impl App {
     /// RyM's focus timer: 25 minutes of Lo-Fi with rain on the glass, then 5 softer ones.
-    fn toggle_focus(&mut self) {
+    pub(super) fn toggle_focus(&mut self) {
         let on = self.focus.toggle(Instant::now()).is_some();
         self.focus_level();
         if on {
@@ -200,7 +200,7 @@ impl App {
     }
 
     /// The tools RyM plays through, and the look for a new release.
-    fn tool_rows(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, mut y: f32, max_x: f32, k: f32) -> f32 {
+    pub(super) fn tool_rows(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, mut y: f32, max_x: f32, k: f32) -> f32 {
         let ar = self.config.arabic;
         let on = |on: bool| match (ar, on) {
             (true, true) => "شغال",
@@ -301,59 +301,7 @@ impl App {
     }
 
     /// The rows from `y` down; returns where they end.
-    pub(super) fn more_rows(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, mut y: f32, max_x: f32, k: f32) -> f32 {
-        let on = |on: bool, ar: bool| match (ar, on) {
-            (true, true) => "شغال",
-            (true, false) => "طافي",
-            (false, true) => "On",
-            (false, false) => "Off",
-        };
-        let ar = self.config.arabic;
-        let size = format!("{}: {}", self.tr("حجم الكلمات", "Lyrics size"), self.config.lyrics_font);
-        let calm = format!("{}: {}", self.tr("تقليل الحركة", "Less motion"), on(self.config.less_motion, ar));
-        let perf = format!("{}: {}", self.tr("مراقب الأداء", "Performance monitor"), on(self.config.perf_badge, ar));
-        match super::extras::button_row(ui, fonts, x, y, k, &[&size, &calm, &perf]) {
-            Some(0) => {
-                self.config.lyrics_font = next_choice(self.config.lyrics_font as f32, &[18.0, 22.0, 25.0, 30.0, 36.0, 42.0]) as u8;
-                self.save_config();
-            }
-            Some(1) => {
-                self.config.less_motion = !self.config.less_motion;
-                self.save_config();
-            }
-            Some(2) => {
-                self.config.perf_badge = !self.config.perf_badge;
-                self.save_config();
-            }
-            _ => {}
-        }
-        y = self.look_rows(ui, fonts, x, y + 40.0 * k, k);
-        let focus = match self.focus.left(Instant::now()) {
-            Some((_, left)) => format!("{}: {}", self.tr("مؤقت التركيز", "Focus timer"), core::mm_ss(left)),
-            None => format!("{}: {}", self.tr("مؤقت التركيز", "Focus timer"), on(false, ar)),
-        };
-        let phones = format!("{}: {}", self.tr("اسأل من أربط سماعات", "Ask when headphones connect"), on(self.config.headphones_prompt, ar));
-        let vlc = format!("{}: {}", self.tr("شغل الأغاني بـ VLC", "Play songs in VLC"), on(self.config.play_in_vlc, ar));
-        let labels: &[&str] = if self.has_vlc { &[&focus, &phones, &vlc] } else { &[&focus, &phones] };
-        match super::extras::button_row(ui, fonts, x, y, k, labels) {
-            Some(0) => self.toggle_focus(),
-            Some(1) => {
-                self.config.headphones_prompt = !self.config.headphones_prompt;
-                self.save_config();
-            }
-            Some(2) => {
-                self.config.play_in_vlc = !self.config.play_in_vlc;
-                if !self.config.play_in_vlc {
-                    rymplayer::vlc::stop(&mut self.vlc);
-                }
-                self.save_config();
-            }
-            _ => {}
-        }
-        y += 44.0 * k;
-        y = self.key_rows(ui, fonts, x, y, k);
-        y = self.tool_rows(ui, fonts, x, y, max_x, k);
-
+    pub(super) fn link_row(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, mut y: f32, max_x: f32, k: f32) -> f32 {
         ui.text(fonts, self.tr("تنزيل من رابط (يوتيوب أو أي موقع)", "Download from a link (YouTube or any site)"), x, y, 13.0, [1.0, 1.0, 1.0, 0.6], f32::MAX);
         y += 22.0 * k;
         let bw = 110.0 * k;

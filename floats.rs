@@ -470,14 +470,8 @@ impl App {
         asked
     }
 
-    pub(super) fn float_rows(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, mut y: f32, k: f32) -> f32 {
+    pub(super) fn float_rows(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, y: f32, k: f32) -> f32 {
         let on = |app: &Self, v: bool| if v { app.tr("شغالة", "On") } else { app.tr("طافية", "Off") };
-        let lyrics = format!("{}: {}", self.tr("الكلمات العائمة", "Floating lyrics"), on(self, self.config.lyrics_overlay));
-        if super::extras::button_row(ui, fonts, x, y, k, &[&lyrics]).is_some() {
-            self.config.lyrics_overlay = !self.config.lyrics_overlay;
-            self.save_config();
-        }
-        y += 40.0 * k;
         let desk = format!("{}: {}", self.tr("ودجت سطح المكتب", "Desktop widget"), on(self, self.config.desk_widget));
         let look = if self.config.desk_cd_only { self.tr("بس القرص", "CD only") } else { self.tr("القرص والقائمة", "CD and list") };
         let size = format!("{} px", self.config.desk_size.clamp(120, 480));
