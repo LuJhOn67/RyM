@@ -3670,6 +3670,7 @@ impl App {
             (if ar { "الصوت لحد" } else { "Volume up to" }, format!("{}%", (self.vol_max() * 100.0).round()), self.vol_max() > 1.0),
             (if ar { "اتصالات التنزيل" } else { "Download connections" }, self.config.download_connections.to_string(), false),
             (if ar { "الأغاني المحفوظة للتشغيل" } else { "Played songs kept on this PC" }, format!("{} ({})", if ar { "امسحها" } else { "Clear" }, rymplayer::stream::size_text(self.cache_bytes)), false),
+            (if ar { "محرك JavaScript" } else { "JavaScript engine" }, js_engine(ar, self.config.js_node, rymplayer::ytjs::last_run()), self.config.js_node),
         ];
         for (i, (label, value, on)) in rows.iter().enumerate() {
             ui.text(fonts, label, x, y + 6.0 * k, 15.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
@@ -3846,6 +3847,7 @@ impl App {
             1 => self.config.skip_silence = !self.config.skip_silence,
             2 => self.config.prefer_lossless = !self.config.prefer_lossless,
             3 => self.config.download_best = !self.config.download_best,
+            8 => self.config.js_node ^= true,
             4 => self.config.seek_step = next_choice(self.config.seek_step as f32, &[5.0, 10.0, 15.0, 30.0]) as u32,
             6 => self.config.download_connections = next_choice(self.config.download_connections as f32, &[1.0, 2.0, 4.0, 8.0, 16.0]) as u8,
             7 => {
@@ -4377,6 +4379,21 @@ fn apply_settings(c: &rymplayer::config::Config) {
     rymplayer::stream::prefer_lossless(c.prefer_lossless);
     rymplayer::stream::download_best(c.download_best);
     rymplayer::stream::download_parallel(c.download_connections, c.download_piece_mb);
+}
+
+/// The "JavaScript engine" row: the one chosen, then which one solved last and how long it took.
+fn js_engine(ar: bool, node: bool, last: Option<(&str, std::time::Duration)>) -> String {
+    let name = |n: &str| match n {
+        "Node.js" => "Node.js",
+        _ if ar => "المدمج",
+        _ => "Built-in",
+    };
+    let chosen = name(if node { "Node.js" } else { "" });
+    match last {
+        Some((n, took)) if ar => format!("{chosen}  ·  آخر مرة {} {:.2} ث", name(n), took.as_secs_f32()),
+        Some((n, took)) => format!("{chosen}  ·  last: {} {:.2} s", name(n), took.as_secs_f32()),
+        None => chosen.into(),
+    }
 }
 
 fn next_choice(now: f32, list: &[f32]) -> f32 {
@@ -6320,6 +6337,14 @@ mod tests {
 
         let songs_page = build(super::Page::Songs);
         assert!(has(&songs_page, super::a11y::SONG_BASE + 1) && !has(&songs_page, super::a11y::SLIDER_BASE));
+    }
+
+    #[test]
+    fn the_javascript_row_says_what_was_chosen_and_what_ran() {
+        let took = std::time::Duration::from_millis(220);
+        assert_eq!(super::js_engine(false, false, None), "Built-in");
+        assert_eq!(super::js_engine(false, true, Some(("Built-in", took))), "Node.js  ·  last: Built-in 0.22 s");
+        assert_eq!(super::js_engine(true, false, Some(("Node.js", took))), "المدمج  ·  آخر مرة Node.js 0.22 ث");
     }
 
     #[test]
