@@ -75,6 +75,10 @@ pub fn data_dir() -> PathBuf {
 /// Writes `data` to `path` through `<path>.tmp` and a rename: a crash or a power cut in the middle
 /// never leaves half a file (which would load as nothing and be saved over).
 pub fn write_atomic(path: &std::path::Path, data: impl AsRef<[u8]>) -> std::io::Result<()> {
+    // A first run has no data folder yet.
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     std::fs::write(&tmp, data)?;
@@ -179,5 +183,18 @@ mod update_json_tests {
             }
         });
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "200");
+    }
+}
+
+#[cfg(test)]
+mod write_tests {
+    /// A first run has no data folder yet.
+    #[test]
+    fn write_atomic_makes_the_folder() {
+        let dir = std::env::temp_dir().join(format!("rym-write-{}", std::process::id()));
+        let file = dir.join("data").join("theme.toml");
+        super::write_atomic(&file, "a = 1").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "a = 1");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
