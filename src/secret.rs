@@ -96,6 +96,8 @@ pub fn forget_cookie() {
     let _ = std::fs::remove_dir_all(crate::data_dir().join("webview-signin"));
     // After the sign-in is gone, so a token being made now isn't saved again.
     crate::bgutil::forget();
+    // Another account may not be Premium.
+    crate::innertube::forget_account();
 }
 
 /// [`read_cookie`] shaped like `fs::read_to_string` (NotFound when signed out).

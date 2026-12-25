@@ -19,7 +19,6 @@ pub(super) fn sign_in(st: &Shared) {
 }
 
 pub(super) fn sign_out(st: &Shared) {
-    rymplayer::innertube::forget_account();
     rymplayer::secret::forget_cookie();
     {
         let mut s = st.borrow_mut();

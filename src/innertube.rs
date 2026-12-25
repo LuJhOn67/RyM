@@ -268,7 +268,8 @@ pub async fn warm_up() {
         let _ = crate::ytjs::solve(&[], &["AAAAAAAAAAAAAAAAB".to_string()]).await;
     }
     // A free account's token made (or renewed) before a song needs it.
-    if !premium_file().exists()
+    if crate::bgutil::installed()
+        && !premium_file().exists()
         && let Some(id) = account_id().await
     {
         let _ = crate::bgutil::token(&id).await;
@@ -494,14 +495,12 @@ async fn web_player(way: Way, video_id: &str) -> Result<Audio> {
     check_playable(&v)?;
     let f = best_format(&v)?;
     let mut url = crate::ytjs::unlock(f).await?;
-    // The stream's token is bound to the account's session (or the visitor).
+    // The stream's token is bound to the account's id.
     if wants_pot {
-        // Without the account's id: the visitor, which changes with every answer.
-        let binding = account_id().await.or_else(|| v["responseContext"]["visitorData"].as_str().map(str::to_string));
-        if let Some(gvs) = match binding {
-            Some(b) => po_token(&b).await,
-            None => None,
-        } {
+        // No id, no token: one bound to anything else is never used again.
+        if let Some(b) = account_id().await
+            && let Some(gvs) = po_token(&b).await
+        {
             url.push_str(&format!("&pot={gvs}"));
         }
     }
@@ -595,7 +594,9 @@ pub async fn audio_skipping(video_id: &str, skip: &[String]) -> Result<Audio> {
                     a.video_id = video_id.to_string();
                     remember(way);
                     keep(video_id, &a);
-                    // The other one is dropped (its request cancelled).
+                    // The other one finishes on its own: Music's answer is what tells a Premium
+                    // account apart, and its token is made on the way.
+                    set.detach_all();
                     return Ok(a);
                 }
                 Err(e) => {
