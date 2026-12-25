@@ -19,6 +19,7 @@ mod phone;
 mod floats;
 mod saver;
 mod tray;
+mod ahead;
 mod points;
 mod follow;
 mod aiset;
@@ -345,6 +346,9 @@ struct App {
     thumbs_asked: std::collections::HashSet<String>,
     /// The songs whose links were last looked up ahead (a hover asks on every frame).
     looked_ahead: Vec<String>,
+    /// The song under the pointer (set while drawing), and how long it has been there.
+    under: Option<String>,
+    rest: ahead::Rest,
     /// When the song now opening was asked for (the ring around the play button).
     loading_since: Instant,
     /// The window's size when it was last closed (logical pixels).
@@ -2143,6 +2147,7 @@ impl App {
     /// The UI for this frame: the toolbar and page tabs over everything, and the page's
     /// content under the glass.
     fn build_ui(&mut self, sw: f32, sh: f32, k: f32, dt: f32) {
+        self.under = None;
         // Home exists in expressive and liquid glass only: leaving it (Tab, the theme file, Settings) lands on Songs.
         self.page = page_for_style(self.page, self.style);
         let (Some(mut ui), Some(mut font_system)) = (self.ui.take(), self.fonts.take()) else { return };
@@ -2706,6 +2711,9 @@ impl App {
                 let cell = [x, y, card, cell_h];
                 ui.claim(cell);
                 let hot = in_page && ui.hovered(cell);
+                if hot && let Some(t) = &c.track {
+                    self.under = Some(t.video_id.clone());
+                }
                 let lift = if hot { -3.0 * k } else { 0.0 };
                 if hot {
                     ui.rect([x - 6.0 * k, y - 6.0 * k, card + 12.0 * k, cell_h + 12.0 * k], 20.0 * k, rgba(r.on_surface, 0.09));
@@ -2937,6 +2945,9 @@ impl App {
         }
         let names = self.names();
         let hover = self.row_at(k);
+        if let Some(t) = hover.and_then(|i| self.tracks.get(i)) {
+            self.under = Some(t.video_id.clone());
+        }
         // Where rows are drawn once they are in; a new list's rows rise to it one after another.
         let (base_y, base_fade) = (ui.shift[1], ui.fade);
         if self.grid_view {
@@ -4954,6 +4965,12 @@ impl ApplicationHandler<UserEvent> for App {
             self.advance(0.0);
             self.due = None;
         }
+        // A song the pointer rests on gets its link now, so a click starts it sooner.
+        let now = Instant::now();
+        self.rest.over(self.under.as_deref(), now);
+        if let Some(id) = self.rest.take(now) {
+            self.look_ahead(vec![id]);
+        }
         self.tell_phones();
         self.sync_small_windows(el);
         let alarm = self.check_alarm();
@@ -4967,7 +4984,7 @@ impl ApplicationHandler<UserEvent> for App {
         };
         let toast_end = self.status.as_ref().filter(|_| !unseen).map(|(_, t)| *t + std::time::Duration::from_millis(3600));
         self.draw_at = [self.due, tick, toast_end, self.sleep_until, self.capture_retry_at.filter(|t| *t > Instant::now()), #[cfg(windows)] self.capture_starting.as_ref().map(|(s, _)| s.deadline()).filter(|t| *t > Instant::now())].into_iter().flatten().min();
-        let soonest = [self.draw_at, alarm, background, saver].into_iter().flatten().min();
+        let soonest = [self.draw_at, alarm, background, saver, self.rest.at()].into_iter().flatten().min();
         el.set_control_flow(match soonest {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,
@@ -5345,6 +5362,7 @@ impl App {
                     self.queue.clear();
                     self.reset_scroll();
                     self.kb_row = None;
+                    self.look_ahead(list.iter().take(4).map(|t| t.video_id.clone()).collect());
                     self.song = keep_playing(&mut self.tracks, self.song, list);
                     self.list_in = 0.0;
                 }
@@ -5354,6 +5372,7 @@ impl App {
                     self.queue.clear();
                     self.reset_scroll();
                     self.kb_row = None;
+                    self.look_ahead(list.iter().take(4).map(|t| t.video_id.clone()).collect());
                     self.song = keep_playing(&mut self.tracks, self.song, list);
                     self.list_in = 0.0;
                 }
@@ -5880,6 +5899,8 @@ fn main() {
         rx,
         loading: false,
         looked_ahead: Vec::new(),
+        under: None,
+        rest: ahead::Rest::default(),
         loading_since: Instant::now(),
         shelf: Shelf::Recent,
         playlists: Vec::new(),
