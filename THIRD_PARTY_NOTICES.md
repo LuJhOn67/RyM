@@ -37,7 +37,8 @@ open-source work listed here, each under its own license.
 
 | What | License | How |
 |---|---|---|
-| bgutil-ytdlp-pot-provider (github.com/Brainicism/bgutil-ytdlp-pot-provider), for PO Tokens | GPL-3.0 | Settings → Network & Parsers → "PO Token helper" clones and builds it in its own folder (`~/bgutil-ytdlp-pot-provider`); RyM runs it as a separate program and never includes it. |
+| rustypipe-botguard (codeberg.org/ThetaDev/rustypipe-botguard), by ThetaDev, for PO Tokens on Windows | MIT | Settings → Network & Parsers → "PO Token helper" downloads its published build (checked by SHA-256) into RyM's data folder; run as a separate program |
+| bgutil-ytdlp-pot-provider (github.com/Brainicism/bgutil-ytdlp-pot-provider), for PO Tokens on other systems | GPL-3.0 | Settings → Network & Parsers → "PO Token helper" clones and builds it in its own folder (`~/bgutil-ytdlp-pot-provider`); RyM runs it as a separate program and never includes it. |
 
 ## Rust libraries (PC apps)
 

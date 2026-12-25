@@ -417,12 +417,12 @@ fn network_settings(ui: &Shared, page: &gtk::Box, config: &Config) {
     row.1.connect_clicked(move |_| about.set_text(&ways(rymplayer::innertube::report())));
     page.append(&row.0);
     // The PO Token helper (bgutil): installed with git and npm.
-    let (row, about) = text_button_row(tr("PO Token helper (bgutil)"), &rymplayer::bgutil::status(), if rymplayer::bgutil::installed() { tr("Update") } else { tr("Install") });
+    let (row, about) = text_button_row(tr("PO Token helper"), &rymplayer::bgutil::status(), if rymplayer::bgutil::installed() { tr("Update") } else { tr("Install") });
     keep_setting_text("bgutil", &about);
     {
         let ui = ui.clone();
         row.1.connect_clicked(move |_| {
-            about.set_text(tr("Installing… (git, npm; a minute or two)"));
+            about.set_text(tr("Installing… (a minute or two)"));
             post(&ui, async { Ev::SettingText("bgutil", rymplayer::bgutil::install().await.unwrap_or_else(|e| e.to_string())) });
         });
     }

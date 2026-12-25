@@ -206,7 +206,7 @@ pub(super) fn fill_settings(st: &Shared) {
             }
             if text.is_empty() { t("yt-dlp and ytmusicapi to their newest, saved answers cleared") } else { text }
         }, "Update"),
-        button("bgutil", "PO Token helper (bgutil)", if s.bgutil_text.is_empty() { rymplayer::bgutil::status() } else { s.bgutil_text.clone() }, if rymplayer::bgutil::installed() { "Update" } else { "Install" }),
+        button("bgutil", "PO Token helper", if s.bgutil_text.is_empty() { rymplayer::bgutil::status() } else { s.bgutil_text.clone() }, if rymplayer::bgutil::installed() { "Update" } else { "Install" }),
         head("yt-dlp"),
         switch("ytdlp-auto", "Update by itself", "Once a week, when RyM opens", c.ytdlp_auto_update),
         switch("ytdlp-nightly", "Nightly builds", "The newest yt-dlp every day (fixes come sooner)", c.ytdlp_nightly),
@@ -1425,7 +1425,7 @@ pub(super) fn press(st: &Shared, id: &str) {
         "check" => check_updates(st, true),
         "innertube" => fill_settings(st),
         "bgutil" => {
-            st.borrow_mut().bgutil_text = tr("Installing… (git, npm; a minute or two)").into();
+            st.borrow_mut().bgutil_text = tr("Installing… (a minute or two)").into();
             fill_settings(st);
             post(async move { Ev::Bgutil(rymplayer::bgutil::install().await.unwrap_or_else(|e| e.to_string())) });
         }

@@ -1,17 +1,17 @@
-//! Proof-of-origin tokens (PO Tokens) from bgutil-ytdlp-pot-provider
-//! (github.com/Brainicism/bgutil-ytdlp-pot-provider, GPL-3.0), run as a separate program: never
-//! built into RyM. YouTube sometimes wants one before it gives an audio link (more so without
-//! Premium).
+//! Proof-of-origin tokens (PO Tokens). YouTube sometimes wants one before it gives an audio link
+//! (more so without Premium). A separate program makes them, never built into RyM:
 //!
-//! - Script mode: RyM runs bgutil's script with Node.js only when it needs a token, and keeps
-//!   the token for five hours (bgutil keeps them six), sealed on disk so the next run has it too.
-//!   After four hours the next one is made in the background. Nothing stays running.
-//! - Its folder is bgutil's own default (`~/bgutil-ytdlp-pot-provider`), where yt-dlp's bgutil
-//!   plugin finds it too.
-//! - Installing (from the settings, when you press it): git clone, `npm ci`, `npx tsc`, and the
-//!   yt-dlp plugin with pip. Needs Node.js 22 or newer and git.
+//! - On Windows: rustypipe-botguard (codeberg.org/ThetaDev/rustypipe-botguard, MIT), one file in
+//!   RyM's data folder, its published build pinned by SHA-256. No Node.js or git.
+//! - Elsewhere (and where it's already installed): bgutil-ytdlp-pot-provider
+//!   (github.com/Brainicism/bgutil-ytdlp-pot-provider, GPL-3.0), its script run with Node.js 22+,
+//!   in bgutil's own default folder (`~/bgutil-ytdlp-pot-provider`).
+//!
+//! Installed from the settings, when you press it. RyM runs the program only when it needs a
+//! token and keeps it for five hours, sealed on disk so the next run has it too. After four hours
+//! the next one is made in the background. Nothing stays running.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -38,14 +38,34 @@ fn script() -> PathBuf {
     home().join("server").join("build").join("generate_once.js")
 }
 
-/// bgutil's script is built and ready.
+/// rustypipe-botguard's version, its Windows build and that file's SHA-256.
+const TOOL: &str = "0.1.2";
+const TOOL_ZIP: &str = "https://codeberg.org/ThetaDev/rustypipe-botguard/releases/download/v0.1.2/rustypipe-botguard-v0.1.2-x86_64-pc-windows-msvc.zip";
+const TOOL_SHA256: &str = "edb9e482ca77e3e4ecd4a2d3270f58c9169f03770db1568b3429cc8cf4c4b279";
+/// Other systems keep bgutil until their builds are tried.
+const HAS_TOOL: bool = cfg!(all(windows, target_arch = "x86_64"));
+const TOOL_FILE: &str = "rustypipe-botguard.exe";
+
+fn tool_dir() -> PathBuf {
+    crate::data_dir().join("botguard").join(TOOL)
+}
+
+fn tool() -> PathBuf {
+    tool_dir().join(TOOL_FILE)
+}
+
+/// A token maker is ready.
 pub fn installed() -> bool {
-    script().is_file()
+    tool().is_file() || script().is_file()
 }
 
 fn command(program: &str) -> tokio::process::Command {
     // npm and npx are .cmd files on Windows.
     let program = if cfg!(windows) && (program == "npm" || program == "npx") { format!("{program}.cmd") } else { program.to_string() };
+    hidden(program)
+}
+
+fn hidden(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(program);
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -98,8 +118,21 @@ fn read_token(out: &str) -> Option<String> {
     v["poToken"].as_str().filter(|t| !t.is_empty()).map(str::to_string)
 }
 
-/// A PO Token bound to `binding`, from bgutil's script; None when bgutil isn't installed or
-/// couldn't make one.
+/// The token in rustypipe-botguard's answer: the first word of `<token> valid_until=... ...`.
+fn read_tool_token(out: &str) -> Option<String> {
+    let line = out.lines().rev().find(|l| l.contains("valid_until="))?;
+    line.split_whitespace().next().filter(|t| !t.starts_with("valid_until=")).map(str::to_string)
+}
+
+/// rustypipe-botguard asked for one token; its snapshot (which makes the next one quick) is kept
+/// beside it.
+fn ask_tool(exe: &Path, binding: &str) -> tokio::process::Command {
+    let mut cmd = hidden(exe);
+    cmd.arg("--snapshot-file").arg(exe.with_file_name("snapshot.bin")).arg("--").arg(binding);
+    cmd
+}
+
+/// A PO Token bound to `binding`; None when no maker is installed or it couldn't make one.
 pub async fn token(binding: &str) -> Option<String> {
     if !installed() || binding.is_empty() {
         return None;
@@ -114,7 +147,7 @@ pub async fn token(binding: &str) -> Option<String> {
     tokio::spawn(make(binding.to_string())).await.ok()?
 }
 
-/// Runs bgutil's script, one at a time, and keeps what it made.
+/// Runs the maker, one at a time, and keeps what it made.
 async fn make(binding: String) -> Option<String> {
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = ONE.lock().await;
@@ -125,9 +158,19 @@ async fn make(binding: String) -> Option<String> {
     if FAILED_AT.lock().ok()?.is_some_and(|at| at.elapsed() < RETRY_AFTER) {
         return None;
     }
-    let run = command("node").arg(script()).args(["-c", &binding]).kill_on_drop(true).output();
-    let made = match tokio::time::timeout(Duration::from_secs(40), run).await {
-        Ok(Ok(out)) if out.status.success() => read_token(&String::from_utf8_lossy(&out.stdout)),
+    let exe = tool();
+    let mut cmd = if exe.is_file() {
+        ask_tool(&exe, &binding)
+    } else {
+        let mut node = command("node");
+        node.arg(script()).args(["-c", &binding]);
+        node
+    };
+    let made = match tokio::time::timeout(Duration::from_secs(40), cmd.kill_on_drop(true).output()).await {
+        Ok(Ok(out)) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            read_tool_token(&text).or_else(|| read_token(&text))
+        }
         _ => None,
     };
     match &made {
@@ -175,8 +218,52 @@ fn why(text: &str) -> &str {
         .unwrap_or("failed")
 }
 
-/// Installs bgutil (or brings it to RyM's version) and the yt-dlp plugin; what happened, to show.
+/// The downloaded file is the published one.
+fn checked(data: &[u8], sha256: &str) -> Result<()> {
+    use sha2::Digest;
+    let got: String = sha2::Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect();
+    if got != sha256 {
+        return Err(anyhow!("the download isn't the published file (SHA-256), so it wasn't installed"));
+    }
+    Ok(())
+}
+
+/// Downloads rustypipe-botguard into `dir`; returns the program's path.
+async fn fetch_tool(dir: &Path) -> Result<PathBuf> {
+    let web = reqwest::Client::builder().user_agent("RymPlayer").timeout(Duration::from_secs(300)).build()?;
+    let data = web.get(TOOL_ZIP).send().await?.error_for_status()?.bytes().await?;
+    checked(&data, TOOL_SHA256)?;
+    // Unpacked aside and moved in, so a half-unpacked program is never run.
+    let new = dir.join("new");
+    std::fs::create_dir_all(&new)?;
+    let zip = new.join("tool.zip");
+    std::fs::write(&zip, &data)?;
+    // Windows' own tar opens zips; by its full path, so another `tar` on PATH isn't run.
+    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let mut tar = hidden(PathBuf::from(system).join("System32").join("tar.exe"));
+    run(tar.arg("-xf").arg(&zip).arg("-C").arg(&new), "unpacking").await?;
+    let exe = dir.join(TOOL_FILE);
+    std::fs::rename(new.join(TOOL_FILE), &exe)?;
+    let _ = std::fs::remove_dir_all(&new);
+    Ok(exe)
+}
+
+/// Installs the token maker (or brings it to RyM's version); what happened, to show.
 pub async fn install() -> Result<String> {
+    if !HAS_TOOL {
+        return install_bgutil().await;
+    }
+    if !tool().is_file() {
+        fetch_tool(&tool_dir()).await?;
+    }
+    if let Ok(mut f) = FAILED_AT.lock() {
+        *f = None;
+    }
+    Ok(format!("rustypipe-botguard {TOOL} installed (no Node.js needed)"))
+}
+
+/// bgutil's script, built with Node.js, and its yt-dlp plugin.
+async fn install_bgutil() -> Result<String> {
     let dir = home();
     if dir.join(".git").is_dir() {
         run(command("git").current_dir(&dir).args(["fetch", "--depth", "1", "origin", "tag", VERSION]), "git fetch").await?;
@@ -212,7 +299,15 @@ pub async fn install() -> Result<String> {
 
 /// What's there, for the settings.
 pub fn status() -> String {
-    if installed() { format!("bgutil {VERSION} (script; used when YouTube asks for a token)") } else { "Not installed (needs Node.js 22+ and git)".into() }
+    if tool().is_file() {
+        format!("rustypipe-botguard {TOOL} (used when YouTube asks for a token)")
+    } else if script().is_file() {
+        format!("bgutil {VERSION} (script; used when YouTube asks for a token)")
+    } else if HAS_TOOL {
+        "Not installed".into()
+    } else {
+        "Not installed (needs Node.js 22+ and git)".into()
+    }
 }
 
 #[cfg(test)]
@@ -244,6 +339,39 @@ mod tests {
         assert_eq!(super::usable(&s, "me", 1000 + 5 * hour), None, "too old");
         assert_eq!(super::usable(&s, "someone else", 1000 + hour), None);
         assert_eq!(super::usable(&s, "me", 999), None, "the clock went back");
+    }
+
+    /// The published build for real, into a temporary folder: downloaded, checked, unpacked and
+    /// asked for a token: `cargo test --lib live_tool -- --ignored --nocapture`.
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore]
+    async fn live_tool() {
+        let dir = std::env::temp_dir().join(format!("rym-botguard-{}", std::process::id()));
+        let exe = super::fetch_tool(&dir).await.expect("fetch");
+        for _ in 0..2 {
+            let t = std::time::Instant::now();
+            let out = super::ask_tool(&exe, "lYBUbBu4W08").output().await.expect("run");
+            let token = super::read_tool_token(&String::from_utf8_lossy(&out.stdout)).expect("a token");
+            println!("token of {} characters in {:?}", token.len(), t.elapsed());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reads_the_tools_answer() {
+        let out = "MlOClAt8_-x== valid_until=1738715307 from_snapshot=false\n";
+        assert_eq!(super::read_tool_token(out).as_deref(), Some("MlOClAt8_-x=="), "base64 padding stays");
+        assert_eq!(super::read_tool_token(" valid_until=1738715307 from_snapshot=true\n"), None, "no token");
+        assert_eq!(super::read_tool_token("error: something\n"), None);
+    }
+
+    #[test]
+    fn a_download_that_isnt_the_published_file_is_refused() {
+        // SHA-256 of "abc".
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(super::checked(b"abc", abc).is_ok());
+        assert!(super::checked(b"abd", abc).is_err());
     }
 
     #[test]
