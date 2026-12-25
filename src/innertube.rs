@@ -267,6 +267,12 @@ pub async fn warm_up() {
     if crate::ytjs::node().is_some() {
         let _ = crate::ytjs::solve(&[], &["AAAAAAAAAAAAAAAAB".to_string()]).await;
     }
+    // A free account's token made (or renewed) before a song needs it.
+    if !premium_file().exists()
+        && let Some(id) = account_id().await
+    {
+        let _ = crate::bgutil::token(&id).await;
+    }
 }
 
 /// The ways to try, in order: the one that worked last first; the TV and Music players only with
@@ -361,12 +367,52 @@ fn account(origin: &str) -> Option<Vec<(&'static str, String)>> {
     ])
 }
 
+/// The account's id on YouTube Music's page (`"DATASYNC_ID":"<id>||..."`).
+fn datasync_id(page: &str) -> Option<String> {
+    let rest = page.split_once(r#""DATASYNC_ID":""#)?.1;
+    let id = rest.split('"').next()?.split("||").next()?;
+    Some(id.to_string()).filter(|id| !id.is_empty())
+}
+
+static ACCOUNT_ID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Signing out: the next account has its own id.
+pub(crate) fn forget_account_id() {
+    if let Ok(mut id) = ACCOUNT_ID.lock() {
+        *id = None;
+    }
+}
+
+/// What a signed-in stream's token is bound to. The Music player's answer no longer says it, so
+/// it's read off the page, once a run.
+async fn account_id() -> Option<String> {
+    if let Some(id) = ACCOUNT_ID.lock().ok()?.clone() {
+        return Some(id);
+    }
+    let mut req = http().get("https://music.youtube.com/").header("User-Agent", music::USER_AGENT);
+    for (k, v) in account("https://music.youtube.com")? {
+        req = req.header(k, v);
+    }
+    let id = datasync_id(&req.send().await.ok()?.text().await.ok()?)?;
+    *ACCOUNT_ID.lock().ok()? = Some(id.clone());
+    Some(id)
+}
+
 /// A proof-of-origin token bound to `binding`: from bgutil's server when one runs (port 4416),
 /// else from bgutil's script (see [`crate::bgutil`]); none when neither is there.
 async fn po_token(binding: &str) -> Option<String> {
+    // No server there: not asked again for a while, so each song doesn't wait for the refusal.
+    static NO_SERVER: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
     let from_server = async {
+        if NO_SERVER.lock().ok()?.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(600)) {
+            return None;
+        }
         let client = reqwest::Client::builder().connect_timeout(std::time::Duration::from_millis(300)).timeout(std::time::Duration::from_secs(20)).build().ok()?;
-        let v: Value = client.post("http://127.0.0.1:4416/get_pot").json(&json!({ "content_binding": binding })).send().await.ok()?.json().await.ok()?;
+        let answer = client.post("http://127.0.0.1:4416/get_pot").json(&json!({ "content_binding": binding })).send().await;
+        if answer.as_ref().is_err_and(|e| e.is_connect()) {
+            *NO_SERVER.lock().ok()? = Some(std::time::Instant::now());
+        }
+        let v: Value = answer.ok()?.json().await.ok()?;
         v["poToken"].as_str().map(str::to_string)
     };
     match from_server.await {
@@ -448,10 +494,8 @@ async fn web_player(way: Way, video_id: &str) -> Result<Audio> {
     let mut url = crate::ytjs::unlock(f).await?;
     // The stream's token is bound to the account's session (or the visitor).
     if wants_pot {
-        let binding = v["responseContext"]["mainAppWebResponseContext"]["datasyncId"]
-            .as_str()
-            .map(|d| d.split("||").next().unwrap_or(d).to_string())
-            .or_else(|| v["responseContext"]["visitorData"].as_str().map(str::to_string));
+        // Without the account's id: the visitor, which changes with every answer.
+        let binding = account_id().await.or_else(|| v["responseContext"]["visitorData"].as_str().map(str::to_string));
         if let Some(gvs) = match binding {
             Some(b) => po_token(&b).await,
             None => None,
@@ -503,6 +547,13 @@ fn http() -> &'static reqwest::Client {
     C.get_or_init(|| reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build().expect("http client"))
 }
 
+/// YouTube Music's player first for Premium or "Best quality" (256 kbps) is asked alone, so a
+/// quicker 160 kbps answer doesn't win over it. A free account gets 160 either way, and Music's
+/// link waits for a token.
+fn alone(way: Way, at: usize, premium: bool, best: bool) -> bool {
+    way == Way::Music && at == 0 && (premium || best)
+}
+
 /// The best audio stream: Opus first (itag 251, 160 kbps), then AAC.
 pub async fn audio(video_id: &str) -> Result<Audio> {
     audio_skipping(video_id, &[]).await
@@ -518,9 +569,7 @@ pub async fn audio_skipping(video_id: &str, skip: &[String]) -> Result<Audio> {
     let mut at = 0;
     while at < ways.len() {
         // Two ways asked at once, the first good answer taken: a refusal costs nothing then.
-        // YouTube Music's player first for Premium (256 kbps) is asked alone, so a quicker 160
-        // kbps answer doesn't win over it.
-        let pair = if ways[at] == Way::Music && at == 0 { 1 } else { 2 };
+        let pair = if alone(ways[at], at, premium_seen(), BEST.load(std::sync::atomic::Ordering::Relaxed)) { 1 } else { 2 };
         let batch = &ways[at..(at + pair).min(ways.len())];
         at += batch.len();
         let mut set = tokio::task::JoinSet::new();
@@ -752,7 +801,9 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn live_audio() {
+        let t = std::time::Instant::now();
         let a = audio("lYBUbBu4W08").await.expect("audio");
+        println!("link in {:?}", t.elapsed());
         println!("itag {} {} {} kbps, {:?} bytes, {:?} s, loudness {:?} dB from {}", a.itag, a.ext, a.bitrate / 1000, a.size, a.seconds, a.loudness_db, a.client);
         let r = http().get(&a.url).header("User-Agent", a.user_agent).header("Range", "bytes=0-65535").send().await.unwrap();
         println!("first range: HTTP {}, {} bytes", r.status(), r.bytes().await.unwrap().len());
@@ -815,6 +866,23 @@ mod visionos_tests {
         assert_eq!((a.len(), nonce(12).len()), (16, 12));
         assert_ne!(a, b, "two nonces in a row differ");
         assert!(a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'), "{a}");
+    }
+
+    #[test]
+    fn reads_the_accounts_id_from_the_music_page() {
+        assert_eq!(datasync_id(r#"x,"DATASYNC_ID":"123||456","y":1"#).as_deref(), Some("123"));
+        assert_eq!(datasync_id(r#""DATASYNC_ID":"123||""#).as_deref(), Some("123"));
+        assert_eq!(datasync_id(r#""DATASYNC_ID":"""#), None);
+        assert_eq!(datasync_id("signed out"), None);
+    }
+
+    #[test]
+    fn music_is_asked_alone_only_for_premium_or_best_quality() {
+        assert!(!alone(Way::Music, 0, false, false), "a free account races it with another player");
+        assert!(alone(Way::Music, 0, true, false));
+        assert!(alone(Way::Music, 0, false, true));
+        assert!(!alone(Way::Music, 2, true, true), "later in the list it pairs up");
+        assert!(!alone(Way::VisionOs, 0, true, true));
     }
 
     #[test]

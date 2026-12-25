@@ -31,6 +31,8 @@ pub fn read_cookie() -> Option<String> {
 
 /// Saves the cookie header (sealed on Windows, owner-only on Linux).
 pub fn write_cookie(text: &str) -> std::io::Result<()> {
+    // It may be another account's.
+    crate::innertube::forget_account_id();
     std::fs::create_dir_all(crate::data_dir())?;
     #[cfg(windows)]
     {
@@ -89,6 +91,8 @@ pub fn read_named(name: &str) -> Option<String> {
 
 /// Signs out: the saved sign-in is gone (both the sealed and any plain file).
 pub fn forget_cookie() {
+    crate::bgutil::forget();
+    crate::innertube::forget_account_id();
     let _ = std::fs::remove_file(sealed_path());
     let _ = std::fs::remove_file(crate::cookie_path());
     // The plain copy yt-dlp reads, and the sign-in window's profile: both hold the session too.

@@ -4,17 +4,16 @@
 //! Premium).
 //!
 //! - Script mode: RyM runs bgutil's script with Node.js only when it needs a token, and keeps
-//!   each token for five hours (bgutil keeps them six), so Node isn't started for every song.
-//!   Nothing stays running.
+//!   the token for five hours (bgutil keeps them six), sealed on disk so the next run has it too.
+//!   After four hours the next one is made in the background. Nothing stays running.
 //! - Its folder is bgutil's own default (`~/bgutil-ytdlp-pot-provider`), where yt-dlp's bgutil
 //!   plugin finds it too.
 //! - Installing (from the settings, when you press it): git clone, `npm ci`, `npx tsc`, and the
 //!   yt-dlp plugin with pip. Needs Node.js 22 or newer and git.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow};
 
@@ -23,6 +22,10 @@ const VERSION: &str = "2.0.2";
 const REPO: &str = "https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git";
 /// How long a token is used before a new one is made (bgutil's own cache keeps them 6 h).
 const KEEP: Duration = Duration::from_secs(5 * 60 * 60);
+/// From this age on the next token is made while this one is still used.
+const RENEW_AFTER: Duration = Duration::from_secs(4 * 60 * 60);
+/// The name the last token is kept under (sealed, see [`crate::secret::write_named`]).
+const SAVED: &str = "po-token";
 /// A token that couldn't be made: no new try for this long (so a missing Node doesn't slow every song).
 const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 
@@ -49,10 +52,41 @@ fn command(program: &str) -> tokio::process::Command {
     cmd
 }
 
-/// Tokens made, by what they're bound to (a video id, or the visitor data), and when.
-fn tokens() -> &'static Mutex<HashMap<String, (String, Instant)>> {
-    static T: std::sync::OnceLock<Mutex<HashMap<String, (String, Instant)>>> = std::sync::OnceLock::new();
-    T.get_or_init(Default::default)
+/// The last token made: what it's bound to (the account or the visitor) and when (Unix seconds).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Saved {
+    binding: String,
+    token: String,
+    made: u64,
+}
+
+fn saved() -> &'static Mutex<Option<Saved>> {
+    static S: std::sync::OnceLock<Mutex<Option<Saved>>> = std::sync::OnceLock::new();
+    S.get_or_init(|| Mutex::new(crate::secret::read_named(SAVED).and_then(|t| serde_json::from_str(&t).ok())))
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// None: this token can't be used for `binding`. Otherwise: whether it's time for the next one.
+fn usable(s: &Saved, binding: &str, now: u64) -> Option<bool> {
+    let age = now.checked_sub(s.made)?;
+    (s.binding == binding && age < KEEP.as_secs()).then_some(age >= RENEW_AFTER.as_secs())
+}
+
+/// The saved token for `binding` while it's good, with [`usable`]'s answer.
+fn good(binding: &str) -> Option<(String, bool)> {
+    let s = saved().lock().ok()?.clone()?;
+    usable(&s, binding, now()).map(|renew| (s.token, renew))
+}
+
+/// Forgets the token (signing out: it's bound to the account).
+pub fn forget() {
+    if let Ok(mut s) = saved().lock() {
+        *s = None;
+    }
+    let _ = crate::secret::write_named(SAVED, "");
 }
 
 static FAILED_AT: Mutex<Option<Instant>> = Mutex::new(None);
@@ -70,23 +104,43 @@ pub async fn token(binding: &str) -> Option<String> {
     if !installed() || binding.is_empty() {
         return None;
     }
-    if let Some((t, at)) = tokens().lock().ok()?.get(binding).cloned()
-        && at.elapsed() < KEEP
-    {
-        return Some(t);
+    if let Some((token, renew)) = good(binding) {
+        if renew {
+            tokio::spawn(make(binding.to_string()));
+        }
+        return Some(token);
+    }
+    // On its own task: a caller that stops waiting (another player answered first) doesn't stop it.
+    tokio::spawn(make(binding.to_string())).await.ok()?
+}
+
+/// Runs bgutil's script, one at a time, and keeps what it made.
+async fn make(binding: String) -> Option<String> {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    // Made while this one waited its turn.
+    if let Some((token, false)) = good(&binding) {
+        return Some(token);
     }
     if FAILED_AT.lock().ok()?.is_some_and(|at| at.elapsed() < RETRY_AFTER) {
         return None;
     }
-    let run = command("node").arg(script()).args(["-c", binding]).kill_on_drop(true).output();
+    let run = command("node").arg(script()).args(["-c", &binding]).kill_on_drop(true).output();
     let made = match tokio::time::timeout(Duration::from_secs(40), run).await {
         Ok(Ok(out)) if out.status.success() => read_token(&String::from_utf8_lossy(&out.stdout)),
         _ => None,
     };
     match &made {
         Some(t) => {
-            if let Ok(mut m) = tokens().lock() {
-                m.insert(binding.to_string(), (t.clone(), Instant::now()));
+            let new = Saved { binding, token: t.clone(), made: now() };
+            // Signed out while it was being made: not kept.
+            if crate::secret::has_cookie()
+                && let Ok(text) = serde_json::to_string(&new)
+            {
+                let _ = crate::secret::write_named(SAVED, &text);
+            }
+            if let Ok(mut s) = saved().lock() {
+                *s = Some(new);
             }
         }
         None => {
@@ -179,6 +233,17 @@ mod tests {
         println!("{}", super::install().await.expect("install"));
         let t = super::token("lYBUbBu4W08").await.expect("a token");
         println!("token of {} characters", t.len());
+    }
+
+    #[test]
+    fn a_saved_token_is_used_until_five_hours_and_renewed_after_four() {
+        let s = super::Saved { binding: "me".into(), token: "t".into(), made: 1000 };
+        let hour = 3600;
+        assert_eq!(super::usable(&s, "me", 1000 + hour), Some(false), "good, nothing to do");
+        assert_eq!(super::usable(&s, "me", 1000 + 4 * hour), Some(true), "good, make the next one");
+        assert_eq!(super::usable(&s, "me", 1000 + 5 * hour), None, "too old");
+        assert_eq!(super::usable(&s, "someone else", 1000 + hour), None);
+        assert_eq!(super::usable(&s, "me", 999), None, "the clock went back");
     }
 
     #[test]
