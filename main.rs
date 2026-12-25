@@ -3665,7 +3665,7 @@ impl App {
             (if ar { "صوت متساوي (Even loudness)" } else { "Even loudness" }, on_off(self.config.normalize).to_string(), self.config.normalize),
             (if ar { "تخطي الصمت" } else { "Skip silence" }, on_off(self.config.skip_silence).to_string(), self.config.skip_silence),
             (if ar { "تفضيل FLAC (lossless)" } else { "Prefer lossless (FLAC)" }, on_off(self.config.prefer_lossless).to_string(), self.config.prefer_lossless),
-            (if ar { "تنزيل بأفضل جودة (yt-dlp)" } else { "Best download quality (yt-dlp)" }, on_off(self.config.download_best).to_string(), self.config.download_best),
+            (if ar { "تنزيل بأفضل جودة" } else { "Best download quality" }, on_off(self.config.download_best).to_string(), self.config.download_best),
             (if ar { "الأسهم تقفز" } else { "Arrow keys skip" }, format!("{} {}", self.config.seek_step, if ar { "ث" } else { "s" }), false),
             (if ar { "الصوت لحد" } else { "Volume up to" }, format!("{}%", (self.vol_max() * 100.0).round()), self.vol_max() > 1.0),
             (if ar { "اتصالات التنزيل" } else { "Download connections" }, self.config.download_connections.to_string(), false),
