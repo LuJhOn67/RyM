@@ -8,6 +8,7 @@ const DISCORD_ID_FIELD: u64 = 49;
 const HUB_NAME_FIELD: u64 = 50;
 const HUB_CODE_FIELD: u64 = 51;
 const SWITCH_ACCOUNT: u8 = 3;
+pub(super) const SIGN_OUT: u8 = 4;
 
 /// What the Last.fm button does next.
 #[derive(PartialEq, Debug)]
@@ -111,7 +112,6 @@ impl App {
 
     /// Signs out of YouTube as the Slint app does: nothing of the account stays in this window.
     pub(super) fn sign_out(&mut self) {
-        rymplayer::innertube::forget_account();
         rymplayer::secret::forget_cookie();
         rymplayer::likes::forget();
         self.likes = Default::default();
@@ -121,6 +121,35 @@ impl App {
         self.forget_feed();
         // Their dropped answers would leave these waiting.
         (self.radio_coming, self.search_asked_for) = (false, None);
+        // The open list may be the account's: only the song playing stays of it.
+        self.song = keep_playing(&mut self.tracks, self.song, Vec::new());
+        self.queue.clear();
+        self.reset_scroll();
+        self.kb_row = None;
+        self.open_shelf(Shelf::Recent);
+    }
+
+    /// Reads the account's liked songs from YouTube Music.
+    pub(super) fn fetch_likes(&self) {
+        if !rymplayer::secret::has_cookie() {
+            return;
+        }
+        let limit = self.config.liked_limit;
+        self.ask_account(async move { Got::Liked(async { signed().await?.playlist_all(rymplayer::api::LIKED_ID.into(), limit).await }.await) });
+    }
+
+    pub(super) fn take_likes(&mut self, list: anyhow::Result<Vec<Track>>) {
+        match list {
+            Ok(list) => {
+                self.likes.sync(list.iter().map(|t| t.video_id.clone()));
+                self.liked_tracks = self.likes.shown(list, &self.liked_tracks);
+                rymplayer::likes::save(&self.liked_tracks, &self.likes);
+                if self.shelf == Shelf::Liked && self.view_title.is_none() {
+                    self.open_shelf(Shelf::Liked);
+                }
+            }
+            Err(e) => self.toast(format!("{} ({e})", self.tr("ما گدرت أجيب إعجاباتك", "Couldn't get your liked songs"))),
+        }
     }
 
     fn switch_account(&mut self) {

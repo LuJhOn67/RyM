@@ -105,6 +105,7 @@ mod a11y {
     pub const STYLE_BASE: u64 = 2100;
     pub const QUEUE_BASE: u64 = 3000;
     pub const HOME_BASE: u64 = 4000;
+    pub const SETTING_BASE: u64 = 5000;
 }
 
 impl Gpu {
@@ -502,6 +503,8 @@ struct App {
     settings_h: f32,
     /// Which of the Settings page's tabs is open.
     settings_tab: usize,
+    /// The tabs and rows the Settings page last drew, for screen readers: name, lit, what a click does.
+    settings_spoken: Vec<(String, bool, settings::Press)>,
     /// What the AI said about your taste, the words typed to correct it, and whether it is being asked.
     taste_text: String,
     taste_fix: String,
@@ -934,6 +937,8 @@ enum Got {
     Radio(String, bool, anyhow::Result<Vec<Track>>),
     Downloaded(String, anyhow::Result<std::path::PathBuf>),
     SignedIn(anyhow::Result<String>),
+    /// The account's liked songs, from YouTube Music.
+    Liked(anyhow::Result<Vec<Track>>),
     /// RyM's `config.json` changed on disk: reload audio/EQ/speed live.
     ConfigChanged,
     /// YouTube Music search history & live suggestions for the search popover.
@@ -3408,6 +3413,7 @@ impl App {
                 ("rain_amount", _) => self.rain_amount = value.parse().map_or(self.rain_amount, |v: f32| v.clamp(0.0, 1.0)),
                 ("grid_view", _) => self.grid_view = value == "true",
                 ("fps_limit", Some(v)) => self.fps_limit = fps_from(v),
+                ("auto_radio", _) => self.auto_radio = value != "false",
                 _ => {}
             }
         }
@@ -3444,7 +3450,7 @@ impl App {
 
     fn save_theme(&mut self) {
         let text = format!(
-            "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\ndesktop_glass = {}\ndesktop_capture = {}\nsong_color = {}\nlight_mode = {}\nrain = {}\nrain_amount = {}\ngrid_view = {}\nfps_limit = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n# the window's size when it was last closed\nwindow_width = {}\nwindow_height = {}\n",
+            "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\ndesktop_glass = {}\ndesktop_capture = {}\nsong_color = {}\nlight_mode = {}\nrain = {}\nrain_amount = {}\ngrid_view = {}\nfps_limit = {}\nauto_radio = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n# the window's size when it was last closed\nwindow_width = {}\nwindow_height = {}\n",
             STYLES.join(", "),
             STYLES[self.style],
             self.blur,
@@ -3458,6 +3464,7 @@ impl App {
             self.rain_amount,
             self.grid_view,
             self.fps_limit,
+            self.auto_radio,
             self.rect[0],
             self.rect[1],
             self.window_size[0],
@@ -3751,7 +3758,8 @@ impl App {
         let search_focused = self.ui.as_ref().is_some_and(|u| u.focus == Some(SEARCH));
         let queue: Vec<String> = if names.is_empty() { Vec::new() } else { self.queue.iter().map(|&i| names[i % names.len()].clone()).collect() };
         let cards: Vec<String> = self.home_cards.iter().map(|c| c.2.clone()).collect();
-        build_a11y_tree(self.page, self.shelf, self.playing, &self.query, &now_label, &names, search_focused, self.kb_row, &queue, &self.a11y_sliders(), &cards, self.style, self.config.arabic)
+        let settings: Vec<(String, bool)> = self.settings_spoken.iter().map(|s| (s.0.clone(), s.1)).collect();
+        build_a11y_tree(self.page, self.shelf, self.playing, &self.query, &now_label, &names, search_focused, self.kb_row, &queue, &self.a11y_sliders(), &cards, &settings, self.style, self.config.arabic)
     }
 
     /// The Settings sliders a screen reader can set: label, value, smallest, biggest.
@@ -3830,6 +3838,15 @@ impl App {
                     let s = Shelf::ALL[(id.0 - a11y::SHELF_BASE) as usize];
                     self.page = Page::Songs;
                     self.open_shelf(s);
+                } else if id.0 >= a11y::SETTING_BASE {
+                    if self.page == Page::Settings
+                        && let Some(&(_, _, press)) = self.settings_spoken.get((id.0 - a11y::SETTING_BASE) as usize)
+                    {
+                        match press {
+                            settings::Press::Tab(i) => self.open_settings_tab(i),
+                            settings::Press::Row(act) => act(self),
+                        }
+                    }
                 } else if id.0 >= a11y::HOME_BASE {
                     if self.page == Page::Home
                         && let Some(&(ri, ci, _)) = self.home_cards.get((id.0 - a11y::HOME_BASE) as usize)
@@ -3985,6 +4002,7 @@ fn build_a11y_tree(
     queue: &[String],
     sliders: &[(String, f64, f64, f64)],
     home_cards: &[String],
+    settings: &[(String, bool)],
     style: usize,
     ar: bool,
 ) -> accesskit::TreeUpdate {
@@ -4094,8 +4112,17 @@ fn build_a11y_tree(
         }
     }
 
-    // The Settings page: the styles and the sliders.
+    // The Settings page: its tabs and rows, the styles and the sliders.
     if page == Page::Settings {
+        for (i, (label, on)) in settings.iter().enumerate() {
+            let id = NodeId(a11y::SETTING_BASE + i as u64);
+            let mut btn = Node::new(Role::Button);
+            btn.set_label(label.as_str());
+            btn.set_selected(*on);
+            btn.add_action(Action::Click);
+            nodes.push((id, btn));
+            root_children.push(id);
+        }
         for (i, name) in STYLES.iter().enumerate() {
             let id = NodeId(a11y::STYLE_BASE + i as u64);
             let mut btn = Node::new(Role::Button);
@@ -4945,8 +4972,10 @@ impl App {
                     // Maybe another account than before: its own key is asked for.
                     self.phone.forget();
                     self.phone_key();
+                    self.fetch_likes();
                     self.toast(if self.config.arabic { "تم تسجيل الدخول ✓" } else { "Signed in ✓" });
                 }
+                Got::Liked(list) => self.take_likes(list),
                 Got::SignedIn(Err(e)) => {
                     self.signing_in = false;
                     self.toast(if self.config.arabic { format!("ما كمل تسجيل الدخول: {e}") } else { format!("Sign-in didn't finish: {e}") });
@@ -5574,6 +5603,7 @@ fn main() {
         cache_bytes: 0,
         settings_h: 0.0,
         settings_tab: 0,
+        settings_spoken: Vec::new(),
         taste_text: String::new(),
         taste_fix: String::new(),
         taste_busy: false,
@@ -5618,6 +5648,10 @@ fn main() {
     // The connection to YouTube opened now, so the first song doesn't wait for it.
     app.rt.spawn(rymplayer::innertube::warm_up());
     app.wake = Some(el.create_proxy());
+    // Signed in but nothing kept (signed out and in before this was read): ask the account.
+    if app.liked_tracks.is_empty() {
+        app.fetch_likes();
+    }
     // A crash report from last time is waiting: say so once, the report itself is kept.
     if rymplayer::crash::pending().is_some() {
         let msg = app.tr("RyM Engine سكّر فجأة آخر مرة، انحفظ تقرير بالمجلد", "RyM Engine closed unexpectedly last time; a report was saved").to_string();
@@ -5869,15 +5903,29 @@ mod tests {
     }
 
     #[test]
+    fn settings_tabs_and_rows_are_clickable_nodes() {
+        use super::{Page, Shelf, a11y::SETTING_BASE, build_a11y_tree};
+        let items = vec![("Sound".to_string(), true), ("Automix DJ: Off".to_string(), false)];
+        let build = |page| build_a11y_tree(page, Shelf::Recent, false, "", "", &[], false, None, &[], &[], &[], &items, 0, false);
+        let tree = build(Page::Settings);
+        for (i, (label, on)) in items.iter().enumerate() {
+            let node = tree.nodes.iter().find(|(id, _)| id.0 == SETTING_BASE + i as u64).map(|(_, n)| n).expect("a node per item");
+            assert_eq!((node.label(), node.is_selected()), (Some(label.as_str()), Some(*on)));
+            assert!(node.supports_action(accesskit::Action::Click));
+        }
+        assert!(!build(Page::Songs).nodes.iter().any(|(id, _)| id.0 >= SETTING_BASE), "Settings only");
+    }
+
+    #[test]
     fn a11y_tree_builds_valid_nodes() {
         let songs = vec!["فيروز · نسم علينا الهوى".to_string(), "كاظم الساهر · زيديني عشقاً".to_string()];
-        let tree = super::build_a11y_tree(super::Page::Songs, super::Shelf::Recent, true, "فيروز", "فيروز · نسم علينا الهوى", &songs, false, Some(1), &[], &[], &[], 0, true);
+        let tree = super::build_a11y_tree(super::Page::Songs, super::Shelf::Recent, true, "فيروز", "فيروز · نسم علينا الهوى", &songs, false, Some(1), &[], &[], &[], &[], 0, true);
         assert_eq!(tree.focus, accesskit::NodeId(super::a11y::SONG_BASE + 1));
         assert!(tree.nodes.iter().any(|(id, n)| *id == super::a11y::ROOT && n.label() == Some("RyM Engine")));
         assert!(tree.nodes.iter().any(|(id, n)| *id == super::a11y::PLAY && n.label() == Some("إيقاف مؤقت")));
         assert!(tree.nodes.iter().any(|(id, n)| *id == super::a11y::SEARCH && n.value() == Some("فيروز")));
 
-        let en = super::build_a11y_tree(super::Page::Songs, super::Shelf::Recent, false, "", "", &songs, false, None, &[], &[], &[], 0, false);
+        let en = super::build_a11y_tree(super::Page::Songs, super::Shelf::Recent, false, "", "", &songs, false, None, &[], &[], &[], &[], 0, false);
         assert!(en.nodes.iter().any(|(id, n)| *id == super::a11y::PLAY && n.label() == Some("Play")));
         assert!(en.nodes.iter().any(|(id, n)| *id == super::a11y::SEARCH && n.label() == Some("Search YouTube Music")));
     }
@@ -5887,7 +5935,7 @@ mod tests {
         let songs = vec!["a".to_string(), "b".to_string()];
         let queue = vec!["b".to_string()];
         let sliders = vec![("Blur".to_string(), 6.0, 0.0, 40.0)];
-        let build = |page| super::build_a11y_tree(page, super::Shelf::Recent, false, "", "", &songs, false, None, &queue, &sliders, &[], 1, true);
+        let build = |page| super::build_a11y_tree(page, super::Shelf::Recent, false, "", "", &songs, false, None, &queue, &sliders, &[], &[], 1, true);
         let has = |t: &accesskit::TreeUpdate, id: u64| t.nodes.iter().any(|(n, _)| *n == accesskit::NodeId(id));
 
         let q = build(super::Page::Queue);
@@ -5965,19 +6013,19 @@ mod tests {
     fn home_cards_are_clickable_nodes() {
         use super::{EXPRESSIVE, Page, Shelf, a11y::HOME_BASE, build_a11y_tree};
         let cards = vec!["أغنية 1".to_string(), "فيروز".to_string()];
-        let on_home = build_a11y_tree(Page::Home, Shelf::Recent, false, "", "", &[], false, None, &[], &[], &cards, EXPRESSIVE, true);
+        let on_home = build_a11y_tree(Page::Home, Shelf::Recent, false, "", "", &[], false, None, &[], &[], &cards, &[], EXPRESSIVE, true);
         for (i, name) in cards.iter().enumerate() {
             let node = on_home.nodes.iter().find(|(id, _)| id.0 == HOME_BASE + i as u64).map(|(_, n)| n).expect("a node per card");
             assert_eq!(node.label(), Some(name.as_str()));
             assert!(node.supports_action(accesskit::Action::Click));
         }
-        let on_songs = build_a11y_tree(Page::Songs, Shelf::Recent, false, "", "", &[], false, None, &[], &[], &cards, EXPRESSIVE, true);
+        let on_songs = build_a11y_tree(Page::Songs, Shelf::Recent, false, "", "", &[], false, None, &[], &[], &cards, &[], EXPRESSIVE, true);
         assert!(!on_songs.nodes.iter().any(|(id, _)| id.0 >= HOME_BASE), "the cards belong to the Home page only");
     }
 
     #[test]
     fn names_are_unique_in_the_tree() {
-        let t = super::build_a11y_tree(super::Page::Home, super::Shelf::Recent, false, "", "", &[], false, None, &[], &[], &[], super::EXPRESSIVE, true);
+        let t = super::build_a11y_tree(super::Page::Home, super::Shelf::Recent, false, "", "", &[], false, None, &[], &[], &[], &[], super::EXPRESSIVE, true);
         assert_eq!(t.nodes.iter().filter(|(_, n)| n.role() == accesskit::Role::Tab).count(), 5);
         let (pages, shelves) = (super::a11y::PAGE_BASE..super::a11y::PAGE_BASE + 5, super::a11y::SHELF_BASE..super::a11y::SHELF_BASE + 6);
         let mut names: Vec<String> = t.nodes.iter().filter(|(id, _)| pages.contains(&id.0) || shelves.contains(&id.0)).filter_map(|(_, n)| n.label().map(str::to_string)).collect();

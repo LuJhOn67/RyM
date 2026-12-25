@@ -26,6 +26,13 @@ pub(super) struct Row {
 /// What a press does.
 pub(super) type Act = fn(&mut App);
 
+/// What a screen reader's click on a Settings item does.
+#[derive(Clone, Copy)]
+pub(super) enum Press {
+    Tab(usize),
+    Row(Act),
+}
+
 /// Where each of `widths` goes when laid out from `x`, `gap` apart, going to the next line (`line` lower) past `max_x`.
 fn flow(widths: &[f32], x: f32, max_x: f32, gap: f32, line: f32) -> Vec<[f32; 2]> {
     let (mut at, mut y) = (x, 0.0);
@@ -68,6 +75,7 @@ impl App {
             if ui.button(fonts, r, &row.value) {
                 pressed = Some(row.act);
             }
+            self.settings_spoken.push((format!("{}: {}", row.label, row.value), row.on, Press::Row(row.act)));
         }
         if let Some(act) = pressed {
             act(self);
@@ -124,9 +132,10 @@ impl App {
         let tab = self.settings_tab;
         let (picked, below) = self.chips(ui, fonts, [x, y, max_x], k, &names, |i| i == tab);
         if let Some(i) = picked {
-            self.settings_tab = i;
-            (self.settings_scroll, self.settings_scroll_to) = (0.0, 0.0);
+            self.open_settings_tab(i);
         }
+        let open = self.settings_tab;
+        self.settings_spoken = names.iter().enumerate().map(|(i, n)| (n.to_string(), i == open, Press::Tab(i))).collect();
         y = below + 12.0 * k;
         y = match tab {
             0 => self.account_tab(ui, fonts, x, y, max_x, k),
@@ -146,6 +155,11 @@ impl App {
         self.settings_h = y + 40.0 * k + self.settings_scroll - top;
     }
 
+    pub(super) fn open_settings_tab(&mut self, i: usize) {
+        self.settings_tab = i;
+        (self.settings_scroll, self.settings_scroll_to) = (0.0, 0.0);
+    }
+
     fn account_tab(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, mut y: f32, max_x: f32, k: f32) -> f32 {
         y = self.setting_head(ui, fonts, x, y, k, "YouTube Music");
         let signed_in = rymplayer::secret::has_cookie();
@@ -160,8 +174,12 @@ impl App {
         y += 30.0 * k;
         if signed_in {
             if ui.button(fonts, [x, y, 150.0 * k, 34.0 * k], self.tr("تسجيل الخروج", "Sign out")) {
-                self.sign_out();
-                self.toast(self.tr("تم تسجيل الخروج", "Signed out"));
+                if super::points::pressed_twice(&mut self.reset_asked, super::accounts::SIGN_OUT) {
+                    self.sign_out();
+                    self.toast(self.tr("تم تسجيل الخروج", "Signed out"));
+                } else {
+                    self.toast(self.tr("اضغط مرة ثانية للتأكيد", "Press again to confirm"));
+                }
             }
         } else if ui.button(fonts, [x, y, 230.0 * k, 34.0 * k], self.tr("تسجيل الدخول بيوتيوب ميوزك", "Sign in to YouTube Music")) {
             self.start_sign_in();
@@ -405,7 +423,10 @@ impl App {
             n => format!("{n} {}", self.tr("ث", "s")),
         };
         let rows = [
-            self.switch("كمّل براديو من تخلص القائمة", "Radio when the list ends", self.auto_radio, |a| a.auto_radio ^= true),
+            self.switch("كمّل براديو من تخلص القائمة", "Radio when the list ends", self.auto_radio, |a| {
+                a.auto_radio ^= true;
+                a.save_theme();
+            }),
             self.switch("مزج تلقائي (Automix)", "Automix DJ", self.config.automix, |a| {
                 a.config.automix ^= true;
                 a.save_config();
