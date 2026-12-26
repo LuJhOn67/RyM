@@ -1296,6 +1296,11 @@ fn wire(ui: &AppWindow, st: &Shared) {
         let st = st.clone();
         app.on_play(move |key| play_key(&st, &key));
     }
+    // Only on Windows: the app it sends people to has no Linux build yet.
+    app.set_sunset_open(cfg!(windows));
+    app.on_sunset_download(|| {
+        let _ = rymplayer::updates::open_link("https://github.com/LuJhOn67/RyM/releases/latest");
+    });
     {
         let st = st.clone();
         app.on_rest(move |key| {

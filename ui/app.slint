@@ -488,6 +488,9 @@ export global App {
     in property <string> confirm-no;
     callback confirm-done(bool);
     callback prompt-done(bool);
+    // This app is being retired: said at start, in both languages at once.
+    in-out property <bool> sunset-open;
+    callback sunset-download();
     callback peer-choice(bool);
 }
 
@@ -4307,6 +4310,30 @@ export component AppWindow inherits Window {
                     alignment: LayoutAlignment.end;
                     Button { text: App.tr("Cancel"); clicked => { App.prompt-done(false); } }
                     Button { text: App.tr("OK"); strong: true; clicked => { App.prompt-done(true); } }
+                }
+            }
+        }
+    }
+    if App.sunset-open: Rectangle {
+        background: Theme.scrim;
+        TouchArea { }
+        Rectangle {
+            width: min(root.width - 40px, 520px);
+            height: scol.preferred-height;
+            border-radius: (18px) * Theme.round;
+            background: Theme.raised;
+            border-width: 1px;
+            border-color: Theme.border;
+            scol := VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                Text { text: "RyM Slint راح يتوقف بالإصدارات الجاية، وما راح تجيه تحديثات بعد. نزّل RyM Engine REV2."; font-size: 17px; color: Theme.text; wrap: word-wrap; horizontal-alignment: right; }
+                Text { text: "RyM Slint will be retired in coming versions and will get no more updates. Download RyM Engine REV2."; font-size: 17px; color: Theme.text; wrap: word-wrap; horizontal-alignment: left; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: LayoutAlignment.end;
+                    Button { text: "لاحقاً · Later"; clicked => { App.sunset-open = false; } }
+                    Button { text: "تنزيل · Download"; strong: true; clicked => { App.sunset-open = false; App.sunset-download(); } }
                 }
             }
         }
