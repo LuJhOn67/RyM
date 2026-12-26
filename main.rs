@@ -319,6 +319,8 @@ struct App {
     tint: [u8; 3],
     /// The theme and accent of the frame being drawn.
     look: look::Look,
+    /// The theme whose pattern the graphics card holds.
+    pattern_of: Option<rymplayer::themes::Theme>,
     /// The moving wave and the turning record.
     motion: look::Motion,
     /// How much red and blue bend apart at the glass's edge.
@@ -2160,6 +2162,13 @@ impl App {
         }
         self.look = self.look_now();
         self.move_look(dt);
+        // The painted theme's background pattern, sent to the card only when the theme changes.
+        let painted = self.look.bg.and_then(|_| look::theme(&self.config));
+        if let Some(g) = self.gpu.as_mut().filter(|_| painted != self.pattern_of) {
+            let tile = painted.as_ref().and_then(|t| t.tile());
+            g.glass.set_pattern(&g.device, &g.queue, tile.as_ref().map(|(w, h, px)| (*w, *h, px.as_slice())));
+            self.pattern_of = painted;
+        }
         let srgb = self.gpu.as_ref().is_some_and(|g| g.config.format.is_srgb());
         let lit = |c: [f32; 3]| look::linear(c, srgb);
         ui.light = self.look.light;
@@ -4321,6 +4330,7 @@ impl ApplicationHandler<UserEvent> for App {
         let window = g.window.clone();
         self.ui = Some(ui::Ui::new(&g.device, g.config.format, &g.glass.views[2]));
         self.gpu = Some(g);
+        self.pattern_of = None;
         self.start_media(&window);
         self.title();
         self.check_points_reset();
@@ -5107,7 +5117,9 @@ impl App {
         self.rect[0] = self.rect[0].clamp(40.0 - self.rect[2], (sw - 40.0).max(0.0));
         self.rect[1] = self.rect[1].clamp(40.0 - self.rect[3], (sh - 40.0).max(0.0));
         let style_val = self.style as f32 + if self.desktop_glass { 10.0 } else { 0.0 };
-        let aurora_bass = if self.style == 0 && self.config.aurora && !self.config.less_motion {
+        // HEARTBEAT is the highest effect bit: a theme that beats takes the bass too.
+        let beats = self.config.aurora || self.look.deco[3] >= glass::HEARTBEAT;
+        let aurora_bass = if self.style == 0 && beats && !self.config.less_motion {
             let b = self.audio.as_ref().map_or(0.0, |a| a.bands().0);
             b.max(0.08)
         } else {
@@ -5127,8 +5139,10 @@ impl App {
             k,
             style: style_val,
             tint: glass::rgb(self.look.bg.unwrap_or(self.tint)),
+            deco: self.look.deco,
             ..Default::default()
         };
+        u.deco[2] = if self.config.less_motion { 0.0 } else { self.at * 1000.0 * self.look.deco[2] };
         // Expressive: the window is the scheme's surface, the panels its container.
         if let Some(r) = self.roles() {
             u.surface = r.surface as f32;
@@ -5490,6 +5504,7 @@ fn main() {
         shelf: Shelf::Recent,
         playlists: Vec::new(),
         gpu: None,
+        pattern_of: None,
         picture,
         rect: [420.0, 140.0, 640.0, 220.0],
         mouse: [0.0; 2],

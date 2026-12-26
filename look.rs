@@ -21,6 +21,9 @@ pub(super) struct Look {
     pub light: bool,
     /// The colour the expressive layout's scheme grows from.
     pub seed: Option<[u8; 3]>,
+    /// The glass's extras for a painted theme (`glass::Uniforms::deco`), except that [2] is how
+    /// fast its pattern falls, in pixels a millisecond.
+    pub deco: [f32; 4],
 }
 
 const NIER: &str = "NieR";
@@ -64,7 +67,7 @@ pub(super) fn linear(c: [f32; 3], srgb: bool) -> [f32; 3] {
 }
 
 /// The theme `config.palette` names, as the Slint app reads it: a built-in, "Custom", or none.
-fn theme(c: &Config) -> Option<Theme> {
+pub(super) fn theme(c: &Config) -> Option<Theme> {
     match c.palette.as_str() {
         "" => None,
         "Custom" => c.custom_theme.clone(),
@@ -94,6 +97,15 @@ fn from_cover([r, g, b]: [u8; 3], dark: bool) -> [f32; 3] {
     unit([(c >> 16) as u8, (c >> 8) as u8, c as u8])
 }
 
+/// What a painted theme asks of the glass: square ones get solid panes with a line round them.
+fn deco(t: &Theme) -> [f32; 4] {
+    let bg = rgb(&t.bg);
+    let packed = |hex: &str| glass::rgb(over(hex, bg).map(|v| (v * 255.0).round() as u8));
+    let has = [(t.round == 0.0, glass::FLAT), (t.name == NIER, glass::HARD_SHADOW), (t.vignette, glass::VIGNETTE), (t.heartbeat, glass::HEARTBEAT)];
+    let line = if t.heartbeat { &t.accent } else { &t.border };
+    [packed(&t.raised), packed(line), t.fall(), has.iter().filter(|h| h.0).map(|h| h.1).sum()]
+}
+
 /// `cover` is set when the accent follows the song; `day` is the layout's own light mode. A
 /// see-through window keeps its glass: only the accent applies, and not a light theme's dark one.
 fn look(theme: Option<&Theme>, cover: Option<[u8; 3]>, see_through: bool, day: bool) -> Look {
@@ -111,6 +123,7 @@ fn look(theme: Option<&Theme>, cover: Option<[u8; 3]>, see_through: bool, day: b
         nier: painted.is_some_and(|t| t.name == NIER),
         light,
         seed: cover.or_else(|| theme.map(|t| rgb(&t.accent))),
+        deco: painted.map_or([0.0; 4], deco),
     }
 }
 
@@ -139,7 +152,8 @@ impl App {
     /// Before a frame: this moment's bars, and the record a little further round.
     pub(super) fn move_look(&mut self, dt: f32) {
         let live = self.playing && !self.config.less_motion;
-        self.motion.moved = false;
+        // A falling pattern needs frames of its own.
+        self.motion.moved = live && self.look.deco[2] > 0.0;
         self.motion.wave = match &self.audio {
             Some(a) if live && self.config.visualizer => wave(&a.loudness(1.02), &mut self.motion.peak),
             _ => None,
@@ -380,6 +394,17 @@ mod tests {
         let all = themes::presets();
         assert_eq!(next_palette(&all[all.len() - 1].name, false), "NieR");
         assert_eq!(next_palette("NieR", false), "");
+    }
+
+    #[test]
+    fn a_painted_theme_says_what_its_glass_does() {
+        let of = |name: &str, see_through| look(theme(&Config { palette: name.into(), ..Config::default() }).as_ref(), None, see_through, false).deco;
+        assert_eq!(of("Tactical Beige", false)[3], glass::FLAT);
+        assert_eq!(of("NieR", false)[3], glass::FLAT + glass::HARD_SHADOW);
+        assert_eq!(of("Ashen Remorse", false)[3], glass::VIGNETTE + glass::HEARTBEAT);
+        assert_eq!(of("Stellar Neon", false)[3], 0.0);
+        assert!(of("Lo-Fi Rain", false)[2] > 0.0, "the rain falls");
+        assert_eq!(of("Ashen Remorse", true), [0.0; 4], "through glass nothing is painted");
     }
 
     #[test]
