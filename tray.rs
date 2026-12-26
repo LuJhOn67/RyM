@@ -120,6 +120,7 @@ impl App {
         #[cfg(not(windows))]
         let there = false;
         let Some(g) = &self.gpu else { return };
+        super::let_animate(&g.window);
         if !there {
             g.window.set_minimized(true);
             return;
@@ -133,6 +134,7 @@ impl App {
     fn show_window(&mut self) {
         self.tray.hidden = false;
         if let Some(g) = &self.gpu {
+            super::let_animate(&g.window);
             g.window.set_visible(true);
             g.window.set_minimized(false);
             g.window.focus_window();

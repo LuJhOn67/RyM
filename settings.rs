@@ -269,6 +269,7 @@ impl App {
                     tb.set_backdrop(a.desktop_glass);
                 }
                 a.save_theme();
+                a.say_glass();
             }));
             rows.insert(1, self.switch("انكسار سطح المكتب", "Bend the desktop behind", self.desktop_capture, |a| {
                 a.desktop_capture ^= true;

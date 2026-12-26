@@ -93,6 +93,7 @@ impl App {
         // Twice on the bar maximizes, as Windows' own bar does.
         if !self.mini_mode && self.bar_pressed.is_some_and(|t| t.elapsed().as_millis() < 400) {
             self.bar_pressed = None;
+            super::let_animate(window);
             window.set_maximized(!window.is_maximized());
         } else {
             self.bar_pressed = Some(Instant::now());
@@ -135,6 +136,7 @@ impl App {
             ui.icon(icon, [r[0] + (r[2] - s) / 2.0, r[1] + (r[3] - s) / 2.0, s, s], [1.0, 1.0, 1.0, if hot { 1.0 } else { 0.82 }]);
             // On the press, like the rest of the app: a resize ends with a release that could land here.
             if hot && ui.pressed {
+                super::let_animate(&window);
                 match i {
                     0 => window.set_minimized(true),
                     1 => window.set_maximized(!maximized),

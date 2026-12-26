@@ -1844,13 +1844,7 @@ impl App {
                     tb.set_backdrop(self.desktop_glass);
                 }
                 self.save_theme();
-                let msg = if self.desktop_glass {
-                    self.tr("زجاج على سطح المكتب: شغال ✨", "Desktop Glass: On ✨")
-                } else {
-                    self.tr("زجاج على سطح المكتب: طافي", "Desktop Glass: Off")
-                }
-                .to_string();
-                self.toast(msg);
+                self.say_glass();
             }
             Key::Character(c) if c == "[" && !ctrl => self.nudge_lyrics(-0.5),
             Key::Character(c) if c == "]" && !ctrl => self.nudge_lyrics(0.5),
@@ -2834,6 +2828,19 @@ impl App {
         let at = usize::from(rows.first().is_some_and(|r| r.kind == home::Kind::UpNext));
         rows.splice(at..at, home::feed_rows(&self.for_you, self.config.arabic));
         (rows, shown)
+    }
+
+    /// What the glass switch did: on can still show nothing, under a painted colour theme.
+    fn say_glass(&mut self) {
+        let msg = if !self.desktop_glass {
+            self.tr("زجاج على سطح المكتب: طافي", "Desktop Glass: Off")
+        } else if self.see_through() {
+            self.tr("زجاج على سطح المكتب: شغال ✨", "Desktop Glass: On ✨")
+        } else {
+            self.tr("الزجاج شغال، بس ثيم الألوان مغطيه بهذا الشكل", "Glass is on, but the colour theme covers it in this layout")
+        }
+        .to_string();
+        self.toast(msg);
     }
 
     /// The right button's menu for a song that is not a row of the open list.
@@ -3865,6 +3872,7 @@ impl App {
             Action::Click => {
                 if id == a11y::MINIMIZE || id == a11y::MAXIMIZE {
                     if let Some(g) = &self.gpu {
+                        let_animate(&g.window);
                         if id == a11y::MINIMIZE {
                             g.window.set_minimized(true);
                         } else {
@@ -4319,6 +4327,10 @@ impl ApplicationHandler<UserEvent> for App {
             self.accesskit = Some(accesskit_winit::Adapter::with_event_loop_proxy(el, &window, proxy));
         }
         window.set_visible(true);
+        #[cfg(windows)]
+        if let Some(h) = hwnd_of(&window) {
+            capture::watch_system_commands(h);
+        }
         let scale = look::scale(&window, &self.config);
         if self.bench.is_some() {
             window.set_maximized(true);
@@ -4656,14 +4668,10 @@ impl App {
     /// while it is wanted (the switch, desktop glass, the liquid glass style, a visible window).
     #[cfg(windows)]
     fn sync_capture(&mut self) {
-        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         let ar = self.config.arabic;
         let see_through = self.see_through();
         let Some(g) = &mut self.gpu else { return };
-        let hwnd = match g.window.window_handle().map(|h| h.as_raw()) {
-            Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get()),
-            _ => None,
-        };
+        let hwnd = hwnd_of(&g.window);
         if !self.desktop_capture {
             self.capture_failed = false;
             self.capture_retry_at = None;
@@ -4699,6 +4707,10 @@ impl App {
                 let _ = capture::hide_from_capture(h, false);
             }
             return;
+        }
+        // Windows is animating the window: stay in its picture, and look again just after.
+        if capture::held() {
+            self.capture_retry_at = Some(Instant::now() + std::time::Duration::from_millis(500));
         }
         if self.capture_retry_at.is_some_and(|t| Instant::now() < t) {
             return;
@@ -5453,6 +5465,24 @@ fn plain_picture() -> image::RgbaImage {
 
 /// Replaces `tracks` with `list`, keeping the currently playing track (if any) in `tracks`
 /// and returning its index.
+fn hwnd_of(window: &Window) -> Option<isize> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get()),
+        _ => None,
+    }
+}
+
+/// Before the window is minimized, maximized, hidden or shown again: see `capture::let_animate`.
+fn let_animate(window: &Window) {
+    #[cfg(windows)]
+    if let Some(h) = hwnd_of(window) {
+        capture::let_animate(h);
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
 /// Where `t` is in `tracks`; added at the end when it isn't there.
 fn row_of(tracks: &mut Vec<Track>, t: Track) -> usize {
     tracks.iter().position(|x| x.video_id == t.video_id).unwrap_or_else(|| {
