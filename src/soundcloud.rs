@@ -58,6 +58,7 @@ async fn or_ytdlp(ours: Result<Vec<Track>>, what: &str) -> Result<Vec<Track>> {
 }
 
 async fn list(what: &str) -> Result<Vec<Track>> {
+    crate::yt_dlp_allowed()?;
     let mut cmd = tokio::process::Command::new("yt-dlp");
     cmd.args(["--flat-playlist", "-J", "--no-warnings", "--playlist-end", "100"]).arg(what);
     #[cfg(windows)]

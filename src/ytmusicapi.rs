@@ -73,6 +73,9 @@ pub fn use_engine(e: Engine) {
 }
 
 pub fn engine() -> Engine {
+    if crate::python_off() {
+        return Engine::Builtin;
+    }
     Engine::from_index(ENGINE.load(Ordering::Relaxed))
 }
 

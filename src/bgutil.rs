@@ -282,7 +282,12 @@ async fn install_bgutil() -> Result<String> {
     run(command("npx").current_dir(&server).arg("tsc"), "npx tsc").await?;
     // The plugin lets yt-dlp use it too (it looks in the same folder).
     let mut plugin = Err(anyhow!("Python wasn't found"));
-    for python in if cfg!(windows) { ["python", "py", "python3"] } else { ["python3", "python", "py"] } {
+    let pythons: &[&str] = match (crate::python_off(), cfg!(windows)) {
+        (true, _) => &[],
+        (false, true) => &["python", "py", "python3"],
+        (false, false) => &["python3", "python", "py"],
+    };
+    for &python in pythons {
         if command(python).arg("--version").output().await.is_ok_and(|o| o.status.success()) {
             plugin = run(command(python).args(["-m", "pip", "install", "-U", "bgutil-ytdlp-pot-provider"]), "pip").await;
             break;
@@ -292,6 +297,7 @@ async fn install_bgutil() -> Result<String> {
         *f = None;
     }
     Ok(match plugin {
+        _ if crate::python_off() => format!("bgutil {VERSION} installed"),
         Ok(()) => format!("bgutil {VERSION} installed, with yt-dlp's plugin"),
         Err(e) => format!("bgutil {VERSION} installed (yt-dlp's plugin: {e})"),
     })

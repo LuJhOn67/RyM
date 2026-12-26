@@ -90,6 +90,8 @@ pub fn download_best(best: bool) {
 /// Which way songs are fetched; the apps call this with their setting.
 pub fn use_source(source: crate::config::Source) {
     use crate::config::Source;
+    // Without yt-dlp there is one way left to fetch a song.
+    let source = if crate::python_off() { Source::InnerTube } else { source };
     SOURCE.store(match source { Source::Auto => 0, Source::YtDlp => 1, Source::InnerTube => 2 }, Ordering::Relaxed);
 }
 
@@ -659,6 +661,7 @@ fn page(video_id: &str) -> String {
 const YTDLP_QUICK: &str = "youtube:player_client=web_music;player_skip=webpage,configs";
 
 fn ytdlp_command(video_id: &str, quick: bool) -> Result<tokio::process::Command> {
+    crate::yt_dlp_allowed()?;
     let mut cmd = tokio::process::Command::new("yt-dlp");
     cmd.args(["--js-runtimes", "node", "-f", "774/251/141/140/bestaudio", "--no-playlist"]);
     if let Ok(cookie) = crate::secret::read_cookie_io()
@@ -726,6 +729,7 @@ async fn ytdlp(video_id: &str, out: &Path) -> Result<(Option<f32>, PathBuf)> {
 }
 
 async fn ytdlp_once(video_id: &str, out: &Path, quick: bool) -> Result<(Option<f32>, PathBuf)> {
+    crate::yt_dlp_allowed()?;
     let mut cmd = tokio::process::Command::new("yt-dlp");
     cmd.args(["--js-runtimes", "node", "-f", "774/251/141/140/bestaudio", "--no-playlist", "--no-progress", "--no-part"])
         .args(["--print", "after_move:%(duration)s\t%(filepath)s", "-o"])

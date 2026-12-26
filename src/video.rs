@@ -112,6 +112,7 @@ fn youtube_rows(found: &serde_json::Value) -> Vec<crate::api::Track> {
 
 /// yt-dlp with the signed-in account (YouTube) and Node.js for YouTube's player code.
 fn ytdlp() -> Result<tokio::process::Command> {
+    crate::yt_dlp_allowed()?;
     let mut cmd = tokio::process::Command::new("yt-dlp");
     cmd.args(["--js-runtimes", "node"]);
     if let Ok(cookie) = crate::secret::read_cookie_io()

@@ -62,6 +62,24 @@ pub mod video;
 pub mod vlc;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static NO_PYTHON: AtomicBool = AtomicBool::new(false);
+
+/// For an app that ships without Python tools: yt-dlp, the ytmusicapi bridge and pip are never run.
+pub fn no_python() {
+    NO_PYTHON.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn python_off() -> bool {
+    NO_PYTHON.load(Ordering::Relaxed)
+}
+
+/// What every start of yt-dlp asks first.
+pub(crate) fn yt_dlp_allowed() -> anyhow::Result<()> {
+    anyhow::ensure!(!python_off(), "this app runs without Python tools, so yt-dlp is not used");
+    Ok(())
+}
 
 /// The version shown in the apps ("6.7").
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
