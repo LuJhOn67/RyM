@@ -2159,6 +2159,7 @@ impl App {
         self.look = self.look_now();
         self.move_look(dt);
         (ui.light, ui.colors, ui.accent) = (self.look.light, self.look.colors, self.look.accent);
+        ui.round = self.look.round.unwrap_or(1.0);
         // A menu opened by this frame's click (the ••• button) must not be closed by that same click.
         let menu_before = self.menu.is_some();
         // The mini player draws no menu, so one left open must not freeze it.
@@ -5168,6 +5169,9 @@ impl App {
             rects[7] = card;
             info[7] = [18.0 * k, 2.0, 0.0, 0.0];
         }
+        // The theme's corners on the glass too (a shape's first number is its radius).
+        let round = self.look.round.unwrap_or(1.0);
+        info.iter_mut().for_each(|i| i[0] *= round);
         // The screen behind the window: its corner in the monitor's pixels, and whether a picture is in.
         // A maximized or full-screen window has no edges to bend at.
         let edged = !g.window.is_maximized() && g.window.fullscreen().is_none();

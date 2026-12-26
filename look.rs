@@ -11,6 +11,8 @@ pub(super) struct Look {
     pub colors: Option<ui::Colors>,
     /// Bars' filled parts and the chosen tab; `None`: white.
     pub accent: Option<[f32; 3]>,
+    /// How round the theme's corners are (1 as the layout's, 0 sharp); `None`: the layout's.
+    pub round: Option<f32>,
     /// The background to paint instead of the cover's glow.
     pub bg: Option<[u8; 3]>,
     /// The glass is shaded for a light background.
@@ -61,6 +63,7 @@ fn look(theme: Option<&Theme>, cover: Option<[u8; 3]>, see_through: bool, day: b
         }),
         accent: cover.map(|c| from_cover(c, !light)).or_else(|| theme.filter(|t| t.dark || !see_through).map(|t| unit(rgb(&t.accent)))),
         bg: painted.map(|t| rgb(&t.bg)),
+        round: painted.map(|t| t.round),
         light,
         seed: cover.or_else(|| theme.map(|t| rgb(&t.accent))),
     }
@@ -300,6 +303,16 @@ pub(super) struct Motion {
 
 #[cfg(test)]
 mod tests {
+    /// A theme brings its corners with its colours; a see-through window keeps the layout's own.
+    #[test]
+    fn a_painted_theme_brings_its_corners() {
+        let beige = rymplayer::themes::preset("Tactical Beige").unwrap();
+        let round = |theme, see_through| super::look(theme, None, see_through, false).round;
+        assert_eq!(round(Some(&beige), false), Some(0.0));
+        assert_eq!(round(Some(&beige), true), None);
+        assert_eq!(round(None, false), None);
+    }
+
     use super::*;
     use rymplayer::themes;
 
