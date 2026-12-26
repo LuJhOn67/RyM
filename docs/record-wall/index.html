@@ -1,0 +1,557 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Record Wall</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ink:#17181c; --soft:rgba(23,24,28,.46); --ease:cubic-bezier(.2,.8,.2,1);
+  --ui:"Manrope","Helvetica Neue",Arial,sans-serif; --mono:"JetBrains Mono",ui-monospace,Menlo,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:100%;height:100%;overflow:hidden;background:#e9e9ec;color:var(--ink);font-family:var(--ui);user-select:none;-webkit-user-select:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+img{display:block;-webkit-user-drag:none}
+[hidden]{display:none!important}
+
+#stage{position:absolute;left:50%;top:50%;width:1600px;height:893px;transform-origin:center}
+#room{position:absolute;inset:0;width:1600px;height:893px;object-fit:cover}
+#ui{position:absolute;overflow:hidden}
+
+/* header */
+header{position:absolute;left:28px;right:28px;top:22px;display:flex;justify-content:space-between;align-items:center}
+.who{display:flex;gap:10px;align-items:center}
+.who img{width:34px;height:34px;border-radius:50%;object-fit:cover}
+.who b{display:block;font-size:16px;font-weight:500;line-height:1.15}
+.who small{display:block;font-size:10px;color:var(--soft);white-space:pre}
+.info{display:flex;gap:34px;align-items:center}
+.weather{display:flex;gap:9px;align-items:center}
+.weather b,.clock b{display:block;font-size:14px;font-weight:600;line-height:1.2}
+.weather small,.clock small{display:block;font-size:10px;color:var(--soft)}
+.clock{text-align:center}
+.bell{display:flex;align-items:center;height:28px;padding-left:18px;border-left:1px solid rgba(23,24,28,.18);margin-left:-16px}
+svg{fill:none;stroke:currentColor;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}
+
+.toggle{position:absolute;top:26px;left:50%;transform:translateX(-50%);display:flex;border:1px solid var(--ink);border-radius:20px;padding:2px}
+.toggle button{font:500 9px var(--mono);text-transform:uppercase;letter-spacing:.06em;padding:4px 12px;border-radius:20px;transition:background .25s,color .25s}
+.toggle button[aria-pressed=true]{background:var(--ink);color:#fff}
+.hint{position:absolute;left:0;right:0;text-align:center;font:400 9px var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--soft);transition:opacity .3s}
+
+/* cover row */
+#row{position:absolute;left:0;right:0;top:158px;height:250px;overflow:hidden;cursor:grab;touch-action:none;transition:opacity .4s var(--ease),transform .4s var(--ease)}
+#row.drag{cursor:grabbing}
+#row button{position:absolute;left:50%;top:40px;width:120px;height:120px;margin-left:-60px;cursor:inherit;border-radius:4px;transition:transform .7s var(--ease)}
+#row img{width:120px;height:120px;border-radius:4px;object-fit:cover;box-shadow:0 14px 26px -14px rgba(92,62,150,.7);transition:transform .6s var(--ease);background:#ddd}
+#row button[aria-current=true] img{transform:scale(1.3)}
+.caption{position:absolute;left:0;right:0;top:188px;text-align:center;font-size:10px;line-height:1.45;pointer-events:none}
+.caption b{display:block;font-weight:600}
+.caption span{display:block}
+.caption span:last-child{color:var(--soft)}
+.out #row{opacity:0;transform:translateY(18px);pointer-events:none}
+.out .hint{opacity:0}
+
+/* shelf */
+#shadow{position:absolute;top:662px;height:12px;background:rgba(40,30,70,.34);filter:blur(7px);border-radius:50%}
+.spine{position:absolute;width:17.4px;transform-origin:50% 100%;border-radius:1.6px 1.6px 0 0;overflow:hidden;
+  transform:translateY(var(--lift,0px)) rotate(var(--lean));transition:transform .35s var(--ease),filter .35s;
+  box-shadow:inset 1px 0 0 rgba(255,255,255,.38),inset -4px 0 5px -3px rgba(0,0,0,.55);color:#f6f3ec}
+.spine.light{color:var(--ink)}
+.spine:hover,.spine:focus-visible{--lift:-12px}
+.spine.pulled{--lift:-34px;filter:brightness(.82)}
+.spine .txt{position:absolute;left:0;right:0;top:5px;bottom:14px;margin:auto;writing-mode:vertical-rl;transform:rotate(180deg);
+  white-space:nowrap;overflow:hidden;text-align:left;line-height:17.4px}
+.spine .txt b{font-size:6.6px;font-weight:800;text-transform:uppercase}
+.spine .txt i{font:normal 400 5.2px var(--mono);opacity:.75;margin-block:0;margin-inline-start:4px}
+.spine .glyph{position:absolute;left:5px;bottom:4px;width:7px;height:7px;border:.8px solid currentColor;border-radius:50%}
+.spine .glyph::after{content:"";position:absolute;left:50%;top:50%;width:1.6px;height:1.6px;margin:-.8px;border-radius:50%;background:currentColor}
+#tip{position:absolute;transform:translate(-50%,-100%);background:var(--ink);color:#fff;border-radius:6px;padding:6px 10px;text-align:center;white-space:nowrap;pointer-events:none;opacity:0;transition:opacity .2s}
+#tip.on{opacity:1}
+#tip b{display:block;font-size:11px;font-weight:600}
+#tip span{display:block;font-size:9px;opacity:.6}
+
+/* record deck: origin = centre of the sleeve */
+#deck{position:absolute;width:0;height:0;visibility:hidden}
+.out #deck,.closing #deck{visibility:visible}
+#sleeve{position:absolute;left:-130px;top:-130px;width:260px;height:260px;z-index:2;box-shadow:0 34px 60px -22px rgba(30,20,55,.55),0 8px 18px -8px rgba(30,20,55,.35)}
+#sleeve img{width:100%;height:100%;object-fit:cover}
+#disc{position:absolute;left:-118px;top:-118px;width:236px;height:236px;border-radius:50%;z-index:1;transition:transform .22s ease-in,opacity .2s;opacity:0;box-shadow:0 18px 34px -16px rgba(20,12,40,.6)}
+.landed #disc{opacity:1;transform:translateX(128px);transition:transform .8s var(--ease),opacity .1s}
+#spin{position:absolute;inset:0;border-radius:50%;animation:spin 1.8s linear infinite;animation-play-state:paused;
+  background:radial-gradient(circle,transparent 0 46px,rgba(255,255,255,.04) 47px 48px,transparent 49px),
+    repeating-radial-gradient(circle,#0c0c0e 0 1.4px,#1d1d21 1.9px,#0c0c0e 2.6px)}
+#spin::before{content:"";position:absolute;inset:0;border-radius:50%;
+  background:conic-gradient(from 20deg,transparent,rgba(255,255,255,.13) 40deg,transparent 80deg 180deg,rgba(255,255,255,.09) 220deg,transparent 260deg)}
+#label{position:absolute;left:76px;top:76px;width:84px;height:84px;border-radius:50%;display:flex;align-items:flex-start;justify-content:center;padding-top:14px;font:500 7px var(--mono);text-transform:uppercase;text-align:center;overflow:hidden}
+#label::after{content:"";position:absolute;left:38px;top:38px;width:8px;height:8px;border-radius:50%;background:#e9e9ec}
+.playing #spin{animation-play-state:running}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+#arm{position:absolute;left:233px;top:-107px;width:0;height:0;z-index:3;opacity:0;transform:rotate(-8deg);transition:transform .9s var(--ease),opacity .2s}
+.landed #arm{opacity:1;transition:transform .9s var(--ease),opacity .5s .35s}
+.playing #arm{transform:rotate(27deg)}
+#arm::before{content:"";position:absolute;left:-13px;top:-13px;width:26px;height:26px;border-radius:50%;background:var(--ink);box-shadow:inset 0 0 0 6px #2c2d33,0 4px 8px -2px rgba(0,0,0,.4)}
+#arm::after{content:"";position:absolute;left:-1.5px;top:0;width:3px;height:112px;border-radius:2px;background:var(--ink)}
+#arm i{position:absolute;left:-5px;top:104px;width:10px;height:22px;border-radius:2px;background:var(--ink);transform:rotate(22deg);transform-origin:50% 20%}
+
+#title{position:absolute;left:28px;max-width:310px;opacity:0;transform:translateY(14px);transition:opacity .2s,transform .2s;pointer-events:none}
+.landed #title{opacity:1;transform:none;transition:opacity .6s var(--ease),transform .6s var(--ease)}
+#title small{display:block;font:400 9px var(--mono);text-transform:uppercase;letter-spacing:.06em}
+#title h1{font-size:44px;font-weight:800;text-transform:uppercase;line-height:.92;letter-spacing:-.04em;margin:8px 0}
+#title em{display:block;font:normal 400 9px var(--mono);text-transform:uppercase;color:var(--soft)}
+
+#player{position:absolute;right:28px;width:236px;padding:10px;border-radius:9px;background:rgba(255,255,255,.55);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  border:1px solid rgba(23,24,28,.09);box-shadow:0 18px 36px -20px rgba(30,20,55,.45);opacity:0;visibility:hidden;transition:opacity .2s,visibility 0s .2s}
+.landed #player{opacity:1;visibility:visible;transition:opacity .5s var(--ease)}
+.now{display:flex;gap:9px;align-items:center}
+.now img{width:40px;height:40px;border-radius:4px;object-fit:cover}
+.now div{flex:1;min-width:0;font-size:10px;line-height:1.5}
+.now b,.now span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.now b{font-weight:600}
+.now span{color:var(--soft)}
+.eq{display:flex;gap:2px;align-items:flex-end;height:14px}
+.eq i{width:2.5px;height:14px;background:var(--ink);transform-origin:bottom;transform:scaleY(.25)}
+.playing .eq i{animation:eq .7s ease-in-out infinite alternate}
+.eq i:nth-child(2){animation-delay:-.5s!important}.eq i:nth-child(3){animation-delay:-.2s!important}.eq i:nth-child(4){animation-delay:-.6s!important}
+@keyframes eq{from{transform:scaleY(.2)}to{transform:scaleY(1)}}
+.keys{display:flex;justify-content:center;gap:22px;margin-top:8px}
+.keys button{display:grid;place-items:center;width:26px;height:26px;border-radius:50%}
+.keys button:hover{background:rgba(23,24,28,.07)}
+.keys svg{width:14px;height:14px;fill:currentColor;stroke:none}
+.playing .i-play,.i-pause{display:none}
+.playing .i-pause{display:block}
+
+.narrow .weather,.narrow .bell{display:none}
+.narrow #title{max-width:58%}
+.narrow #title h1{font-size:27px}
+.narrow #player{width:auto;padding:4px 8px}
+.narrow .now{display:none}
+.narrow .keys{margin:0;gap:6px}
+
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div id="stage">
+  <img id="room" alt="">
+  <div id="shadow"></div>
+  <div id="shelf" role="group" aria-label="Record shelf"></div>
+
+  <main id="ui">
+    <header>
+      <div class="who"><img id="avatar" alt=""><div><b>Michael</b><small>⇥  Logout</small></div></div>
+      <div class="info">
+        <div class="weather">
+          <svg width="30" height="26" viewBox="0 0 30 26" aria-hidden="true"><circle cx="19" cy="9" r="4.5"/><path d="M19 1.500v1.500M26.500 9H28M24.300 3.700l1.100-1.100M24.300 14.300l1.100 1.100M13.700 3.700l-1.100-1.100"/><path d="M7.500 23h12a4.500 4.500 0 0 0 .3-9 6.200 6.200 0 0 0-11.900 1.200A4 4 0 0 0 7.500 23z" fill="#f4f3f7"/></svg>
+          <div><b>18°C</b><small>Little bit cloudy</small></div>
+        </div>
+        <div class="clock"><b id="time"></b><small id="date"></small></div>
+        <div class="bell"><svg width="15" height="16" viewBox="0 0 15 16" aria-label="Notifications" role="img"><path d="M3 11V7a4.500 4.500 0 0 1 9 0v4l1.500 1.500h-12zM6 14.500a1.600 1.600 0 0 0 3 0"/></svg></div>
+      </div>
+    </header>
+    <div class="toggle" role="group" aria-label="View"><button id="to-wall" aria-pressed="true">Wall</button><button id="to-shelf" aria-pressed="false">Shelf</button></div>
+
+    <div id="row" aria-label="Album covers"></div>
+    <p class="hint">Pull a record from the shelf</p>
+
+    <div id="title"><small></small><h1></h1><em></em></div>
+
+    <div id="player">
+      <div class="now"><img alt=""><div><b></b><span></span></div><div class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></div></div>
+      <div class="keys">
+        <button id="prev" aria-label="Previous record"><svg viewBox="0 0 14 14"><path d="M2 2h2v10H2zM12 2v10L5 7z"/></svg></button>
+        <button id="play" aria-label="Play"><svg class="i-play" viewBox="0 0 14 14"><path d="M3 1.500 12.500 7 3 12.500z"/></svg><svg class="i-pause" viewBox="0 0 14 14"><path d="M3 2h3v10H3zM8 2h3v10H8z"/></svg></button>
+        <button id="next" aria-label="Next record"><svg viewBox="0 0 14 14"><path d="M10 2h2v10h-2zM2 2l7 5-7 5z"/></svg></button>
+      </div>
+    </div>
+  </main>
+
+  <div id="deck">
+    <button id="disc" aria-label="Play record"><span id="spin"><span id="label"></span></span></button>
+    <div id="arm" aria-hidden="true"><i></i></div>
+    <button id="sleeve" aria-label="Put the record back"><img alt=""></button>
+  </div>
+
+  <div id="tip" aria-hidden="true"><b></b><span></span></div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+const BASE = 'https://images.higgs.ai/?default=1&output=webp&url=https%3A%2F%2Fd8j0ntlcm91z4.cloudfront.net%2Fuser_38xzZboKViGWJOttwIXH07lWA1P%2Fhf_20261130_';
+const img = (file, w, q) => `${BASE}${file}.png&w=${w}&q=${q}`;
+$('#room').src = img('090202_4d0fafbd-23da-4c57-9c79-70ab572912b6', 2400, 88);
+$('#avatar').src = img('091142_4df1dac5-3f19-4814-8d95-b9e4deee83cf', 160, 88);
+
+/* ---------- catalogue ---------- */
+const art = [
+  ['Cautionary Bloom','Odessa Vale',2017,'#f2d312','VG+',30,'Moth Season','090400_76b6c330-8f70-4c36-835d-34f2bb31b76c'],
+  ['Salt Arcade','The Paper Moths',2011,'#d8ccb0','NM',26,'Low Tide Hymn','091108_3bedfa0b-da92-44d1-88ea-c2f3a8693981'],
+  ['Mesa Hours','Lumen Kato',2019,'#2c8c84','NM',28,'Dry Lightning','090438_64a26b3b-b0ef-47e6-90e6-d972bca28c84'],
+  ['Slow Orbit','Wren Halloway',2021,'#e7c2c3','M',34,'Apogee','090504_0e399c06-9148-4e0c-bbd5-5535103f5ca0'],
+  ['Third Summer','Kid Meridian',2016,'#ee4f4d','VG+',24,'Blue Jacket','090544_acb269ad-4031-4c64-8d4b-ab755b86cec1'],
+  ['Profile in Grey','Imani Rhodes',2014,'#18181a','NM',32,'Upturned','091343_6b4e429d-c76b-47ba-b24a-32e075a56f13'],
+  ['Kaleido','Sable Arcade',2009,'#d65f2a','VG',19,'Diamond Eyes','090724_281119a3-bfb3-43e1-b1d9-115c6464875b'],
+  ['Night Swim','Nova Tern',2022,'#222a6c','M',36,'Portal','090751_d9ffd9d8-0b0c-4024-b6a5-b6eb642138a0'],
+  ['Soft Machines','Halcyon Dept',2018,'#d61f5b','NM',27,'Bloomfilter','090846_980d0c2a-fb8e-4042-b673-c450a322bbbd'],
+  ['Field Recordings','Marlo Finch',2013,'#b6995c','VG+',22,'Bare Tree','091235_e3b77c94-f495-40b5-b2bb-949a99ba064a'],
+  ['Red Room','Ottoline',2020,'#c5141d','NM',29,'Eyes Closed','091006_ee5809cd-2a07-4a43-b98a-09c8250bb061'],
+  ['Static Bloom','Glass Canyon',2015,'#0d0d0f','VG+',25,'Carrier Wave','091037_9f5d0ca4-8c4a-4348-85da-85a2153b2c61']
+].map(([title, artist, year, color, grade, price, track, file]) => ({ title, artist, year, color, grade, price, track, cover: img(file, 800, 85) }));
+
+const plain = ('Harbour Lights|Tessa Quill|3d6b8e;Paper Planets|Moss & Ivory|8a9a5b;Good Static|Rue Calder|e08a2e;Lowlands|The Fennel Club|5c4a3d;Undertow|Mira Sol|1f4e5f;' +
+  'Golden Hour Tapes|Bo Lindqvist|d9a441;After the Parade|June Okafor|b23a48;Small Engines|Pilot Year|6c757d;Velvet Static|Anouk Vey|6a3d9a;Northern Rooms|Hollis Park|3a5a40;' +
+  'Saltwater Hymns|Dune Choir|7fb7be;Plain Language|Ada Brandt|e9e2d0;Long Division|Kestrel Hours|c1440e;Second Light|Yuki Marrow|f0a6ca;Night Buses|Tom Ferrant|14213d;' +
+  'Green Room|Sunday Static|2a9d8f;Loose Change|Petra Vale|9c6644;Halfway Houses|The Quiet Sea|577590;Tangerine Sky|Lola Beck|f3722c;Open Windows|Arlo Senn|a7c957;' +
+  'Minor Planets|Odd Numbers|4a4e69;Paper Tigers|Ines Roux|e63946;Slow Dissolve|Hana Whit|cdb4db;Bright Corners|Field Day|ffb703;Cold Harbour|Elias Rook|264653;' +
+  'Sugar Glass|Mono Lake|ff8fab;The Long Way|Cass Arden|606c38;Quiet Riot Act|Vera Lune|22223b;Tin Roof|Delta Fold|bc6c25;Swimmers|Oslo Fern|48cae4;' +
+  'Homecoming|Nell Travers|7f5539;Parallels|Atlas Minor|e5e5e5')
+  .split(';').map((s, p) => {
+    const [title, artist, hex] = s.split('|');
+    return { title, artist, color: '#' + hex, year: 1998 + p % 27, grade: ['VG+','NM','VG','M'][p % 4], price: 14 + p * 7 % 23, track: 'Side A · Track 1', motif: p % 5 };
+  });
+
+/* each illustrated album is followed by three plain ones, every third by two */
+const shelf = [];
+let taken = 0;
+art.forEach((a, i) => { const n = i % 3 === 2 ? 2 : 3; shelf.push(a, ...plain.slice(taken, taken += n)); });
+
+const luma = c => { const n = parseInt(c.slice(1), 16); return .299 * (n >> 16) + .587 * (n >> 8 & 255) + .114 * (n & 255); };
+const shade = (c, k) => '#' + [1, 3, 5].map(i => { const v = parseInt(c.slice(i, i + 2), 16); return Math.round(k > 0 ? v + (255 - v) * k : v * (1 + k)).toString(16).padStart(2, '0'); }).join('');
+
+/* plain albums get a drawn sleeve, made the first time it is needed */
+function coverOf(a) {
+  if (a.cover) return a.cover;
+  const S = 800, c = Object.assign(document.createElement('canvas'), { width: S, height: S }), g = c.getContext('2d');
+  const dark = luma(a.color) < 150, fg = dark ? '#f6f3ec' : '#17181c', mo = shade(a.color, dark ? .18 : -.14);
+  g.fillStyle = a.color; g.fillRect(0, 0, S, S);
+  g.fillStyle = g.strokeStyle = mo;
+  if (a.motif === 0) { g.lineWidth = 16; for (let r = 50; r <= 290; r += 48) { g.beginPath(); g.arc(400, 400, r, 0, 7); g.stroke(); } }
+  if (a.motif === 1) { g.save(); g.beginPath(); g.rect(0, 160, S, 440); g.clip(); g.lineWidth = 34; for (let x = -460; x < S; x += 84) { g.beginPath(); g.moveTo(x, 620); g.lineTo(x + 480, 140); g.stroke(); } g.restore(); }
+  if (a.motif === 2) { g.beginPath(); g.arc(400, 370, 170, 0, 7); g.fill(); g.fillStyle = shade(a.color, dark ? .09 : -.07); g.fillRect(0, 440, S, 170); }
+  if (a.motif === 3) for (let y = 0; y < 6; y++) for (let x = 0; x < 8; x++) { g.beginPath(); g.arc(120 + x * 80, 200 + y * 80, 6 + 22 * Math.abs(Math.sin(x * .9 + y * .7)), 0, 7); g.fill(); }
+  if (a.motif === 4) for (let i = 0; i < 17; i++) { const h = 60 + 320 * Math.abs(Math.sin(i * .62) * Math.cos(i * .21)); g.beginPath(); g.roundRect(68 + i * 40, 400 - h / 2, 24, h, 12); g.fill(); }
+  g.fillStyle = fg; g.textBaseline = 'alphabetic';
+  g.font = '800 34px Manrope, Arial'; g.fillText(a.artist.toUpperCase(), 56, 90, 560);
+  g.font = '500 28px "JetBrains Mono", monospace'; g.textAlign = 'right'; g.fillText(a.year, 744, 90); g.textAlign = 'left';
+  g.font = '800 66px Manrope, Arial';
+  const lines = [''];
+  for (const w of a.title.split(' ')) {
+    const t = lines.at(-1) ? lines.at(-1) + ' ' + w : w;
+    if (g.measureText(t).width > 660 && lines.at(-1)) lines.push(w); else lines[lines.length - 1] = t;
+  }
+  lines.forEach((l, i) => g.fillText(l, 56, 744 - (lines.length - 1 - i) * 68));
+  return a.cover = c.toDataURL('image/png');
+}
+
+/* ---------- layout ---------- */
+let box, first = 0, count = 44, rowLeft = 420, scale = 1, deckX = 0, deckY = 0, k = 1;
+let focus = 5, out = null, timers = [], flight = null;
+const later = (fn, ms) => timers.push(setTimeout(fn, still.matches ? 0 : ms));
+const cancel = () => { timers.forEach(clearTimeout); timers = []; flight?.cancel(); };
+const heightOf = i => 101 + i * 37 % 11;
+const leanOf = i => ((i * 53 % 17) - 8) / 8 * .85;
+
+const spines = shelf.map((a, i) => {
+  const b = document.createElement('button');
+  b.className = 'spine' + (luma(a.color) < 150 ? '' : ' light');
+  b.setAttribute('aria-label', `${a.title} by ${a.artist}`);
+  b.style.cssText = `background:${a.color};height:${heightOf(i)}px;top:${669 - heightOf(i)}px;--lean:${leanOf(i)}deg`;
+  b.innerHTML = '<span class="txt"><b></b><i></i></span><span class="glyph"></span>';
+  b.querySelector('b').textContent = a.title; b.querySelector('i').textContent = a.artist;
+  b.onclick = () => pull(i);
+  b.onpointerenter = b.onfocus = () => tip(i);
+  b.onpointerleave = b.onblur = () => $('#tip').classList.remove('on');
+  $('#shelf').append(b);
+  return b;
+});
+
+function tip(i) {
+  const t = $('#tip'), lift = out === i ? 34 : 12;
+  t.querySelector('b').textContent = shelf[i].title; t.querySelector('span').textContent = shelf[i].artist;
+  t.classList.add('on');
+  const half = t.offsetWidth / 2, x = rowLeft + (i - first) * 18.3 + 8.7;
+  t.style.left = Math.max(box.l + half, Math.min(box.r - half, x)) + 'px';
+  t.style.top = 669 - heightOf(i) - lift - 7 + 'px';
+}
+
+function placeShelf() {
+  spines.forEach((b, i) => {
+    b.hidden = i < first || i >= first + count;
+    b.style.left = rowLeft + (i - first) * 18.3 + 'px';
+  });
+}
+/* when only part of the shelf fits, slide it so record i is on it */
+function reveal(i) {
+  if (i < first) first = i; else if (i >= first + count) first = i - count + 1; else return;
+  placeShelf();
+}
+
+function layout() {
+  const vw = innerWidth, vh = innerHeight;
+  scale = Math.max(vw / 1600, vh / 893);
+  $('#stage').style.transform = `translate(-50%,-50%) scale(${scale})`;
+  const vl = 800 - vw / scale / 2, vr = 1600 - vl, vt = 446.5 - vh / scale / 2, vb = 893 - vt;
+  box = { l: Math.max(240, vl + 8), r: Math.min(1265, vr - 8), t: Math.max(62, vt + 8), b: Math.min(640, vb - 8) };
+  const w = box.r - box.l, narrow = w < 700;
+  Object.assign($('#ui').style, { left: box.l + 'px', top: box.t + 'px', width: w + 'px', height: box.b - box.t + 'px' });
+  $('#ui').classList.toggle('narrow', narrow);
+
+  const sl = Math.max(420, vl), sr = Math.min(1226, vr);
+  count = Math.max(1, Math.min(44, Math.floor((sr - sl + .9) / 18.3)));
+  first = out === null ? Math.floor((44 - count) / 2) : Math.max(0, Math.min(44 - count, out - Math.floor(count / 2)));
+  const width = count * 18.3 - .9;
+  rowLeft = (sl + sr - width) / 2;
+  placeShelf();
+  Object.assign($('#shadow').style, { left: rowLeft - 6 + 'px', width: width + 12 + 'px' });
+
+  /* sleeve centred 30px left of the wall's centre; a narrow wall scales the whole deck to keep the tonearm on it */
+  k = Math.min(1, (w - 12) / 412);
+  deckX = k < 1 ? (box.l + box.r) / 2 - 46 * k : (box.l + box.r) / 2 - 30;
+  /* narrow: the title block is taller there, so the sleeve sits higher to clear it */
+  deckY = box.t + (narrow ? 90 : 143) + 130;
+  Object.assign($('#deck').style, { left: deckX + 'px', top: deckY + 'px', transform: `scale(${k})` });
+
+  /* title, player and hint sit just above the spines */
+  const low = v => box.b - v + 'px';
+  $('#title').style.bottom = low(516);
+  $('#player').style.bottom = low(narrow ? 548 : 520);
+  $('.hint').style.bottom = low(548);
+  if (narrow) { $('#title').style.bottom = low(516); $('#player').style.right = '10px'; } else $('#player').style.right = '';
+}
+
+/* ---------- cover row ---------- */
+const covers = art.map((a, i) => {
+  const b = document.createElement('button');
+  b.setAttribute('aria-label', `${a.title} by ${a.artist}`);
+  b.innerHTML = `<img src="${a.cover}" alt="" draggable="false">`;
+  b.onclick = e => {
+    if (dragged) return;
+    if (i === focus) pull(shelf.indexOf(a)); else setFocus(i);
+  };
+  $('#row').append(b);
+  return b;
+});
+const caption = document.createElement('p');
+caption.className = 'caption'; caption.setAttribute('aria-live', 'polite');
+$('#row').append(caption);
+
+function setFocus(i) {
+  focus = Math.max(0, Math.min(art.length - 1, i));
+  covers.forEach((b, j) => {
+    const d = j - focus;
+    b.style.transform = `translateX(${d * 129 + Math.sign(d) * 22}px)`;
+    b.setAttribute('aria-current', d === 0);
+    b.tabIndex = d === 0 ? 0 : -1;
+    b.style.zIndex = d === 0 ? 1 : 0;
+  });
+  const a = art[focus];
+  caption.innerHTML = '<b></b><span></span><span></span>';
+  [a.artist, a.title, a.year].forEach((t, j) => caption.children[j].textContent = t);
+}
+
+let grab = null, dragged = false;
+$('#row').onpointerdown = e => { grab = { x: e.clientX, from: focus, id: e.pointerId }; dragged = false; };
+addEventListener('pointermove', e => {
+  if (!grab || e.pointerId !== grab.id) return;
+  const dx = (e.clientX - grab.x) / scale;
+  if (!dragged && Math.abs(dx) < 6) return;
+  dragged = true; $('#row').classList.add('drag');
+  const to = grab.from - Math.round(dx / 129);
+  if (to !== focus) setFocus(to);
+});
+const release = () => { grab = null; $('#row').classList.remove('drag'); setTimeout(() => dragged = false); };
+addEventListener('pointerup', release);
+addEventListener('pointercancel', release);
+
+/* one step per wheel or trackpad gesture */
+let wheelQuiet = 0;
+addEventListener('wheel', e => {
+  e.preventDefault();
+  const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+  if (out !== null || Math.abs(d) < 2) return;
+  if (!wheelQuiet) setFocus(focus + Math.sign(d));
+  clearTimeout(wheelQuiet);
+  wheelQuiet = setTimeout(() => wheelQuiet = 0, 180);
+}, { passive: false });
+
+/* ---------- pulling a record ---------- */
+function fill(a) {
+  const src = coverOf(a);
+  $('#sleeve img').src = src; $('.now img').src = src;
+  const label = $('#label'), c = shade(a.color, luma(a.color) < 45 ? .25 : -.12);
+  label.style.background = c; label.style.color = luma(c) < 150 ? '#f6f3ec' : '#17181c';
+  label.textContent = a.title;
+  $('#title small').textContent = a.artist;
+  $('#title h1').textContent = a.title;
+  $('#title em').textContent = `${a.grade} · LP · €${a.price} · ${a.year}`;
+  $('.now b').textContent = `${a.title} · ${a.artist}`;
+  $('.now span').textContent = a.track;
+}
+
+/* the sleeve squeezed onto spine i, in deck coordinates */
+function onSpine(i, lift) {
+  const h = heightOf(i), x = rowLeft + (i - first) * 18.3 + 8.7, y = 669 - lift - h / 2;
+  return { dx: (x - deckX) / k, dy: (y - deckY) / k, sx: 17.4 / 260, sy: h / 260 / k, lean: leanOf(i) };
+}
+function fly(i, lift, opening) {
+  const s = onSpine(i, lift);
+  const frames = [
+    { transform: `translate(${s.dx}px,${s.dy}px) rotate(${s.lean}deg) scale(${s.sx / k},${s.sy})`, filter: 'brightness(.7)', offset: 0 },
+    { transform: `translate(${s.dx * .42}px,${s.dy * .3}px) rotate(${s.lean / 2}deg) scale(.26,.86)`, filter: 'brightness(.87)', offset: .5 },
+    { transform: 'none', filter: 'brightness(1)', offset: 1 }
+  ];
+  if (!opening) frames.reverse().forEach((f, n) => f.offset = n / 2);
+  flight = $('#sleeve').animate(frames, {
+    duration: still.matches ? 0 : opening ? 820 : 520,
+    easing: opening ? 'cubic-bezier(.3,.7,.2,1)' : 'cubic-bezier(.5,0,.3,1)',
+    fill: 'both'
+  });
+}
+
+function mode(isOut) {
+  $('#to-wall').setAttribute('aria-pressed', !isOut);
+  $('#to-shelf').setAttribute('aria-pressed', isOut);
+  $('#row').inert = isOut;
+}
+
+function pull(i) {
+  if (out === i) return;
+  cancel(); stop();
+  reveal(i);
+  spines.forEach(s => s.classList.remove('pulled'));  /* also one still folding back */
+  out = i;
+  fill(shelf[i]);
+  const stage = $('#stage');
+  stage.classList.remove('landed', 'closing');
+  stage.classList.add('out');
+  mode(true);
+  $('#tip').classList.remove('on');
+  spines[i].classList.add('pulled');
+  fly(i, 12, true);
+  later(() => stage.classList.add('landed'), 820);
+}
+
+function putBack() {
+  if (out === null) return;
+  cancel(); stop();
+  const i = out, stage = $('#stage');
+  out = null;
+  stage.classList.remove('landed');
+  stage.classList.add('closing');
+  if ($('#deck').contains(document.activeElement) || $('#player').contains(document.activeElement)) spines[i].focus({ preventScroll: true });
+  later(() => {
+    fly(i, 34, false);
+    later(() => {
+      stage.classList.remove('out', 'closing');
+      spines[i].classList.remove('pulled');
+      mode(false);
+    }, 520);
+  }, 220);
+}
+
+function step(d) {
+  const n = out - first;
+  pull(first + (n + d + count) % count);
+}
+
+/* ---------- sound: crackle, a triangle pad and a plucked arpeggio ---------- */
+let audio, deckSound = null;
+function start(i) {
+  audio ??= new AudioContext();
+  audio.resume();
+  const t = audio.currentTime, master = audio.createGain(), sources = [];
+  master.gain.setValueAtTime(0, t);
+  master.gain.linearRampToValueAtTime(.5, t + 1.2);
+  master.connect(audio.destination);
+
+  const noise = audio.createBuffer(1, audio.sampleRate * 4, audio.sampleRate), d = noise.getChannelData(0);
+  for (let n = 0; n < d.length; n++) d[n] = (Math.random() - .5) * .012 + (Math.random() < .00018 ? (Math.random() - .5) * .9 : 0);
+  const crackle = audio.createBufferSource(), band = audio.createBiquadFilter();
+  crackle.buffer = noise; crackle.loop = true; band.type = 'bandpass'; band.frequency.value = 2600; band.Q.value = .6;
+  crackle.connect(band).connect(master); crackle.start(); sources.push(crackle);
+
+  const root = 174.6 * 2 ** (i * 5 % 12 / 12), semi = n => root * 2 ** (n / 12);
+  const soft = audio.createBiquadFilter(); soft.type = 'lowpass'; soft.frequency.value = 900; soft.connect(master);
+  for (const n of [0, i % 2 ? 3 : 4, 7]) {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = 'triangle'; o.frequency.value = semi(n); g.gain.value = .045;
+    o.connect(g).connect(soft); o.start(); sources.push(o);
+  }
+
+  /* six-note scale; the order is a shuffle seeded by the shelf position */
+  const scaleNotes = i % 2 ? [0, 3, 5, 7, 10, 12] : [0, 2, 4, 7, 9, 12], order = [0, 1, 2, 3, 4, 5];
+  for (let n = 5, seed = i + 7; n > 0; n--) { seed = (seed * 137 + 71) % 1009; const j = seed % (n + 1); [order[n], order[j]] = [order[j], order[n]]; }
+  const beat = 60 / (68 + i * 7 % 36) / 2;
+  let at = t + .3, note = 0;
+  const schedule = () => {
+    while (at < audio.currentTime + .4) {
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.frequency.value = semi(scaleNotes[order[note++ % 6]] + 12);
+      g.gain.setValueAtTime(0, at);
+      g.gain.linearRampToValueAtTime(.11, at + .012);
+      g.gain.exponentialRampToValueAtTime(.001, at + .7);
+      o.connect(g).connect(master); o.start(at); o.stop(at + .75);
+      at += beat;
+    }
+  };
+  schedule();
+  deckSound = { master, sources, timer: setInterval(schedule, 100) };
+}
+function stop() {
+  $('#stage').classList.remove('playing');
+  $('#play').setAttribute('aria-label', 'Play');
+  if (!deckSound) return;
+  const { master, sources, timer } = deckSound, t = audio.currentTime;
+  deckSound = null;
+  clearInterval(timer);
+  master.gain.cancelScheduledValues(t);
+  master.gain.setValueAtTime(master.gain.value, t);
+  master.gain.linearRampToValueAtTime(0, t + .25);
+  sources.forEach(s => s.stop(t + .27));
+  setTimeout(() => master.disconnect(), 500);
+}
+function toggle() {
+  if (out === null) return;
+  if (deckSound) return stop();
+  start(out);
+  $('#stage').classList.add('playing');
+  $('#play').setAttribute('aria-label', 'Pause');
+}
+
+/* ---------- controls ---------- */
+$('#to-wall').onclick = putBack;
+$('#to-shelf').onclick = () => out === null && pull(shelf.indexOf(art[focus]));
+$('#sleeve').onclick = putBack;
+$('#disc').onclick = $('#play').onclick = toggle;
+$('#prev').onclick = () => step(-1);
+$('#next').onclick = () => step(1);
+addEventListener('keydown', e => {
+  if (e.key === 'Escape') putBack();
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault();
+    const d = e.key === 'ArrowLeft' ? -1 : 1;
+    if (out !== null) step(d); else { setFocus(focus + d); if ($('#row').contains(document.activeElement)) covers[focus].focus({ preventScroll: true }); }
+  }
+  if (e.code === 'Space' && out !== null) { e.preventDefault(); if (!e.repeat) toggle(); }
+});
+/* a focused button would also "click" on space release */
+addEventListener('keyup', e => { if (e.code === 'Space' && out !== null) e.preventDefault(); });
+
+function clock() {
+  const d = new Date(), f = o => d.toLocaleDateString('en-GB', o);
+  $('#time').textContent = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+  $('#date').textContent = `${f({ weekday: 'long' })} ${d.getDate()} ${f({ month: 'long' })}`;
+}
+clock(); setInterval(clock, 15000);
+document.fonts.load('800 34px Manrope'); document.fonts.load('500 28px "JetBrains Mono"');
+addEventListener('resize', () => { cancel(); if (out !== null) $('#stage').classList.add('landed'); else { $('#stage').classList.remove('out', 'closing'); spines.forEach(s => s.classList.remove('pulled')); mode(false); } layout(); });
+layout();
+setFocus(focus);
+</script>
+</body>
+</html>
