@@ -1,6 +1,6 @@
 [package]
 name = "rymplayer"
-version = "8.0.0-rev.1"
+version = "8.0.0"
 edition = "2024"
 license = "MIT"
 autobins = false

@@ -12,7 +12,7 @@ engine that mixes songs like a DJ.
 
 </div>
 
-> **8.0 Beta (computers only)** is out as a [pre-release](../../releases/tag/v8.0.0-rev.1). The stable version is still 7.7.5, and the Android app is unchanged. Parts marked *8.0 Beta* below are only in it. It also carries an experimental Windows player on our new engine, `RyM-Engine-Experimental.exe`.
+> **8.0 is out**, for computers and Android. It also carries **RyM Engine REV2** (`RyM-Engine-REV2.exe`), a Windows player drawn by our own engine, still experimental.
 
 ## The apps
 
@@ -135,21 +135,20 @@ RyM's next interface, drawn by its own renderer. It is not in the releases' main
 - **Liquid Aurora**: the cover's four main colors glow behind everything and pulse with the bass.
 - **Vinyl record**: the cover turns like a record, faster with Nightcore and slower with Slowed.
 - Frosted glass over the cover, and glowing frames in the cover's color.
-- **See-through window on Windows** (*8.0 Beta*): Mica, Acrylic or "Clear, no blur", with an amount you set, your own background blur, and **Pure glass** without the song's colors. While the background blur runs, RyM is left out of screenshots and screen recording.
-- **Animations** (*8.0 Beta*): lyrics and Up next fade in, and the playing page grows out of the player bar.
+- **See-through window on Windows**: Mica, Acrylic or "Clear, no blur", with an amount you set, your own background blur, and **Pure glass** without the song's colors. While the background blur runs, RyM is left out of screenshots and screen recording.
+- **Animations**: lyrics and Up next fade in, and the playing page grows out of the player bar.
 - Themes travel as `.json` files: export one on the PC and import it on the phone, or the other way round.
 - English and Arabic: short modern Arabic, proper Arabic plurals, Western digits, and the layout right to left while the seekbar, time and playback buttons stay left to right. On Windows the title bar follows the system's light or dark mode.
 
 **Between your devices**
 - **Seamless Music**: open RyM on the phone and it takes the song playing on the PC, at the same second, and the other way round (same Wi-Fi and account).
 
-**Finding songs: ytmusicapi, with a fallback**
-- On the PC, search, radio and mixes come from [ytmusicapi](https://github.com/sigma67/ytmusicapi). The phone uses RyM's built-in engine (InnerTube) and carries no Python.
-- If ytmusicapi fails or a YouTube change breaks it, RyM's built-in engine answers on its own, without interrupting you.
+**Finding songs: RyM's own engine first**
+- Search, radio and mixes come from RyM's built-in engine (InnerTube), on the PC and the phone. The phone carries no Python.
+- On the PC, [ytmusicapi](https://github.com/sigma67/ytmusicapi) stands in if the built-in engine fails, without interrupting you (it needs Python).
 - **Settings → Network & Parsers (PC):**
-  - **Song finder:** Auto (ytmusicapi, the built-in one when it fails), ytmusicapi only, or the built-in one only (the rollback).
+  - **Song finder:** Auto (the built-in one, ytmusicapi when it fails), ytmusicapi only, or the built-in one only.
   - **Update parsers:** brings yt-dlp and ytmusicapi to their newest and clears saved answers.
-- It runs on your Python and installs ytmusicapi by itself the first time.
 
 **Sign-in security**
 - **Windows:** your Google sign-in is encrypted with DPAPI, tied to your Windows account. Copied to another PC or opened from another Windows account, it can't be read.
@@ -162,7 +161,7 @@ RyM's next interface, drawn by its own renderer. It is not in the releases' main
 - Closing the window keeps the music playing from the tray (or quits, as you choose).
 - Plugins: video player and downloader, Spotify to YouTube Music, SoundCloud. Optional playback in VLC.
 - Downloads go to `Music\RymPlayer`. Updates are checked from inside the app.
-- **Sound only from a link** (*8.0 Beta*, with the video plugin): saves just the sound.
+- **Sound only from a link** (with the video plugin): saves just the sound.
 
 ## Download
 
@@ -186,19 +185,18 @@ Get the files from [Releases](../../releases/latest):
 (`libfuse2`; without it, run it with `--appimage-extract-and-run`), ALSA (with `pipewire-alsa` or
 `pulseaudio-alsa`), and WebKitGTK 4.1 for the Google sign-in window. Media keys work through MPRIS.
 
-**8.0 Beta:** get it from [its release page](../../releases/tag/v8.0.0-rev.1) (no `.apk` there). `RyM-Engine-Experimental.exe` on that page is an experimental Windows player drawn by our new engine (liquid glass, the desktop refracted through the window, rain on the glass). It uses the same data as RyM, so copy `%LOCALAPPDATA%\RymPlayer\data` before you try it and don't run both at once. It has no phone linking and doesn't update itself.
+**RyM Engine REV2:** `RyM-Engine-REV2.exe` on the [releases page](../../releases/latest) is an experimental Windows player drawn by our new engine (liquid glass, the desktop refracted through the window, rain on the glass). It uses the same data as RyM, so copy `%LOCALAPPDATA%\RymPlayer\data` before you try it and don't run both at once. It has no phone linking and doesn't update itself.
 
 **Optional:** [yt-dlp](https://github.com/yt-dlp/yt-dlp) (`pip install -U yt-dlp`, with Node.js) for
-the best download quality, the SoundCloud and video plugins, and as a backup when YouTube refuses a
-stream. [Python](https://www.python.org) on the PC lets RyM use ytmusicapi; without it, the built-in
-engine finds the songs. The Google sign-in window on Windows needs WebView2 (built into Windows 11).
+the video plugin, and as a backup when YouTube refuses a stream. [Python](https://www.python.org) on
+the PC lets RyM use ytmusicapi as a backup. The Google sign-in window on Windows needs WebView2 (built into Windows 11).
 
 Settings, sign-in data and the song cache live in `%LOCALAPPDATA%\RymPlayer` (Windows) and
 `~/.local/share/rymplayer` (Linux).
 
 ## Keys
 
-**RyM Slint:** `Space` play/pause, `←` `→` skip back/forward (5 s; 10, 15 or 30 in Settings), `↑` `↓` volume, `Tab` to a time or volume slider then the arrows to move it (*8.0 Beta*), `Ctrl` `+` / `-` / `0` app size, `Ctrl+T` next theme.
+**RyM Slint:** `Space` play/pause, `←` `→` skip back/forward (5 s; 10, 15 or 30 in Settings), `↑` `↓` volume, `Tab` to a time or volume slider then the arrows to move it, `Ctrl` `+` / `-` / `0` app size, `Ctrl+T` next theme.
 
 **Terminal:**
 
@@ -257,7 +255,7 @@ cd android && ./gradlew assembleRelease                                         
 
 [التنزيل](../../releases/latest) · [الدسكورد](https://discord.gg/MruRQzuSrd) · [الصور](#screenshots)
 
-> **8.0 Beta (للحاسبة فقط)** متاحة [كإصدار تجريبي](../../releases/tag/v8.0.0-rev.1). النسخة المستقرة ما زالت 7.7.5، وتطبيق الأندرويد لم يتغيّر. ما عليه علامة *8.0 Beta* موجود فيها فقط. وفيها أيضًا مشغّل تجريبي لويندوز على محرّكنا الجديد: `RyM-Engine-Experimental.exe`.
+> **صدر 8.0** للحاسبة والأندرويد. ويأتي معه **RyM Engine REV2** (`RyM-Engine-REV2.exe`): مشغّل لويندوز يرسمه محرّكنا الخاص، وما زال تجريبيًا.
 
 ### التطبيقات
 
@@ -309,22 +307,21 @@ cd android && ./gradlew assembleRelease                                         
 - **الشفق السائل (Liquid Aurora)**: تتوهج ألوان الغلاف الأربعة الرئيسية خلف الواجهة وتنبض مع الجهير.
 - **الأسطوانة**: يدور الغلاف كأسطوانة، أسرع مع Nightcore وأبطأ مع Slowed.
 - زجاج ضبابي فوق الغلاف، وإطارات متوهجة بلون الغلاف.
-- **نافذة شفافة على ويندوز** (*8.0 Beta*): Mica أو Acrylic أو «شفاف بدون بلر»، بمقدار تحدّده، وبلر للخلفية تتحكم به، و**زجاج صافي** بدون ألوان الأغنية. ما دام بلر الخلفية يعمل، لا يظهر RyM في لقطات الشاشة وتسجيلها.
-- **الحركات** (*8.0 Beta*): الكلمات و«التالي» تظهر بنعومة، وصفحة التشغيل تكبر من شريط المشغّل.
-- **التحكم بالكيبورد** (*8.0 Beta*): `Tab` للوصول إلى شريط الوقت أو الصوت، والأسهم لتحريكه.
+- **نافذة شفافة على ويندوز**: Mica أو Acrylic أو «شفاف بدون بلر»، بمقدار تحدّده، وبلر للخلفية تتحكم به، و**زجاج صافي** بدون ألوان الأغنية. ما دام بلر الخلفية يعمل، لا يظهر RyM في لقطات الشاشة وتسجيلها.
+- **الحركات**: الكلمات و«التالي» تظهر بنعومة، وصفحة التشغيل تكبر من شريط المشغّل.
+- **التحكم بالكيبورد**: `Tab` للوصول إلى شريط الوقت أو الصوت، والأسهم لتحريكه.
 - تنتقل الثيمات كملفات `.json`: صدّر ثيمًا من الحاسوب واستورده في الهاتف، أو العكس.
 - العربية والإنجليزية: عربية عصرية مختصرة، وجمع عربي صحيح، وأرقام 0-9، والواجهة من اليمين إلى اليسار مع بقاء شريط التقدّم والوقت وأزرار التشغيل من اليسار إلى اليمين. وعلى ويندوز يتبع شريط العنوان الوضع الفاتح أو الداكن للنظام.
 
 **بين أجهزتك**
 - **الموسيقى المتصلة (Seamless Music)**: افتح RyM على الهاتف فيأخذ الأغنية التي تعمل على الحاسوب من الثانية نفسها، والعكس صحيح (على شبكة Wi-Fi نفسها والحساب نفسه).
 
-**البحث عن الأغاني: ytmusicapi مع بديل احتياطي**
-- على الحاسوب يأتي البحث والراديو والمزيجات من [ytmusicapi](https://github.com/sigma67/ytmusicapi). الهاتف يستخدم محرك RyM المدمج (InnerTube) ولا يحمل Python.
-- إن فشل أو أفسده تغيير من YouTube، يجيب محرّك RyM المدمج (InnerTube) وحده دون أن يقطع استماعك.
+**البحث عن الأغاني: محرّك RyM أولًا**
+- يأتي البحث والراديو والمزيجات من محرّك RyM المدمج (InnerTube)، على الحاسوب والهاتف. ولا يحمل الهاتف Python.
+- على الحاسوب يقوم [ytmusicapi](https://github.com/sigma67/ytmusicapi) مقامه إن فشل المحرّك المدمج، دون أن يقطع استماعك (يحتاج إلى Python).
 - **الإعدادات ← الشبكة والمحرك:**
-  - **باحث الأغاني:** تلقائي (ytmusicapi، والمدمج حين يفشل)، أو ytmusicapi فقط، أو المدمج فقط (للرجوع إلى القديم).
+  - **باحث الأغاني:** تلقائي (المدمج، وytmusicapi حين يفشل)، أو ytmusicapi فقط، أو المدمج فقط.
   - **تحديث المحرك:** يحدّث yt-dlp وytmusicapi إلى أحدث نسخة ويمسح الإجابات المحفوظة.
-- يعمل على Python الموجودة لديك ويثبّت ytmusicapi وحده أول مرة.
 
 **تسجيل دخولك يبقى لك**
 - **ويندوز:** يُشفَّر تسجيل دخول Google بتقنية DPAPI ويرتبط بحساب ويندوز الخاص بك، فلا يُقرأ إن نُسخ إلى حاسوب آخر أو فُتح من حساب ويندوز آخر.
@@ -337,7 +334,7 @@ cd android && ./gradlew assembleRelease                                         
 - إغلاق النافذة يُبقي الموسيقى تعمل من شريط المهام بجانب الساعة، أو يغلق البرنامج، بحسب اختيارك.
 - إضافات: مشغّل الفيديو والمحمّل، وتحويل Spotify إلى YouTube Music، وSoundCloud. والتشغيل عبر VLC اختياري.
 - تُحفظ التنزيلات في `Music\RymPlayer`، ويُفحص وجود التحديثات من داخل البرنامج.
-- **صوت فقط من رابط** (*8.0 Beta*، مع إضافة الفيديو).
+- **صوت فقط من رابط** (مع إضافة الفيديو).
 
 ### مشاكل معروفة
 
@@ -366,11 +363,11 @@ cd android && ./gradlew assembleRelease                                         
 `pipewire-alsa` أو `pulseaudio-alsa`)، وإلى WebKitGTK 4.1 لنافذة تسجيل الدخول بحساب Google.
 وتعمل أزرار الوسائط عبر MPRIS.
 
-**8.0 Beta:** نزّله من [صفحة الإصدار](../../releases/tag/v8.0.0-rev.1) (لا يوجد فيها ملف `.apk`). والملف `RyM-Engine-Experimental.exe` في الصفحة نفسها مشغّل تجريبي لويندوز يرسمه محرّكنا الجديد (زجاج سائل، وانكسار سطح المكتب خلف النافذة، ومطر على الزجاج). وهو يستعمل بيانات RyM نفسها، فانسخ المجلد `%LOCALAPPDATA%\RymPlayer\data` قبل تجربته ولا تشغّلهما معًا. ولا يحتوي على ربط الهاتف، ولا يحدّث نفسه.
+**RyM Engine REV2:** الملف `RyM-Engine-REV2.exe` في [صفحة الإصدار](../../releases/latest) مشغّل تجريبي لويندوز يرسمه محرّكنا الجديد (زجاج سائل، وانكسار سطح المكتب خلف النافذة، ومطر على الزجاج). وهو يستعمل بيانات RyM نفسها، فانسخ المجلد `%LOCALAPPDATA%\RymPlayer\data` قبل تجربته ولا تشغّلهما معًا. ولا يحتوي على ربط الهاتف، ولا يحدّث نفسه.
 
 **اختياري:** أداة [yt-dlp](https://github.com/yt-dlp/yt-dlp) (`pip install -U yt-dlp` مع Node.js)
-لأعلى جودة تنزيل، ولإضافتَي SoundCloud والفيديو، وكبديل حين يرفض YouTube إرسال الأغنية. ووجود
-[Python](https://www.python.org) على الحاسوب يتيح لـ RyM استخدام ytmusicapi، ودونها يبحث المحرّك المدمج عن الأغاني.
+لإضافة الفيديو، وكبديل حين يرفض YouTube إرسال الأغنية. ووجود [Python](https://www.python.org)
+على الحاسوب يتيح لـ RyM استخدام ytmusicapi كبديل.
 
 </div>
 
