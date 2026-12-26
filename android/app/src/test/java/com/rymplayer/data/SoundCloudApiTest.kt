@@ -6,7 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
-/** SoundCloud's own API, read without yt-dlp: the same rules as the PC apps'. */
+/** SoundCloud's own API, the same rules as the PC apps'. */
 class SoundCloudApiTest {
     private fun json(text: String) = Json.parseToJsonElement(text)
 

@@ -71,24 +71,14 @@ object Streams {
     private val links = ConcurrentHashMap<String, Link>()
 
     /** What the player should open: the cached file if there is one, else the stream link. */
-    /** The signed-in cookie (set by the app), for yt-dlp when YouTube refuses the quick ways. */
+    /** The signed-in cookie (set by the app), for YouTube Music's own player. */
     @Volatile var cookie: String? = null
 
-    /** Where song links come from (Settings, like the PC): 0 the quick ways, yt-dlp when YouTube
-     *  refuses them; 1 yt-dlp only; 2 the quick ways only. */
-    @Volatile var source = 0
-        private set
     @Volatile private var appContext: Context? = null
 
-    fun useSource(ctx: Context, which: Int) {
+    /** What the saved settings say (the player's service starts it too, without the app's screen). */
+    fun loadSettings(ctx: Context) {
         appContext = ctx.applicationContext
-        if (source != which) links.clear()
-        source = which
-    }
-
-    /** The source saved in Settings (the player's service starts it too, without the app's screen). */
-    fun loadSource(ctx: Context) {
-        useSource(ctx, ctx.getSharedPreferences("rym", Context.MODE_PRIVATE).getInt("audio_source", 0))
         dataSaver = ctx.getSharedPreferences("rym", Context.MODE_PRIVATE).getBoolean("data_saver", false)
     }
 
@@ -113,23 +103,8 @@ object Streams {
         // A song on this phone plays from its own file.
         if (com.rymplayer.data.LocalSongs.isLocal(videoId)) return com.rymplayer.data.LocalSongs.uri(videoId).toString()
         cachedFile(ctx, videoId)?.let { return Uri.fromFile(it).toString() }
-        if (com.rymplayer.data.SoundCloud.isSoundCloud(videoId)) return com.rymplayer.data.SoundCloud.streamUrl(ctx, videoId)
-        return kotlinx.coroutines.withContext(Dispatchers.IO) {
-            runCatching { cachedLink(videoId).url }.getOrElse { refused ->
-                // The quick ways only: no yt-dlp.
-                if (source == 2) throw IllegalStateException(refused.message ?: "no audio link")
-                // Some songs YouTube won't give the visionOS app ("This video is not available"):
-                // yt-dlp with your account gets them, slower, into the cache.
-                android.util.Log.w("RyM", "quick ways refused $videoId (${refused.message}), trying yt-dlp")
-                val got = runCatching { com.rymplayer.data.YtDlp.download(ctx, videoId, cookie) }.getOrElse {
-                    throw IllegalStateException("${refused.message}; yt-dlp: ${it.message}")
-                }
-                val dest = File(dir(ctx), "$videoId.${got.extension}")
-                if (!got.renameTo(dest)) got.copyTo(dest, overwrite = true).also { got.delete() }
-                trim(ctx)
-                Uri.fromFile(dest).toString()
-            }
-        }
+        if (com.rymplayer.data.SoundCloud.isSoundCloud(videoId)) return com.rymplayer.data.SoundCloud.streamUrl(videoId)
+        return kotlinx.coroutines.withContext(Dispatchers.IO) { cachedLink(videoId).url }
     }
 
     /**
@@ -176,7 +151,6 @@ object Streams {
         synchronized(pending.computeIfAbsent(videoId) { Any() }) {
             fresh()?.let { return it }
             val started = System.currentTimeMillis()
-            val viaYtDlp = source == 1
             // Signed in with "Best download quality": YouTube Music's own player first (256 kbps
             // with Premium); signed in otherwise: it's the second try when the quick way fails.
             val signedIn = !cookie.isNullOrBlank()
@@ -189,18 +163,18 @@ object Streams {
                     if (it.message.orEmpty().contains("deobfuscation", ignoreCase = true)) premiumBrokenUntil = System.currentTimeMillis() + 30 * 60 * 1000L
                 }
                 .getOrNull()
-            val best = if (!viaYtDlp && wantBest) premium() else null
-            val fast = if (viaYtDlp || best != null) null else runCatching { fastLink(videoId) }
+            val best = if (wantBest) premium() else null
+            val fast = if (best != null) null else runCatching { fastLink(videoId) }
                 .onFailure { android.util.Log.w("RyM", "quick lookup failed for $videoId: ${it.message}") }
-                .getOrNull() ?: if (!viaYtDlp && signedIn && !wantBest) premium() else null
+                .getOrNull() ?: if (signedIn && !wantBest) premium() else null
             val firstTry = best ?: fast
             val (url, ext) = firstTry ?: runCatching {
-                if (viaYtDlp) com.rymplayer.data.YtDlp.youtubeLink(checkNotNull(appContext) { "not ready" }, videoId, cookie) else link(videoId)
+                link(videoId)
             }.getOrElse {
                 android.util.Log.w("RyM", "no audio link for $videoId", it)
                 throw IllegalStateException(it.message ?: it.javaClass.simpleName)
             }
-            val how = if (viaYtDlp) "yt-dlp" else if (best != null) "YouTube Music" else if (fast != null) "quick" else "full NewPipe"
+            val how = if (best != null) "YouTube Music" else if (fast != null) "quick" else "full NewPipe"
             android.util.Log.w("RyM", "timing: link $videoId took ${System.currentTimeMillis() - started} ms ($how, $ext)")
             return Link(url, ext, System.currentTimeMillis() + 60 * 60 * 1000L).also { links[videoId] = it }
         }
@@ -249,7 +223,7 @@ object Streams {
 
     private fun download(ctx: Context, videoId: String): File {
         if (com.rymplayer.data.SoundCloud.isSoundCloud(videoId)) {
-            return com.rymplayer.data.SoundCloud.download(ctx, videoId, dir(ctx)).also { trim(ctx) }
+            return com.rymplayer.data.SoundCloud.download(videoId, dir(ctx)).also { trim(ctx) }
         }
         val part = File(dir(ctx), "$videoId.part")
         // The stream wants the user agent of the client that made the link; a browser's otherwise.

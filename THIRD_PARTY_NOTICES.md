@@ -10,7 +10,7 @@ open-source work listed here, each under its own license.
 | RyM Slint (Windows, Linux) | MIT, with Slint under its Royalty-free License 2.0 | Slint asks for attribution. The app shows it in Settings → About (the `AboutSlint` panel). |
 | RyM GTK (Linux) | MIT | GTK and WebKitGTK are LGPL and linked dynamically. |
 | RyM terminal | MIT | |
-| RyM for Android (the APK) | **GPL-3.0** as a whole | It includes NewPipe Extractor and youtubedl-android, which are GPL-3.0. The full text is in `LICENSES/GPL-3.0.txt`, and the complete source is in this repository. |
+| RyM for Android (the APK) | **GPL-3.0** as a whole | It includes NewPipe Extractor, which is GPL-3.0. The full text is in `LICENSES/GPL-3.0.txt`, and the complete source is in this repository. |
 
 ## Bundled with the apps
 
@@ -25,13 +25,8 @@ open-source work listed here, each under its own license.
 | meriyah (inside the solver) | ISC | `assets/ejs/LICENSE` |
 | astring (inside the solver) | MIT | `assets/ejs/LICENSE` |
 | QuickJS-NG (inside the `rquickjs` library), by Fabrice Bellard, Charlie Gordon and the QuickJS-NG contributors: runs the solver when Node.js isn't installed | MIT | its source and license are in `rquickjs-sys` on crates.io |
-| The ytmusicapi bridge (`assets/ytm_bridge.py`) | MIT (RyM's own) | — |
-| ytmusicapi, by sigma67 (github.com/sigma67/ytmusicapi): on the PC installed with pip, on the phone inside `assets/ytmusicapi.zip` | MIT | its `ytmusicapi-*.dist-info/licenses` folder |
-| requests (phone, in `ytmusicapi.zip`) | Apache-2.0 | its `requests-*.dist-info/licenses` folder |
-| urllib3 (phone, in `ytmusicapi.zip`) | MIT | its `urllib3-*.dist-info/licenses` folder |
-| idna (phone, in `ytmusicapi.zip`) | BSD-3-Clause | its `idna-*.dist-info/licenses` folder |
-| certifi (phone, in `ytmusicapi.zip`) | MPL-2.0 | its `certifi-*.dist-info/licenses` folder |
-| charset-normalizer (phone, in `ytmusicapi.zip`) | MIT | its `charset_normalizer-*.dist-info/licenses` folder |
+| The ytmusicapi bridge (`assets/ytm_bridge.py`, PC apps) | MIT (RyM's own) | — |
+| ytmusicapi, by sigma67 (github.com/sigma67/ytmusicapi): installed with pip on the PC | MIT | its `ytmusicapi-*.dist-info/licenses` folder |
 
 ## Installed separately, only if you ask
 
@@ -60,7 +55,6 @@ To list every Rust library with its license, run `cargo metadata --format-versio
 | Library | License |
 |---|---|
 | NewPipe Extractor (TeamNewPipe) | GPL-3.0 |
-| youtubedl-android (JunkFood02), which bundles yt-dlp (Unlicense) and Python (PSF License) | GPL-3.0 |
 | nanojson (TeamNewPipe fork) | Apache-2.0 |
 | AndroidX, Jetpack Compose and Media3 (Google) | Apache-2.0 |
 | Kotlin, kotlinx.coroutines and kotlinx.serialization (JetBrains) | Apache-2.0 |

@@ -16,7 +16,7 @@ android {
         versionName = "7.7.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-    // yt-dlp brings Python for each processor type: one APK per type keeps each small.
+    // One APK per processor type (the updater picks its own by name).
     // arm64-v8a is nearly every phone from the last years; x86_64 is the emulator.
     splits {
         abi {
@@ -26,9 +26,6 @@ android {
             isUniversalApk = false
         }
     }
-    // youtubedl-android unpacks Python and yt-dlp from its native libraries at run time.
-    packaging { jniLibs { useLegacyPackaging = true } }
-
     // The Actions hand over the PC's signing key (a repository secret) by its path, so their APK
     // installs over the ones built on the PC; without it, the usual debug key.
     System.getenv("RYM_DEBUG_KEYSTORE")?.takeIf { file(it).isFile }?.let { path ->
@@ -79,8 +76,6 @@ dependencies {
     implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
     // Its JSON library, used directly by the quick link lookup (same version it brings).
     implementation("com.github.TeamNewPipe:nanojson:e9d656ddb49a412a5a0a5d5ef20ca7ef09549996")
-    // Downloads with yt-dlp (Python, yt-dlp and QuickJS bundled).
-    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.3")
     testImplementation("junit:junit:4.13.2")
     // On the emulator: Android Auto's library and the assistant's search (src/androidTest).

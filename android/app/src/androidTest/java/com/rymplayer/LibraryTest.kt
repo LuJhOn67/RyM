@@ -136,7 +136,7 @@ class LibraryTest {
     /** The data saver: the link's format (itag) on this network; RYMNET says which network it is. */
     @Test
     fun dataSaverPicksSmallStreamsOnMobileData() {
-        com.rymplayer.playback.Streams.loadSource(ctx)
+        com.rymplayer.playback.Streams.loadSettings(ctx)
         com.rymplayer.playback.Streams.dataSaver = true
         val id = arguments("song") ?: "fJ9rUzIMcZQ"
         val url = com.rymplayer.playback.Streams.resolve(id)

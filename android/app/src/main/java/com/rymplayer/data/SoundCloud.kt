@@ -18,7 +18,7 @@ import okhttp3.Request
 
 /**
  * SoundCloud plugin: SoundCloud's songs searched, streamed and downloaded through its website's
- * API, with yt-dlp as the stand-in (a
+ * API (a
  * search, or a SoundCloud link: a song, a set or an artist's page). A SoundCloud song is a
  * [Track] whose id is `sc.` and SoundCloud's number for it, the same as in the PC apps.
  */
@@ -26,9 +26,6 @@ object SoundCloud {
     const val PREFIX = "sc."
 
     fun isSoundCloud(id: String) = id.length > PREFIX.length && id.startsWith(PREFIX) && id.drop(PREFIX.length).all { it.isDigit() }
-
-    /** The link yt-dlp opens for the song. */
-    fun url(id: String) = "https://api.soundcloud.com/tracks/${id.removePrefix(PREFIX)}"
 
     /** A link anyone can open: SoundCloud's player with the song. */
     fun shareLink(id: String) = "https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/tracks/${id.removePrefix(PREFIX)}"
@@ -48,36 +45,15 @@ object SoundCloud {
         return listOf("soundcloud.com/", "m.soundcloud.com/", "on.soundcloud.com/", "www.soundcloud.com/").any { t.startsWith(it) }
     }
 
-    suspend fun search(ctx: Context, query: String): List<Track> = orYtDlp(ctx, "scsearch40:$query") { apiSearch(query) }
+    suspend fun search(query: String): List<Track> = withContext(Dispatchers.IO) { apiSearch(query) }
 
     /** The songs behind a SoundCloud link (the first 100 of a set or an artist's page). */
-    suspend fun openLink(ctx: Context, link: String): List<Track> = orYtDlp(ctx, link.trim()) { apiOpen(link.trim()) }
+    suspend fun openLink(link: String): List<Track> = withContext(Dispatchers.IO) { apiOpen(link.trim()) }
 
     /** The song's stream (SoundCloud sends it in pieces, HLS), for the player. */
-    suspend fun streamUrl(ctx: Context, id: String): String = withContext(Dispatchers.IO) {
-        runCatching { stream(id).first }.getOrElse {
-            android.util.Log.w("RyM", "SoundCloud link of $id failed, trying yt-dlp", it)
-            YtDlp.link(ctx, url(id))
-        }
-    }
+    suspend fun streamUrl(id: String): String = withContext(Dispatchers.IO) { stream(id).first }
 
-    /** yt-dlp when our own answer fails or is empty; its own failure doesn't hide ours. */
-    private suspend fun orYtDlp(ctx: Context, what: String, ours: () -> List<Track>): List<Track> = withContext(Dispatchers.IO) {
-        val own = runCatching(ours)
-        own.getOrNull()?.takeIf { it.isNotEmpty() }
-            ?: runCatching { tracks(Json.parseToJsonElement(YtDlp.flatJson(ctx, what))) }.getOrNull()?.takeIf { it.isNotEmpty() }
-            ?: own.getOrThrow()
-    }
-
-    /** yt-dlp's answer as songs: a list's entries, or the one song a song link gives. */
-    fun tracks(info: JsonElement): List<Track> {
-        val owner = info.at("uploader").str.orEmpty()
-        val entries = info.at("entries")
-        return if (entries != null) entries.arr.mapNotNull { track(it, owner) }.take(100) else listOfNotNull(track(info, ""))
-    }
-
-    /** One song. SoundCloud Go+ songs (only a 30-second preview here) and sets are left out. */
-    // SoundCloud's website API, asked directly (the same way as the PC apps); yt-dlp stands in when it fails.
+    // SoundCloud's website API, asked directly (the same way as the PC apps).
 
     private const val API = "https://api-v2.soundcloud.com"
     private const val MOST = 100
@@ -207,7 +183,7 @@ object SoundCloud {
         return out
     }
 
-    /** The song into [dir] as [name] plus its extension, without yt-dlp: pieces come eight at a time, joined in order. */
+    /** The song into [dir] as [name] plus its extension: pieces come eight at a time, joined in order. */
     private fun apiDownload(id: String, dir: File, name: String): File {
         val (url, hls, ext) = stream(id)
         val parts = if (hls) pieces(String(bytes(url)), url) else listOf(url)
@@ -219,33 +195,14 @@ object SoundCloud {
                 }
             }
             val file = File(dir, "$name.$ext")
-            check(part.renameTo(file)) { "could not keep the SoundCloud file" }
+            // AAC pieces glued together say they're one piece long (10 s): written again as one file.
+            if (hls && ext == "m4a") remux(listOf(part to "audio/"), file)
+            else check(part.renameTo(file)) { "could not keep the SoundCloud file" }
             return file
         } finally {
             part.delete()
         }
     }
 
-    fun download(ctx: Context, id: String, dir: File): File = runCatching { apiDownload(id, dir, id) }.getOrElse {
-        android.util.Log.w("RyM", "SoundCloud download of $id failed, trying yt-dlp", it)
-        YtDlp.downloadAudio(ctx, url(id), dir, id)
-    }
-
-    private fun track(e: JsonElement, owner: String): Track? {
-        val link = e.at("url").str ?: e.at("webpage_url").str.orEmpty()
-        if ("/sets/" in link) return null
-        val id = (e.at("id") as? JsonPrimitive)?.content ?: return null
-        val secs = (e.at("duration") as? JsonPrimitive)?.doubleOrNull
-        if (secs != null && secs <= 30.5) return null
-        val thumb = e.at("thumbnails").arr.lastOrNull().at("url").str?.replace("-original.", "-t500x500.")
-        val t = Track(
-            videoId = "$PREFIX$id",
-            title = e.at("title").str ?: return null,
-            artist = e.at("artists/0").str ?: e.at("uploader").str ?: owner,
-            album = "SoundCloud",
-            duration = secs?.let { fmtTime(it.toFloat()) }.orEmpty(),
-            thumb = thumb,
-        )
-        return t.takeIf { isSoundCloud(it.videoId) }
-    }
+    fun download(id: String, dir: File): File = apiDownload(id, dir, id)
 }

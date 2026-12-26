@@ -169,7 +169,7 @@ class PlaybackService : androidx.media3.session.MediaLibraryService() {
         // The focus timer's break: the volume eases down at once (the fades loop keeps it there).
         QueueBridge.duckChanged = { handler.post { players.forEach { p -> p?.volume = QueueBridge.duck }; handler.removeCallbacks(fades); handler.post(fades) } }
         watchScreenOff()
-        Streams.loadSource(this)
+        Streams.loadSettings(this)
         for (i in 0..1) players[i] = build(i)
         Sound.listen(this, soundChanged)
         applySound()
@@ -185,7 +185,7 @@ class PlaybackService : androidx.media3.session.MediaLibraryService() {
         )
         // Started by Android Auto or the assistant without the app: the account and source.
         if (Streams.cookie == null) Streams.cookie = com.rymplayer.data.SecureCookie.read(getSharedPreferences("rym", MODE_PRIVATE))
-        Streams.loadSource(this)
+        Streams.loadSettings(this)
         QueueBridge.lyricChanged = { handler.post { lyricViews.forEach { it() } } }
         // The home-screen widget follows the song and play / pause.
         players.forEach { it?.addListener(widgetFollows) }

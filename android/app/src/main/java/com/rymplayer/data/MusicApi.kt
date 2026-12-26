@@ -139,20 +139,7 @@ class MusicApi(private val cookie: String?) {
      * (songs that are only on YouTube, not on YouTube Music), each once. Both asked at once; one
      * failing still gives the other.
      */
-    suspend fun searchPaged(q: String): Paged = withYouTube(q, ytmSearchPaged(q))
-
-    private suspend fun ytmSearchPaged(q: String): Paged = YtMusicApi.fastest("search", { it.tracks.isNotEmpty() }, {
-        kotlinx.coroutines.coroutineScope {
-            val songs = async { YtMusicApi.search(q, "songs", cookie) }
-            val videos = async { runCatching { YtMusicApi.search(q, "videos", cookie) }.getOrDefault(emptyList()) }
-            val found = songs.await().toMutableList()
-            val songCount = found.size
-            val seen = found.map { it.videoId }.toHashSet()
-            videos.await().filter { seen.add(it.videoId) }.forEach { found += if (it.album.endsWith("views") || it.album.endsWith("view")) it.copy(album = "") else it }
-            leadWithVideo(q, found, songCount)
-            Paged(found, null)
-        }
-    }) { builtinSearchPaged(q) }
+    suspend fun searchPaged(q: String): Paged = withYouTube(q, builtinSearchPaged(q))
 
     /**
      * A song only YouTube has as a video: when no song row is the one searched for (all the
@@ -344,7 +331,7 @@ class MusicApi(private val cookie: String?) {
     }
 
     suspend fun search(q: String): List<Track> =
-        YtMusicApi.fastest("search", { it.isNotEmpty() }, { YtMusicApi.search(q, "songs", cookie) }) { builtinSearch(q) }
+        builtinSearch(q)
 
     suspend fun builtinSearch(q: String): List<Track> =
         songRows(post("search", buildJsonObject { put("query", q); put("params", SONGS_FILTER) }))
@@ -428,15 +415,15 @@ class MusicApi(private val cookie: String?) {
     }
 
     /** YouTube Music's radio for a song (the song first). */
-    /** A song's radio: ytmusicapi, with the built-in engine as the fallback. */
+    /** A song's radio. */
     suspend fun radio(videoId: String): List<Track> =
-        YtMusicApi.hybrid("radio", { it.isNotEmpty() }, { YtMusicApi.radio(videoId, cookie) }) { builtinRadio(videoId) }
+        builtinRadio(videoId)
 
     suspend fun builtinRadio(videoId: String): List<Track> =
         queue(post("next", buildJsonObject { put("videoId", videoId); put("playlistId", "RDAMVM$videoId"); put("isAudioOnly", true) }))
 
     suspend fun mix(playlistId: String): List<Track> =
-        YtMusicApi.hybrid("mix", { it.isNotEmpty() }, { YtMusicApi.mix(playlistId, cookie) }) { builtinMix(playlistId) }
+        builtinMix(playlistId)
 
     suspend fun builtinMix(playlistId: String): List<Track> =
         queue(post("next", buildJsonObject { put("playlistId", playlistId); put("isAudioOnly", true) }))

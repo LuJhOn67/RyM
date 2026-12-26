@@ -276,13 +276,7 @@ fun SettingsPage(vm: AppViewModel) {
                 }
             }
             Section(tr("Playback and quality")) {
-                TapRow(
-                    Icons.Default.SettingsEthernet, tr("Audio source"),
-                    tr("InnerTube + yt-dlp: fast, and yt-dlp takes over when YouTube refuses. yt-dlp: slower start, Premium gets 256 kbps. InnerTube: straight from YouTube only · tap to change"),
-                    listOf("InnerTube + yt-dlp", "yt-dlp", "InnerTube")[vm.audioSource.coerceIn(0, 2)],
-                ) { vm.cycleSource() }
-                Divider()
-                SwitchRow(Icons.Default.Download, tr("Best download quality"), tr("yt-dlp with your account, 256 kbps for Premium, slower"), vm.downloadBest) { vm.toggleDownloadQuality() }
+                SwitchRow(Icons.Default.Download, tr("Best download quality"), tr("YouTube Music's own player with your account, 256 kbps for Premium"), vm.downloadBest) { vm.toggleDownloadQuality() }
                 Divider()
                 TapRow(Icons.Default.SettingsEthernet, tr("Download connections"), tr("How many at once (1-16); more use more of your line · tap to change"), "${vm.connections}") { vm.nextConnections() }
                 Divider()
@@ -392,16 +386,6 @@ fun SettingsPage(vm: AppViewModel) {
                 if (vm.smartDownloads) {
                     TapRow(Icons.Default.Sync, tr("How many top songs"), "", vm.smartCount.toString(), onPrev = { vm.cycleSmartCount(-1) }) { vm.cycleSmartCount() }
                 }
-                Divider()
-                TapRow(Icons.Default.Search, tr("Song finder"), tr("Search, radio and mixes; the built-in one is the rollback if a YouTube change breaks ytmusicapi") + " · " + tr("tap to change"), tr(vm.musicEngine.label), onPrev = { vm.cycleEngine(-1) }) { vm.cycleEngine() }
-                Divider()
-                val why = com.rymplayer.data.YtMusicApi.lastFailure
-                TapRow(Icons.Default.Sync, tr("Update parsers"), vm.parsersStatus.ifEmpty { why?.let { "${tr("Last fallback")}: $it" } ?: tr("yt-dlp and ytmusicapi to their newest, saved answers cleared") }, tr("Update")) { vm.updateParsers() }
-            }
-            Section("yt-dlp") {
-                SwitchRow(Icons.Default.NewReleases, tr("Nightly builds"), tr("The newest yt-dlp every day (fixes come sooner)"), vm.ytdlpNightly) { vm.toggleYtdlpNightly() }
-                Divider()
-                TapRow(Icons.Default.SystemUpdate, tr("Update yt-dlp"), vm.ytdlpStatus.ifEmpty { tr("yt-dlp finds songs YouTube refuses, and downloads") }, tr("Update")) { vm.updateYtDlp() }
             }
             Section(tr("Long talks")) {
                 // Over 20 minutes: they go on from where they stopped, at their own speed.
@@ -560,7 +544,7 @@ fun SettingsPage(vm: AppViewModel) {
                 }
                 if (vm.hasVideo) {
                     Divider()
-                    TapRow(Icons.Default.Link, tr("Download from a link"), tr("Paste a link from YouTube or any site")) { vm.linkOpen = true }
+                    TapRow(Icons.Default.Link, tr("Download from a link"), tr("Paste a YouTube or SoundCloud link")) { vm.linkOpen = true }
                 }
             }
             Section(tr("Updates and beta")) {
@@ -730,7 +714,7 @@ fun LinkDialog(vm: AppViewModel) {
         title = { Text(tr("Download from a link")) },
         text = {
             Column {
-                OutlinedTextField(url, { url = it }, placeholder = { Text(tr("Paste a link from YouTube or any site")) }, singleLine = true)
+                OutlinedTextField(url, { url = it }, placeholder = { Text(tr("Paste a YouTube or SoundCloud link")) }, singleLine = true)
                 Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(asVideo, { asVideo = true }, label = { Text(tr("Video")) })
                     FilterChip(!asVideo, { asVideo = false }, label = { Text(tr("Audio only")) })

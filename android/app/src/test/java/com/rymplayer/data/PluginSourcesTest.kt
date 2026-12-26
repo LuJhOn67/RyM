@@ -1,6 +1,5 @@
 package com.rymplayer.data
 
-import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -24,17 +23,5 @@ class PluginSourcesTest {
     fun soundCloudAnswers() {
         assertTrue(SoundCloud.isSoundCloud("sc.42") && !SoundCloud.isSoundCloud("sc.") && !isYouTube("sc.42") && isYouTube("dQw4w9WgXcQ"))
         assertTrue(SoundCloud.isLink("https://soundcloud.com/levity_music/tameflip") && !SoundCloud.isLink("https://youtube.com/x"))
-        val answer = Json.parseToJsonElement(
-            """{"uploader":"Page","entries":[
-              {"id":"1","title":"Full song","artists":["Band"],"duration":200.5,"url":"https://api.soundcloud.com/tracks/1","thumbnails":[{"url":"https://i1.sndcdn.com/a-original.jpg"}]},
-              {"id":"2","title":"Go+ preview","duration":30.0},
-              {"id":"3","title":"A set","url":"https://soundcloud.com/x/sets/y"},
-              {"id":"4","title":"From a page","url":"https://soundcloud.com/x/z"}]}""",
-        )
-        val got = SoundCloud.tracks(answer)
-        assertEquals(listOf("sc.1", "sc.4"), got.map { it.videoId })
-        assertEquals("Band", got[0].artist)
-        assertEquals("https://i1.sndcdn.com/a-t500x500.jpg", got[0].thumb)
-        assertEquals("Page", got[1].artist)
     }
 }

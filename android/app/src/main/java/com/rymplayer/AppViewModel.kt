@@ -134,8 +134,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         I18n.arabic = prefs.getBoolean("arabic", false)
-        com.rymplayer.data.YtMusicApi.init(app)
-        com.rymplayer.data.YtMusicApi.arabic = I18n.arabic
+        com.rymplayer.playback.Streams.loadSettings(app)
+        // Files the Python tools of earlier versions left behind.
+        kotlin.concurrent.thread { com.rymplayer.data.removePythonLeftovers(app.filesDir, app.noBackupFilesDir, app.cacheDir) }
         com.rymplayer.playback.Streams.warmUp()
         com.rymplayer.playback.Streams.connections = prefs.getInt("dl_connections", 8)
         com.rymplayer.playback.Streams.pieceMb = prefs.getInt("dl_piece_mb", 0)
@@ -308,46 +309,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         status = "${com.rymplayer.data.Radio.firstArtist(t.artist).ifEmpty { t.artist }}: ${tr(kind.title)}"
     }
 
-    /** yt-dlp from the nightly builds, and what the last update said. */
-    var ytdlpNightly by mutableStateOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getBoolean("ytdlp_nightly", false))
-        private set
-    var ytdlpStatus by mutableStateOf("")
-        private set
-
-    fun toggleYtdlpNightly() {
-        ytdlpNightly = !ytdlpNightly
-        getApplication<Application>().getSharedPreferences("rym", Context.MODE_PRIVATE).edit().putBoolean("ytdlp_nightly", ytdlpNightly).apply()
-    }
-
-    /** Settings > Network & Parsers: which engine finds songs (ytmusicapi, the built-in one as the rollback). */
-    var musicEngine by mutableStateOf(com.rymplayer.data.YtMusicApi.engine)
-        private set
-    var parsersStatus by mutableStateOf("")
-
-    fun cycleEngine(step: Int = 1) {
-        val all = com.rymplayer.data.YtMusicApi.Engine.entries
-        musicEngine = all[Math.floorMod(musicEngine.ordinal + step, all.size)]
-        com.rymplayer.data.YtMusicApi.setEngine(getApplication(), musicEngine)
-    }
-
-    /** yt-dlp and ytmusicapi to their newest, saved links and pages forgotten. */
-    fun updateParsers() {
-        parsersStatus = tr("Updating…")
-        val nightly = ytdlpNightly
-        viewModelScope.launch {
-            val text = com.rymplayer.data.YtMusicApi.updateParsers(nightly)
-            parsersStatus = "${tr("Up to date")} · $text"
-        }
-    }
-
-    fun updateYtDlp() {
-        ytdlpStatus = tr("Updating…")
-        val nightly = ytdlpNightly
-        viewModelScope.launch {
-            ytdlpStatus = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.rymplayer.data.YtDlp.update(getApplication(), nightly) }
-        }
-    }
-
     /** Music Cross Ears: this phone's music can move to a PC of the same account (RyM Link). */
     var crossEars by mutableStateOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getBoolean("cross_ears", true).also { com.rymplayer.playback.Link.enabled = it })
         private set
@@ -403,16 +364,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         preferLossless = !preferLossless
         player.preferLossless = preferLossless
         getApplication<Application>().getSharedPreferences("rym", Context.MODE_PRIVATE).edit().putBoolean("prefer_lossless", preferLossless).apply()
-    }
-
-    /** Where song links come from: 0 InnerTube + yt-dlp, 1 yt-dlp, 2 InnerTube (as on the PC). */
-    var audioSource by mutableStateOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getInt("audio_source", 0).also { com.rymplayer.playback.Streams.useSource(app, it) })
-        private set
-
-    fun cycleSource() {
-        audioSource = (audioSource + 1) % 3
-        com.rymplayer.playback.Streams.useSource(getApplication(), audioSource)
-        getApplication<Application>().getSharedPreferences("rym", Context.MODE_PRIVATE).edit().putInt("audio_source", audioSource).apply()
     }
 
     /** Animations' frames a second (0: as fast as the screen) and the performance badge. */
@@ -1083,7 +1034,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         status = "${tr("Downloading")} $url"
         status = runCatching {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val file = com.rymplayer.data.YtDlp.downloadAny(getApplication(), url, asVideo, com.rymplayer.data.SecureCookie.read(prefs), height)
+                val file = com.rymplayer.data.LinkDownload.download(getApplication(), url, asVideo, height)
                 "${tr("Saved to")} ${Downloads.publish(getApplication(), file, asVideo)}"
             }
         }.getOrElse { "${tr("Download failed")}: ${it.message}" }
@@ -1716,8 +1667,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     Screen.Kind.Results -> api.searchPaged(page.id).also { p -> p.more?.let { pageMore[page] = it } }.tracks
                     Screen.Kind.Downloads -> Downloads.list(getApplication())
                     Screen.Kind.Device -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.rymplayer.data.LocalSongs.list(getApplication()) }
-                    Screen.Kind.SoundCloud -> com.rymplayer.data.SoundCloud.search(getApplication(), page.id)
-                    Screen.Kind.SoundCloudLink -> com.rymplayer.data.SoundCloud.openLink(getApplication(), page.id)
+                    Screen.Kind.SoundCloud -> com.rymplayer.data.SoundCloud.search(page.id)
+                    Screen.Kind.SoundCloudLink -> com.rymplayer.data.SoundCloud.openLink(page.id)
                     Screen.Kind.Spotify -> com.rymplayer.data.Spotify.import(api, page.id)
                     Screen.Kind.Lyrics -> searchByLyrics(page.id)
                 }
@@ -1826,7 +1777,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { com.rymplayer.playback.Vlc.open(getApplication(), t) }.onFailure { status = "${tr("VLC couldn't open it")}: ${it.message}" }
     }
 
-    /** Downloads in the best quality (yt-dlp, slow on a phone) instead of the playback file. */
+    /** Downloads in the best quality (YouTube Music's own player) instead of the playback file. */
     /** AutoEq: the headphones whose correction is the custom EQ ("" when none). */
     var autoEqName by mutableStateOf(prefs.getString("autoeq_name", "").orEmpty())
         private set
@@ -1879,7 +1830,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Saves a song to Music/RymPlayer; it plays from there afterwards. */
-    /** Saves the song: fast (the file playback uses) or at its best (yt-dlp), as picked; null: the setting. */
+    /** Saves the song: fast (the file playback uses) or at its best, as picked; null: the setting. */
     fun download(t: Track, best: Boolean? = null) = if (com.rymplayer.data.LocalSongs.isLocal(t.videoId)) {
         status = tr("This song is already on your device")
         null

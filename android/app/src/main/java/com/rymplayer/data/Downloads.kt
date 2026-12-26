@@ -125,17 +125,14 @@ object Downloads {
     private suspend fun saveNow(ctx: Context, t: Track, cookie: String?, best: Boolean): String = withContext(Dispatchers.IO) {
         uriFor(ctx, t.videoId)?.let { return@withContext "already saved" }
         // A song heard before is copied from the song cache (no internet). Best: YouTube Music's
-        // own player with the account (256 kbps for Premium), then yt-dlp (slow on a phone); if
-        // both fail, or in fast mode, the file playback uses (about 160 kbps, in seconds).
-        // Signed out, yt-dlp gets the same 160 kbps as the fast way, only slower.
+        // own player with the account (256 kbps for Premium); if it fails, or in fast mode, the
+        // file playback uses (about 160 kbps, in seconds).
         val best = best && !cookie.isNullOrBlank()
         val tmp = File(ctx.cacheDir, "saving").apply { mkdirs() }
         val audio = runCatching { com.rymplayer.playback.SongCache.saveTo(ctx, t.videoId, tmp, best) }.getOrNull()
             ?: if (best && isYouTube(t.videoId)) {
                 runCatching { Streams.bestFile(t.videoId, tmp) }
-                    .onFailure { android.util.Log.w("RyM", "YouTube Music's player gave no file for ${t.videoId}, trying yt-dlp", it) }
-                    .recoverCatching { YtDlp.download(ctx, t.videoId, cookie) }
-                    .onFailure { android.util.Log.w("RyM", "yt-dlp download of ${t.videoId} failed, using the player's file", it) }
+                    .onFailure { android.util.Log.w("RyM", "YouTube Music's player gave no file for ${t.videoId}, using the player's file", it) }
                     .getOrElse { Streams.audioFile(ctx, t.videoId) }
             } else {
                 Streams.audioFile(ctx, t.videoId)

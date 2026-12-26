@@ -144,12 +144,12 @@ RyM's next interface, drawn by its own renderer. It is not in the releases' main
 - **Seamless Music**: open RyM on the phone and it takes the song playing on the PC, at the same second, and the other way round (same Wi-Fi and account).
 
 **Finding songs: ytmusicapi, with a fallback**
-- Search, radio and mixes come from [ytmusicapi](https://github.com/sigma67/ytmusicapi) on the PC and the phone.
-- If it fails or a YouTube change breaks it, RyM's built-in engine (InnerTube) answers on its own, without interrupting you.
-- **Settings → Network & Parsers:**
+- On the PC, search, radio and mixes come from [ytmusicapi](https://github.com/sigma67/ytmusicapi). The phone uses RyM's built-in engine (InnerTube) and carries no Python.
+- If ytmusicapi fails or a YouTube change breaks it, RyM's built-in engine answers on its own, without interrupting you.
+- **Settings → Network & Parsers (PC):**
   - **Song finder:** Auto (ytmusicapi, the built-in one when it fails), ytmusicapi only, or the built-in one only (the rollback).
   - **Update parsers:** brings yt-dlp and ytmusicapi to their newest and clears saved answers.
-- On the PC it runs on your Python and installs ytmusicapi by itself the first time. On the phone it comes with the app, and Auto asks the built-in engine first: ytmusicapi (Python) starts only when that fails, which saves memory and battery.
+- It runs on your Python and installs ytmusicapi by itself the first time.
 
 **Sign-in security**
 - **Windows:** your Google sign-in is encrypted with DPAPI, tied to your Windows account. Copied to another PC or opened from another Windows account, it can't be read.
@@ -319,12 +319,12 @@ cd android && ./gradlew assembleRelease                                         
 - **الموسيقى المتصلة (Seamless Music)**: افتح RyM على الهاتف فيأخذ الأغنية التي تعمل على الحاسوب من الثانية نفسها، والعكس صحيح (على شبكة Wi-Fi نفسها والحساب نفسه).
 
 **البحث عن الأغاني: ytmusicapi مع بديل احتياطي**
-- يأتي البحث والراديو والمزيجات من [ytmusicapi](https://github.com/sigma67/ytmusicapi) على الحاسوب والهاتف.
+- على الحاسوب يأتي البحث والراديو والمزيجات من [ytmusicapi](https://github.com/sigma67/ytmusicapi). الهاتف يستخدم محرك RyM المدمج (InnerTube) ولا يحمل Python.
 - إن فشل أو أفسده تغيير من YouTube، يجيب محرّك RyM المدمج (InnerTube) وحده دون أن يقطع استماعك.
 - **الإعدادات ← الشبكة والمحرك:**
   - **باحث الأغاني:** تلقائي (ytmusicapi، والمدمج حين يفشل)، أو ytmusicapi فقط، أو المدمج فقط (للرجوع إلى القديم).
   - **تحديث المحرك:** يحدّث yt-dlp وytmusicapi إلى أحدث نسخة ويمسح الإجابات المحفوظة.
-- على الحاسوب يعمل على Python الموجودة لديك ويثبّت ytmusicapi وحده أول مرة، وعلى الهاتف يأتي مع التطبيق، و«تلقائي» يسأل المحرك المدمج أولًا ولا يشغّل ytmusicapi (Python) إلا عند فشله، فيوفّر الذاكرة والبطارية.
+- يعمل على Python الموجودة لديك ويثبّت ytmusicapi وحده أول مرة.
 
 **تسجيل دخولك يبقى لك**
 - **ويندوز:** يُشفَّر تسجيل دخول Google بتقنية DPAPI ويرتبط بحساب ويندوز الخاص بك، فلا يُقرأ إن نُسخ إلى حاسوب آخر أو فُتح من حساب ويندوز آخر.
@@ -412,14 +412,14 @@ no code or logos were taken from them.
 ## License
 
 - **RyM's own code:** MIT ([LICENSE](LICENSE)).
-- **The Android app:** GPL-3.0 as a whole ([LICENSES/GPL-3.0.txt](LICENSES/GPL-3.0.txt)), because it includes NewPipe Extractor and youtubedl-android.
+- **The Android app:** GPL-3.0 as a whole ([LICENSES/GPL-3.0.txt](LICENSES/GPL-3.0.txt)), because it includes NewPipe Extractor.
 - **Fonts, icons, Slint, SponsorBlock and the other libraries:** each keeps its own license, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 <div dir="rtl">
 
 **الرخصة:**
 - **كود RyM نفسه:** MIT.
-- **تطبيق الأندرويد:** يُوزَّع كاملًا تحت GPL-3.0، لأنه يحتوي NewPipe Extractor وyoutubedl-android.
+- **تطبيق الأندرويد:** يُوزَّع كاملًا تحت GPL-3.0، لأنه يحتوي NewPipe Extractor.
 - **الخطوط والأيقونات وSlint وSponsorBlock وباقي المكتبات:** كل منها برخصته، ومذكورة كلها في THIRD_PARTY_NOTICES.md.
 
 </div>
