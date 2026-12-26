@@ -28,6 +28,37 @@ settings and plugins.
 
 ## Screenshots
 
+### The new interface: RyM Engine (in development)
+
+RyM's next interface, drawn by its own renderer. It is not in the releases' main apps yet.
+
+واجهة ريم الجاية، ترسمها محرك خاص بيها. بعدها قيد التطوير.
+
+| Home | Lyrics |
+|---|---|
+| ![Home](docs/screenshots/engine-home.jpg) | ![Lyrics](docs/screenshots/engine-lyrics.jpg) |
+| ![Expressive layout](docs/screenshots/engine-expressive.jpg) | ![Lyrics](docs/screenshots/engine-lyrics-2.jpg) |
+
+| NieR | NieR Light |
+|---|---|
+| ![NieR](docs/screenshots/engine-nier.jpg) | ![NieR Light](docs/screenshots/engine-nier-light.jpg) |
+
+| OLED Black | Stellar Neon |
+|---|---|
+| ![OLED Black](docs/screenshots/engine-oled.jpg) | ![Stellar Neon](docs/screenshots/engine-neon.jpg) |
+
+| Lo-Fi Rain | Ashen Remorse |
+|---|---|
+| ![Lo-Fi Rain](docs/screenshots/engine-lofi.jpg) | ![Ashen Remorse](docs/screenshots/engine-ashen.jpg) |
+
+| Aqua Glass | Frosted Glass |
+|---|---|
+| ![Aqua Glass](docs/screenshots/engine-aqua.jpg) | ![Frosted Glass](docs/screenshots/engine-frosted.jpg) |
+
+| Listening history | |
+|---|---|
+| ![Listening history](docs/screenshots/engine-history.jpg) | |
+
 ### Layouts
 
 | Dusk | Noir |
