@@ -67,8 +67,10 @@ object Streams {
     @Volatile private var ready = false
 
     /** Links stay valid for hours; each is kept for one so replays and the next song start at once. */
-    private class Link(val url: String, val ext: String, val until: Long)
+    internal class Link(val url: String, val ext: String, val until: Long)
     private val links = ConcurrentHashMap<String, Link>()
+    /** Which song each link was for: a player item keeps its first link after a newer one replaced it. */
+    private val handed = ConcurrentHashMap<String, String>()
 
     /** What the player should open: the cached file if there is one, else the stream link. */
     /** The signed-in cookie (set by the app), for YouTube Music's own player. */
@@ -176,18 +178,28 @@ object Streams {
             }
             val how = if (best != null) "YouTube Music" else if (fast != null) "quick" else "full NewPipe"
             android.util.Log.w("RyM", "timing: link $videoId took ${System.currentTimeMillis() - started} ms ($how, $ext)")
-            return Link(url, ext, System.currentTimeMillis() + 60 * 60 * 1000L).also { links[videoId] = it }
+            return keep(videoId, url, ext)
         }
     }
 
+    /** A link just looked up: now the song's newest one. */
+    internal fun keep(videoId: String, url: String, ext: String) =
+        Link(url, ext, System.currentTimeMillis() + 60 * 60 * 1000L).also {
+            links[videoId] = it
+            handed[url] = videoId
+        }
+
+    /** The address to open for [url]: the song's newest link, when one has replaced it. */
+    internal fun currentLink(url: String): String {
+        val newest = handed[url]?.let { links[it] }?.url ?: return url
+        return if (fileOf(newest) == fileOf(url)) newest else url
+    }
+
+    /** Which file a link is for (its format and size): a swap is only ever to the same file. */
+    private fun fileOf(url: String) = url.substringAfter('?', "").split('&').filter { it.startsWith("itag=") || it.startsWith("clen=") }.sorted()
+
     /** Until when YouTube Music's own player isn't asked (its puzzles couldn't be solved). */
     @Volatile private var premiumBrokenUntil = 0L
-
-    /** "Update parsers": every saved link is looked up again (and YouTube Music's player is tried again). */
-    fun forgetAllLinks() {
-        links.clear()
-        premiumBrokenUntil = 0L
-    }
 
     /** The link stopped working: look it up again next time. */
     fun forgetLink(videoId: String) {
@@ -395,13 +407,11 @@ object Streams {
      * the song's link is looked up again. The new one is given only when it's the same file
      * (format and size), so the song can go on from the same byte; null otherwise. Blocking.
      */
-    internal fun renewedLink(url: String): String? {
-        val videoId = links.entries.firstOrNull { it.value.url == url }?.key ?: return null
-        fun key(u: String) = Uri.parse(u).let { it.getQueryParameter("itag") to it.getQueryParameter("clen") }
+    internal fun renewedLink(url: String, lookUp: (String) -> String = { cachedLink(it).url }): String? {
+        val videoId = handed[url] ?: return null
         links.remove(videoId)
-        val fresh = runCatching { cachedLink(videoId).url }.getOrNull() ?: return null
-        android.util.Log.w("RyM", "link renewed for $videoId mid-song (same file: ${key(fresh) == key(url)})")
-        return fresh.takeIf { key(it) == key(url) && it != url }
+        val fresh = runCatching { lookUp(videoId) }.getOrNull() ?: return null
+        return fresh.takeIf { fileOf(it) == fileOf(url) && it != url }
     }
 
     /**

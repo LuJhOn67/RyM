@@ -1034,8 +1034,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         status = "${tr("Downloading")} $url"
         status = runCatching {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val file = com.rymplayer.data.LinkDownload.download(getApplication(), url, asVideo, height)
-                "${tr("Saved to")} ${Downloads.publish(getApplication(), file, asVideo)}"
+                com.rymplayer.data.inOwnFolder(java.io.File(getApplication<Application>().cacheDir, "links")) { dir ->
+                    val file = com.rymplayer.data.LinkDownload.download(getApplication(), url, asVideo, height, dir)
+                    "${tr("Saved to")} ${Downloads.publish(getApplication(), file, asVideo)}"
+                }
             }
         }.getOrElse { "${tr("Download failed")}: ${it.message}" }
     }

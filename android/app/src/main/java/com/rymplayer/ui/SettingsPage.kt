@@ -379,7 +379,7 @@ fun SettingsPage(vm: AppViewModel) {
                     )
                 }
             }
-            Section(tr("Network & Parsers")) {
+            Section(tr("Network")) {
                 SwitchRow(Icons.Default.Sync, tr("Data saver"), tr("On mobile data songs come at about 70 kbps; full quality on Wi-Fi"), vm.dataSaver) { vm.toggleDataSaver() }
                 SwitchRow(Icons.Default.Sync, tr("Download on Wi-Fi only"), tr("Downloads wait for Wi-Fi instead of using mobile data"), vm.wifiDownloads) { vm.toggleWifiDownloads() }
                 SwitchRow(Icons.Default.Sync, tr("Smart downloads"), tr("On Wi-Fi and charging, your top songs by RaM points are saved by themselves, to play without the internet"), vm.smartDownloads) { vm.toggleSmartDownloads() }

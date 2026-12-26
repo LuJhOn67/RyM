@@ -37,7 +37,7 @@ class RangedHttpDataSource private constructor(private val http: OkHttpClient) :
     private var total = C.LENGTH_UNSET.toLong()
     private var remaining = C.LENGTH_UNSET.toLong()
 
-    /** The link was renewed once in this open (a second refusal is a real error). */
+    /** The link was renewed and nothing has come from it yet (a second refusal in a row is a real error). */
     private var renewed = false
 
     private var started = false
@@ -45,7 +45,7 @@ class RangedHttpDataSource private constructor(private val http: OkHttpClient) :
     override fun open(dataSpec: DataSpec): Long {
         spec = dataSpec
         uri = dataSpec.uri
-        url = dataSpec.uri.toString()
+        url = Streams.currentLink(dataSpec.uri.toString())
         renewed = false
         agent = Streams.userAgentFor(url)
         transferInitializing(dataSpec)
@@ -146,6 +146,7 @@ class RangedHttpDataSource private constructor(private val http: OkHttpClient) :
             return C.RESULT_END_OF_INPUT
         }
         pos += n
+        renewed = false
         if (remaining != C.LENGTH_UNSET.toLong()) remaining -= n
         bytesTransferred(n)
         return n
@@ -159,6 +160,7 @@ class RangedHttpDataSource private constructor(private val http: OkHttpClient) :
         renewed = true
         dropAhead()
         val fresh = Streams.renewedLink(url) ?: return false
+        android.util.Log.w("RyM", "link renewed mid-song")
         url = fresh
         agent = Streams.userAgentFor(fresh)
         return true

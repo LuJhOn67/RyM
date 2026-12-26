@@ -1,6 +1,7 @@
 package com.rymplayer.playback
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /** Kept songs are found by song and format: two formats of one song never share bytes. */
@@ -21,6 +22,38 @@ class DownloadNameTest {
     fun safeNames() {
         assertEquals("AC_DC - What_ _Live_", com.rymplayer.data.Downloads.safeName("AC/DC - What? <Live>"))
         assertEquals("A - Song", com.rymplayer.data.Downloads.safeName("A - Song..."))
+    }
+}
+
+/** A player item keeps the first link it got; after a newer one replaced it, retries must still recover. */
+class LinkRenewalTest {
+    private fun link(n: Int, itag: Int = 251) = "https://rr1---sn-x.googlevideo.com/videoplayback?itag=$itag&clen=1000&n=$n"
+
+    /** What a lookup does: the newest link is kept for the song. */
+    private fun lookUp(url: String): (String) -> String = { id -> url.also { Streams.keep(id, it, "webm") } }
+
+    @Test
+    fun aRetryOfTheFirstLinkStartsWithTheNewestOne() {
+        Streams.keep("a", link(1), "webm")
+        assertEquals(link(2), Streams.renewedLink(link(1), lookUp(link(2))))
+        assertEquals(link(2), Streams.currentLink(link(1)))
+        assertEquals("the newer one can be renewed too", link(3), Streams.renewedLink(link(2), lookUp(link(3))))
+        assertEquals(link(3), Streams.currentLink(link(1)))
+    }
+
+    @Test
+    fun theFirstLinkIsRenewedAfterTheSavedOneWasForgotten() {
+        Streams.keep("b", link(4), "webm")
+        Streams.forgetLink("b")
+        assertEquals(link(4), Streams.currentLink(link(4)))
+        assertEquals(link(5), Streams.renewedLink(link(4), lookUp(link(5))))
+    }
+
+    @Test
+    fun anotherFileIsNeverSwappedIn() {
+        Streams.keep("c", link(6), "webm")
+        assertNull(Streams.renewedLink(link(6), lookUp(link(7, itag = 140))))
+        assertEquals(link(6), Streams.currentLink(link(6)))
     }
 }
 
