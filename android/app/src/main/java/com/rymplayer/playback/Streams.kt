@@ -249,7 +249,7 @@ object Streams {
 
     private fun download(ctx: Context, videoId: String): File {
         if (com.rymplayer.data.SoundCloud.isSoundCloud(videoId)) {
-            return com.rymplayer.data.YtDlp.downloadAudio(ctx, com.rymplayer.data.SoundCloud.url(videoId), dir(ctx), videoId).also { trim(ctx) }
+            return com.rymplayer.data.SoundCloud.download(ctx, videoId, dir(ctx)).also { trim(ctx) }
         }
         val part = File(dir(ctx), "$videoId.part")
         // The stream wants the user agent of the client that made the link; a browser's otherwise.
