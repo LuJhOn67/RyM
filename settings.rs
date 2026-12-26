@@ -240,13 +240,6 @@ impl App {
             n => format!("{n}"),
         };
         let mut rows = vec![
-            self.switch("زجاج يطلع سطح المكتب من وراه", "See the desktop through the glass", self.desktop_glass, |a| {
-                a.desktop_glass ^= true;
-                if let Some(tb) = &a.taskbar {
-                    tb.set_backdrop(a.desktop_glass);
-                }
-                a.save_theme();
-            }),
             self.switch("لون الأغنية بالخلفية", "The song's colour behind the glass", self.song_color, |a| {
                 a.song_color ^= true;
                 a.save_theme();
@@ -267,8 +260,15 @@ impl App {
                 a.save_theme();
             }),
         ];
-        // Only Windows gives a picture of the desktop to bend.
+        // Only Windows blurs or pictures the desktop behind a window.
         if cfg!(windows) {
+            rows.insert(0, self.switch("زجاج يطلع سطح المكتب من وراه", "See the desktop through the glass", self.desktop_glass, |a| {
+                a.desktop_glass ^= true;
+                if let Some(tb) = &a.taskbar {
+                    tb.set_backdrop(a.desktop_glass);
+                }
+                a.save_theme();
+            }));
             rows.insert(1, self.switch("انكسار سطح المكتب", "Bend the desktop behind", self.desktop_capture, |a| {
                 a.desktop_capture ^= true;
                 if a.desktop_capture {

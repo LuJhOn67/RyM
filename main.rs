@@ -1854,7 +1854,7 @@ impl App {
                 let back = if self.pill_mode() { Page::Home } else { Page::Songs };
                 self.set_page(if self.page == Page::Queue { back } else { Page::Queue });
             }
-            Key::Character(c) if c.eq_ignore_ascii_case("g") && !ctrl => {
+            Key::Character(c) if cfg!(windows) && c.eq_ignore_ascii_case("g") && !ctrl => {
                 self.desktop_glass = !self.desktop_glass;
                 if let Some(tb) = &self.taskbar {
                     tb.set_backdrop(self.desktop_glass);
@@ -3401,7 +3401,8 @@ impl App {
                 ("window_width", Some(v)) => self.window_size[0] = v.clamp(400.0, 8000.0),
                 ("window_height", Some(v)) => self.window_size[1] = v.clamp(300.0, 8000.0),
                 ("desktop_glass", _) => {
-                    self.desktop_glass = value == "true";
+                    // A file saved elsewhere or by an older build may say true.
+                    self.desktop_glass = cfg!(windows) && value == "true";
                     if let Some(tb) = &self.taskbar {
                         tb.set_backdrop(self.desktop_glass);
                     }
@@ -5517,7 +5518,8 @@ fn main() {
         wake: None,
         accesskit: None,
         taskbar: None,
-        desktop_glass: true,
+        // Only Windows can blur what is behind a window: elsewhere the desktop would show raw.
+        desktop_glass: cfg!(windows),
         // `RYM_ENGINE_CAPTURE=1` turns it on for a run without touching the theme file (for testing).
         desktop_capture: std::env::var_os("RYM_ENGINE_CAPTURE").is_some(),
         song_color: true,
