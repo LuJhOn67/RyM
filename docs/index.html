@@ -1,370 +1,637 @@
 <!doctype html>
-<html lang="en" data-type="software" data-radius="sharp" data-ground="sand" data-buttons="arrow" data-motion>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>RyM: an ad-free YouTube Music player for Windows, Linux and Android</title>
-<meta name="description" content="Play your own YouTube Music account without ads, with synced lyrics, DJ-style mixing and eight color themes. Free and open source.">
+<title>RyM: your YouTube Music, without ads</title>
+<meta name="description" content="An ad-free YouTube Music player for Windows, Linux and Android: your own account, synced lyrics, DJ-style mixing and eight color themes. Free and open source.">
 <meta property="og:type" content="website">
-<meta property="og:title" content="RyM: an ad-free YouTube Music player">
+<meta property="og:title" content="RyM: your YouTube Music, without ads">
 <meta property="og:description" content="Your own account and library, synced lyrics and eight color themes, on Windows, Linux and Android.">
-<meta property="og:image" content="screenshots/slint-dusk.jpg">
+<meta property="og:image" content="https://lujhon67.github.io/RyM/screenshots/slint-dusk.jpg">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="favicon.svg" type="image/svg+xml">
-<meta name="theme-color" content="#0d0e0c">
-<!-- <link rel="canonical" href="https://lujhon67.github.io/RyM/"> -->
-<meta name="site-kind" content="software">
-<meta name="page-type" content="software">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400..700&family=JetBrains+Mono:wght@400..500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/system.css">
-<link rel="stylesheet" href="assets/ui/cards.css">
-<link rel="stylesheet" href="assets/motion/motion.css">
-<link rel="stylesheet" href="assets/backgrounds/backgrounds.css">
-<link rel="stylesheet" href="assets/layout/layout.css">
-<link rel="stylesheet" href="assets/icons/icon.css">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="logo.png" type="image/png">
 <style>
-:root {
-  --p-bg: #0d0e0c; --p-surface: #16170f; --p-ink: #dad4bb; --p-muted: #9a957f;
-  --p-accent: #f3e600; --p-accent-ink: #0d0e0c; --p-action: #f3e600; --p-action-ink: #0d0e0c;
-  --p-inv-bg: #dad4bb; --p-inv-surface: #c9c4ad; --p-inv-ink: #0d0e0c; --p-inv-muted: #515047;
-  --p-inv-accent: #0d0e0c; --p-inv-accent-ink: #dad4bb; --p-inv-action: #0d0e0c; --p-inv-action-ink: #dad4bb;
-  --font-display: "Host Grotesk", system-ui, sans-serif;
-  --font-text: "Host Grotesk", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
-  --display-weight: 500;
-  --display-tracking: -0.035em;
-  --display-tracking-xl: -0.04em;
+:root{
+  --accent:#00e5ff; --text:#ececec; --muted:#929292; --line:#242424; --chip:#171717; --card:#0a0a0a;
+  --mono:"SF Mono","Cascadia Mono","Menlo","Consolas","Liberation Mono",monospace;
+  --pad:clamp(16px,4vw,48px);
 }
-</style>
-<script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
-<script src="assets/backgrounds/backgrounds.js"></script>
-<script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
-<link rel="modulepreload" href="assets/moments/moments.js">
-<link rel="modulepreload" href="assets/moments/lib.js">
-<link rel="modulepreload" href="assets/moments/marquee-row/moment.js">
-<link rel="modulepreload" href="assets/moments/counter-rolls/moment.js">
-<link rel="stylesheet" href="assets/ui/base.css">
-<link rel="stylesheet" href="assets/ui/window/fragment.css">
-<link rel="stylesheet" href="assets/ui/doc/fragment.css">
-<style>
-  /* a screenshot shown as a window inside a panel or the hero frame */
-  .win { display: block; width: 100%; height: auto; border-radius: 2px; box-shadow: 0 0 0 1px rgb(218 212 187 / .18), 0 24px 48px -16px rgb(0 0 0 / .6); }
-  #features .panel { --p-h: 336px; }
-  @media (max-width: 639px) { #features .panel { --p-h: 150px; } }
-  @media (min-width: 640px) and (max-width: 1023px) { #features .panel { --p-h: 140px; } }
-  @media (min-width: 1024px) and (max-width: 1279px) { #features .panel { --p-h: 150px; } }
-  /* app-frame (sections-library.md) */
-  .app.ui { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); margin-top: var(--s-7); background: var(--u-bg); border: 1px solid var(--u-border); border-radius: var(--u-r); box-shadow: var(--u-shadow); }
-  .app > .app__pane { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
-  .app > .app__pane + .app__pane { border-left: 1px solid var(--u-line); }
-  .app > .app__pane > .ui-panel { width: 100%; border: 0; border-radius: 0; box-shadow: none; }
-  .app > .app__pane::after { content: ""; position: absolute; inset: auto 0 0 0; height: 64px; background: linear-gradient(transparent, var(--u-bg)); pointer-events: none; }
-  .app .ui-doc { padding: 32px; }
-  @media (min-width: 1024px) and (max-width: 1279px) { .app.ui { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); } }
-  @media (max-width: 1023px) {
-    .app.ui { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-    .app > .app__pane--list { max-height: 252px; }
-    .app > .app__pane--list::after { display: none; }
-    .app .ui-win__side { display: none; }
-    .app .ui-win__body { grid-template-columns: minmax(0, 1fr); }
-    .app > .app__pane + .app__pane { border-left: 0; border-top: 1px solid var(--u-line); }
-  }
-  @media (max-width: 639px) {
-    .app.ui { grid-template-rows: minmax(0, 1fr); }
-    .app > .app__pane--list { display: none; }
-    .app > .app__pane + .app__pane { border-top: 0; }
-    .app .ui-doc { padding: 20px; }
-  }
-  /* the themes as a row of phones */
-  .phones { display: grid; grid-template-columns: repeat(5, minmax(0, 176px)); justify-content: space-between; gap: var(--s-4); align-items: start; margin-top: var(--s-7); }
-  .phones img { display: block; width: 100%; height: auto; border-radius: 14px; box-shadow: 0 0 0 1px rgb(218 212 187 / .18), 0 20px 40px -18px rgb(0 0 0 / .6); }
-  @media (max-width: 639px) { .phones { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-3); } .phones img { border-radius: 12px; } .phones img:nth-child(n+4) { display: none; } }
-  @media (min-width: 640px) and (max-width: 1023px) { .phones { grid-template-columns: repeat(2, minmax(0, 1fr)); } .phones img { width: min(100%, 270px); } .phones img:nth-child(2) { justify-self: end; } .phones img:nth-child(n+3) { display: none; } }
-  .phone-panel { position: relative; height: 100%; min-height: 360px; }
-  .phone-panel img { position: absolute; inset: 24px 0; width: 100%; height: calc(100% - 48px); object-fit: contain; }
-  @media (max-width: 639px) { #faq .grid.fill { flex: none; } .phone-panel { height: 320px; min-height: 0; } }
+@property --accent{syntax:"<color>";inherits:true;initial-value:#00e5ff}
+@property --ang{syntax:"<angle>";inherits:false;initial-value:0deg}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+body{background:#000;color:var(--text);font:14px/1.6 var(--mono);transition:--accent .5s;overflow-x:hidden}
+img{display:block;max-width:100%}
+a{color:inherit;text-underline-offset:3px;transition:opacity .3s}
+a:hover{opacity:.7}
+button{font:inherit;color:inherit;cursor:pointer;background:none;border:0}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.up{text-transform:uppercase;letter-spacing:.06em;font-size:12px}
+.acc{color:var(--accent)}
+.mut{color:var(--muted)}
+.skip{position:absolute;left:-999px}
+.skip:focus{left:8px;top:8px;z-index:20;background:#000;padding:8px}
+
+/* ---------- top bar ---------- */
+.top{position:fixed;z-index:10;inset:0 0 auto 0;display:flex;align-items:center;gap:24px;padding:14px var(--pad);
+  background:linear-gradient(#000 80%,transparent)}
+.brand{display:flex;align-items:center;gap:12px;text-decoration:none;margin-right:auto}
+.brand img{width:40px;height:40px}
+.brand b{display:block;font-size:20px;line-height:1.1;font-weight:700}
+.brand small{display:block;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}
+.top nav{display:flex;gap:22px}
+.top nav a{text-decoration:none}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;padding:12px 18px;border:1px solid var(--line);
+  text-decoration:none;text-transform:uppercase;letter-spacing:.06em;font-size:12px;background:#000}
+.btn.solid{background:var(--accent);border-color:var(--accent);color:#000;font-weight:700}
+@media(max-width:860px){.top nav{display:none}}
+
+/* ---------- hero ---------- */
+.hero{position:relative;height:100svh;min-height:640px;display:grid;grid-template-columns:300px 1fr 320px;gap:24px;
+  padding:88px var(--pad) 24px}
+#bg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.hero>*:not(#bg){position:relative;min-height:0}
+.hero .col,.hero .mid{pointer-events:none}
+.hero .col>*,.hero .mid a{pointer-events:auto}
+.left{display:flex;flex-direction:column;gap:16px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips button{background:var(--chip);padding:5px 9px;font-size:11px;text-transform:uppercase;color:#cfcfcf}
+.chips button[aria-pressed=true]{background:var(--accent);color:#000}
+.list{overflow-y:auto;scrollbar-width:none;mask-image:linear-gradient(#000 85%,transparent)}
+.shot-card{display:block;width:100%;text-align:left;padding:14px 0;border-top:1px solid var(--line)}
+.shot-card span.th{display:block;height:150px;overflow:hidden;background:var(--card)}
+.shot-card img{width:100%;height:100%;object-fit:cover;object-position:left top;transition:transform .5s}
+.shot-card:hover img{transform:scale(1.05)}
+.shot-card span.meta{display:flex;justify-content:space-between;gap:16px;margin-top:8px;font-size:11px;text-transform:uppercase}
+.shot-card span.meta span:last-child{color:var(--muted);text-align:right}
+.mid{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;text-align:center;gap:18px}
+h1{font-size:clamp(28px,3.4vw,52px);line-height:1.08;letter-spacing:-.04em;text-transform:uppercase;font-weight:700;text-wrap:balance}
+h1 span{color:var(--accent)}
+.mid .row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+.right{display:flex;flex-direction:column;justify-content:center;gap:2.2em;mix-blend-mode:plus-lighter}
+.right h2{font-size:12px;color:var(--accent);margin-bottom:1em;font-weight:400}
+.right p,.right li{font-size:12px;text-transform:uppercase}
+.right ul{list-style:inside square}
+@media(max-width:1100px){.hero{grid-template-columns:240px 1fr}.right{display:none}}
+@media(max-width:760px){.hero{grid-template-columns:1fr}.left{display:none}}
+
+/* ---------- sections ---------- */
+section{padding:clamp(72px,10vw,140px) var(--pad);max-width:1320px;margin:0 auto}
+.head{display:grid;grid-template-columns:1fr 1fr;gap:24px;align-items:end;margin-bottom:40px}
+h2.big{font-size:clamp(26px,3.6vw,48px);line-height:1.08;letter-spacing:-.04em;text-transform:uppercase;text-wrap:balance}
+.head p{color:var(--muted);max-width:46ch}
+.tag{color:var(--accent);font-size:12px;text-transform:uppercase;letter-spacing:.1em;display:block;margin-bottom:14px}
+.tag::before{content:"["}.tag::after{content:"]"}
+@media(max-width:760px){.head{grid-template-columns:1fr}}
+
+/* themes: border beam around the live screenshot */
+.stage{position:relative;padding:1px;border-radius:10px;background:var(--line)}
+.stage::before{content:"";position:absolute;inset:0;border-radius:inherit;padding:1px;
+  background:conic-gradient(from var(--ang),transparent 0 75%,var(--accent) 92%,transparent);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;
+  animation:beam 7s linear infinite}
+@keyframes beam{to{--ang:360deg}}
+.stage img{width:100%;height:auto;border-radius:9px;aspect-ratio:1280/819;background:var(--card);transition:opacity .25s}
+.stage-row{display:grid;grid-template-columns:220px 1fr;gap:24px}
+.themes{display:flex;flex-direction:column}
+.themes button{display:flex;align-items:center;gap:10px;text-align:left;padding:13px 0;border-top:1px solid var(--line);
+  text-transform:uppercase;font-size:12px;color:var(--muted)}
+.themes button i{width:10px;height:10px;background:var(--c);flex:none}
+.themes button[aria-pressed=true]{color:var(--text);border-color:var(--accent)}
+@media(max-width:860px){.stage-row{grid-template-columns:1fr}.themes{flex-direction:row;flex-wrap:wrap;gap:0 18px}}
+
+/* bento with cursor spotlight */
+.bento{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:12px}
+.card{position:relative;overflow:hidden;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:24px;
+  display:flex;flex-direction:column;gap:10px}
+.card::after{content:"";position:absolute;inset:0;pointer-events:none;opacity:0;transition:opacity .3s;
+  background:radial-gradient(360px circle at var(--x,50%) var(--y,50%),color-mix(in srgb,var(--accent) 16%,transparent),transparent 70%)}
+.card:hover::after{opacity:1}
+.card h3{font-size:15px;text-transform:uppercase;letter-spacing:.02em}
+.card>p{color:var(--muted);font-size:13px}
+.s4{grid-column:span 4}.s5{grid-column:span 5}.s6{grid-column:span 6}.s7{grid-column:span 7}
+@media(max-width:900px){.s4,.s5,.s6,.s7{grid-column:span 12}}
+.demo{margin-top:auto;padding-top:18px;min-height:150px}
+.card.pic{padding:0}.card.pic img{width:100%;height:auto}.card.pic div{padding:20px 24px 24px}
+
+.lyrics li{list-style:none;padding:8px 0;opacity:.28;transition:opacity .4s,transform .4s;transform-origin:left}
+.lyrics li.on{opacity:1;transform:scale(1.03)}
+.lyrics b{display:block;font:700 clamp(18px,2.2vw,26px)/1.35 system-ui,sans-serif}
+.lyrics li.on b{color:var(--accent)}
+.lyrics small{display:block;font-size:12px;color:var(--muted)}
+
+.mix{display:grid;gap:8px}
+.wave{display:flex;align-items:center;gap:3px;height:58px}
+.wave i{flex:1;background:var(--c,#555);height:var(--h);border-radius:2px}
+.wave.a{animation:fade 6s ease-in-out infinite}
+.wave.b{--c:var(--accent);animation:fade 6s ease-in-out -3s infinite}
+@keyframes fade{0%,100%{opacity:1}50%{opacity:.15}}
+
+.points li{list-style:none;display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid var(--line);font-size:12px}
+.points b{font-variant-numeric:tabular-nums;color:var(--accent)}
+.points li.down b{color:#ff6b6b}
+
+.link svg{width:100%;height:auto}
+.link .flow{stroke:var(--accent);stroke-width:2;fill:none;stroke-dasharray:24 190;animation:flow 2.4s linear infinite}
+@keyframes flow{from{stroke-dashoffset:214}to{stroke-dashoffset:0}}
+
+.flip{font:700 clamp(24px,2.6vw,34px)/1.6 system-ui,sans-serif;display:grid;place-items:center;height:150px}
+.flip span{grid-area:1/1;animation:flip 6s infinite;opacity:0}
+.flip span+span{animation-delay:3s;color:var(--accent)}
+@keyframes flip{0%{opacity:0;transform:translateY(14px)}8%,46%{opacity:1;transform:none}54%,100%{opacity:0;transform:translateY(-14px)}}
+
+.more{display:grid;grid-template-columns:repeat(4,1fr);gap:0 24px;margin-top:40px}
+.more div{border-top:1px solid var(--line);padding:16px 0 22px}
+.more b{display:block;text-transform:uppercase;font-size:12px;margin-bottom:6px}
+.more span{color:var(--muted);font-size:12px}
+@media(max-width:900px){.more{grid-template-columns:1fr 1fr}}
+@media(max-width:520px){.more{grid-template-columns:1fr}}
+
+/* phone marquee */
+#phone{max-width:none;padding-left:0;padding-right:0}
+#phone .head{max-width:1320px;margin-inline:auto;margin-bottom:40px;padding:0 var(--pad)}
+.marquee{display:flex;overflow:hidden;gap:18px;mask-image:linear-gradient(90deg,transparent,#000 10% 90%,transparent)}
+.track{display:flex;gap:18px;flex:none;animation:slide 50s linear infinite}
+.marquee:hover .track{animation-play-state:paused}
+@keyframes slide{to{transform:translateX(calc(-100% - 18px))}}
+.track img{width:216px;height:480px;object-fit:cover;border-radius:18px;border:1px solid var(--line)}
+
+/* download */
+.dl{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.dl .card h3{font-size:24px}
+.dl ul{list-style:none;margin-top:12px}
+.dl li a{display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line);text-decoration:none;font-size:12px}
+.dl li a span:last-child{color:var(--accent)}
+@media(max-width:900px){.dl{grid-template-columns:1fr}}
+
+details{border-top:1px solid var(--line);padding:18px 0}
+summary{cursor:pointer;text-transform:uppercase;list-style:none;display:flex;justify-content:space-between;gap:16px}
+summary::after{content:"+";color:var(--accent)}
+details[open] summary::after{content:"−"}
+details p{color:var(--muted);padding-top:10px;max-width:70ch}
+.faq{display:grid;grid-template-columns:1fr 2fr;gap:32px}
+@media(max-width:860px){.faq{grid-template-columns:1fr}}
+
+footer{border-top:1px solid var(--line);padding:56px var(--pad) 32px;overflow:hidden}
+footer nav{display:flex;flex-wrap:wrap;gap:24px;text-transform:uppercase;font-size:12px}
+footer .word{font-size:clamp(96px,27vw,400px);line-height:.85;font-weight:700;letter-spacing:-.08em;text-align:center;margin:40px 0 24px;
+  color:transparent;-webkit-text-stroke:1px color-mix(in srgb,var(--accent) 55%,#000)}
+footer small{color:var(--muted)}
+
+dialog{margin:auto;border:1px solid var(--line);background:#000;padding:0;width:min(1200px,94vw);max-width:none}
+dialog::backdrop{background:#000d}
+dialog img{width:100%;height:auto}
+dialog button{display:block;width:100%;padding:12px;text-transform:uppercase;font-size:12px}
+
+@media(prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before{animation:none!important;transition:none!important}
+  .flip span:first-child{opacity:1}
+  .marquee{overflow-x:auto}
+}
 </style>
 </head>
 <body>
-<!-- type: software
-     deal: hero split, nav nav-mega, close close-type, footer footer-dark, rhythm surface-pairs, buttons arrow, mark initial,
-           palette brand (dark ground, warm beige text, one signal-yellow action; the beige returns as the inverse band), type host, grounds bg-dots (#player), bg-band (#download)
-     moments: marquee-row (#themes, the eight theme names), counter-rolls (#download, the figures) -->
+<a class="skip" href="#themes">Skip to content</a>
 
-<header class="nav">
-  <div class="wrap nav__bar">
-    <a class="skip-link" href="#player">Skip to content</a>
-    <a class="nav__logo" href="#top"><span class="mark mark--initial" aria-hidden="true">R</span>RyM</a>
-    <nav class="nav__links" aria-label="Main">
-      <div class="nav__item">
-        <a class="nav__link" href="#features">Features <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
-        <div class="nav__menu">
-          <div class="wrap grid">
-            <div class="menu-col span-3">
-              <p class="t-label">Listening</p>
-              <a href="#features">Synced lyrics<span>Translation and romaji beside each line</span></a>
-              <a href="#features">Mixing<span>One song fades into the next</span></a>
-              <a href="#features">Suggestions<span>Learns what you skip and replay</span></a>
-            </div>
-            <div class="menu-col span-3">
-              <p class="t-label">Looks</p>
-              <a href="#themes">Color themes<span>Eight, from OLED Black to Lo-Fi Rain</span></a>
-              <a href="#player">Layouts<span>Dusk, Noir, Flow, Top and Side</span></a>
-            </div>
-            <a class="menu-card span-3 start-10" href="#player">
-              <div class="panel"><img class="frame__img" src="screenshots/w640/menu-player.jpg" alt="RyM playing Seasons by Rival x Cadmium" loading="lazy" width="460" height="259"></div>
-              <span class="t-card">The player</span>
-              <span class="t-small muted">Up next and synced lyrics</span>
-            </a>
-          </div>
-        </div>
-      </div>
-      <div class="nav__item"><a class="nav__link" href="#themes">Themes</a></div>
-      <div class="nav__item"><a class="nav__link" href="#download">Platforms</a></div>
-      <div class="nav__item"><a class="nav__link" href="#faq">Questions</a></div>
-    </nav>
-    <div class="nav__actions">
-      <a class="nav__link" href="https://github.com/LuJhOn67/RyM">Source code</a>
-      <a class="btn btn--primary" href="https://github.com/LuJhOn67/RyM/releases/latest">Download RyM</a>
-    </div>
-    <button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu">
-      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-    </button>
-  </div>
+<header class="top">
+  <a class="brand" href="#top"><img src="logo.png" alt="" width="40" height="40"><span><b>RyM</b><small>Music player</small></span></a>
+  <nav class="up" aria-label="Main">
+    <a href="#themes">Themes</a><a href="#features">Features</a><a href="#phone">Phone</a><a href="https://github.com/LuJhOn67/RyM">GitHub</a>
+  </nav>
+  <a class="btn solid" href="#download">Download</a>
 </header>
 
 <main id="top">
-  <section class="hero hero--split" data-enter aria-labelledby="hero-h">
-    <div class="wrap">
-      <div class="hero-text grid hero-split">
-        <div class="hero-copy span-6">
-          <h1 id="hero-h">Ad-free YouTube Music for desktop and phone</h1>
-          <p class="t-lead">Sign in with your own account and play your library, likes and playlists with no ads. Free on Windows, Linux and Android.</p>
-          <div class="btn-row">
-            <a class="btn btn--primary" href="https://github.com/LuJhOn67/RyM/releases/latest">Download RyM<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a>
-            <a class="btn btn--secondary" href="#themes">See the themes</a>
-          </div>
-          <dl class="hero-facts">
-            <div><dt>Price</dt><dd>Free</dd></div>
-            <div><dt>Systems</dt><dd>Windows, Linux, Android</dd></div>
-            <div><dt>Code</dt><dd>MIT, on GitHub</dd></div>
-          </dl>
-        </div>
-        <div class="hero-visual frame frame--split span-6 start-7" data-fx="grain-gradient" data-fx-seed="7">
-          <div class="stage stage--fade-b"><div class="at-corner wide" style="--ax: 48px; --ay: 56px; --w: 780px; --ay-sm: 24px">
-            <img class="win" src="screenshots/slint-dusk.jpg" srcset="screenshots/w640/slint-dusk.jpg 640w, screenshots/slint-dusk.jpg 1280w" sizes="(max-width: 639px) 340px, 780px" alt="RyM on Windows: the playing song with its cover beside Up next" fetchpriority="high" width="1280" height="819" data-source="client" data-subject="RyM's window">
-          </div></div>
-        </div>
-      </div>
-    </div>
-  </section>
+<div class="hero">
+  <canvas id="bg" aria-hidden="true"></canvas>
 
-  <section class="section ground-surface" id="player" aria-labelledby="player-h">
-    <div class="wrap">
-      <div class="grid">
-        <h2 class="span-5" id="player-h">The player's Up next and synced lyrics</h2>
-        <p class="span-6 start-7">The queue keeps going on its own. Each line of the lyrics lights up as it is sung, with the next line waiting beside it. <a class="link" href="#features">See what else it does</a></p>
-      </div>
-      <div class="ui app fill" role="img" aria-label="RyM's Up next queue beside the lyrics of the playing song, with the next line beside the current one" data-ui-pause-host>
-        <div class="app__pane app__pane--list">
-<div class="ui ui-panel ui-win" data-ui="window" data-open="Next" data-work="Playing" data-done="Played">
-  <div class="ui-win__bar">
-    <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-    <span class="ui-win__crumb">RyM <i>/</i> <b>Up next</b></span>
-    <span class="ui-spacer"></span>
-    <span class="ui-win__search" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><span class="ui-win__ph">Search</span><span class="ui-kbd">/</span></span>
+  <div class="col left">
+    <div class="chips" data-themes></div>
+    <div class="list" tabindex="0" aria-label="The five window layouts">
+      <button class="shot-card" data-shot="slint-dusk"><span class="th"><img src="screenshots/w640/slint-dusk.jpg" alt="Dusk layout"></span><span class="meta"><span>Dusk<br>layout</span><span>Player<br>beside queue</span></span></button>
+      <button class="shot-card" data-shot="slint-noir"><span class="th"><img src="screenshots/w640/slint-noir.jpg" alt="Noir layout" loading="lazy"></span><span class="meta"><span>Noir<br>layout</span><span>Large cover<br>dark ground</span></span></button>
+      <button class="shot-card" data-shot="slint-flow"><span class="th"><img src="screenshots/w640/slint-flow.jpg" alt="Flow layout" loading="lazy"></span><span class="meta"><span>Flow<br>layout</span><span>Cover first<br>bar below</span></span></button>
+      <button class="shot-card" data-shot="slint-top"><span class="th"><img src="screenshots/w640/slint-top.jpg" alt="Top layout" loading="lazy"></span><span class="meta"><span>Top<br>layout</span><span>Menu<br>on top</span></span></button>
+      <button class="shot-card" data-shot="slint-side"><span class="th"><img src="screenshots/w640/slint-side.jpg" alt="Side layout" loading="lazy"></span><span class="meta"><span>Side<br>layout</span><span>Menu<br>on the side</span></span></button>
+    </div>
   </div>
-  <div class="ui-win__body">
-    <nav class="ui-win__side" aria-hidden="true">
-      <span class="ui-win__nav is-on"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h6"/></svg>Up next<em>24</em></span>
-      <span class="ui-win__nav"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M8 13.5S2.5 10.2 2.5 6.3A2.8 2.8 0 0 1 8 5a2.8 2.8 0 0 1 5.5 1.3c0 3.9-5.5 7.2-5.5 7.2z"/></svg>Liked<em>1,486</em></span>
-      <span class="ui-win__nav"><svg class="ui-icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg>History</span>
-      <span class="ui-win__nav"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg>Downloads</span>
-      <span class="ui-win__label">Playlists</span>
-      <span class="ui-win__nav"><span class="ui-win__hash">#</span>Night drive</span>
-      <span class="ui-win__nav"><span class="ui-win__hash">#</span>Focus</span>
-    </nav>
-    <div class="ui-win__main">
-      <div class="ui-win__cols" aria-hidden="true"><span>Artist</span><span>Song</span><span>Status</span><span>Time</span></div>
-      <ul class="ui-win__rows">
-            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="1">TR</span><span class="ui-win__who">Traditional</span><span class="ui-win__sub">Scarborough Fair</span><span class="ui-win__st is-you" data-st>Playing</span><span class="ui-win__age">3:10</span></li>
-            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="3">MI</span><span class="ui-win__who">Men I Trust</span><span class="ui-win__sub">Numb</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">4:02</span></li>
-            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="4">SG</span><span class="ui-win__who">Strawberry Guy</span><span class="ui-win__sub">Birch Tree</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">3:21</span></li>
-            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="2">BH</span><span class="ui-win__who">Beach House</span><span class="ui-win__sub">Space Song</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">5:20</span></li>
-            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="5">MS</span><span class="ui-win__who">Mazzy Star</span><span class="ui-win__sub">Fade Into You</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">4:55</span></li>
-            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="1">CT</span><span class="ui-win__who">Cocteau Twins</span><span class="ui-win__sub">Heaven or Las Vegas</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">4:58</span></li>
-            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="3">PB</span><span class="ui-win__who">Petit Biscuit</span><span class="ui-win__sub">Sunset Lover</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">3:57</span></li>
-            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="4">TG</span><span class="ui-win__who">TV Girl</span><span class="ui-win__sub">Lovers Rock</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">3:33</span></li>
-            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="2">MI</span><span class="ui-win__who">Men I Trust</span><span class="ui-win__sub">Show Me How</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">3:35</span></li>
-            <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="5">CA</span><span class="ui-win__who">Cigarettes After Sex</span><span class="ui-win__sub">Apocalypse</span><span class="ui-win__st" data-st>Next</span><span class="ui-win__age">4:50</span></li>
+
+  <div class="mid">
+    <h1>Your YouTube Music.<br><span>No ads.</span></h1>
+    <div class="row">
+      <a class="btn solid" href="#download">Get RyM free</a>
+      <a class="btn" href="https://github.com/LuJhOn67/RyM">Source code</a>
+    </div>
+  </div>
+
+  <div class="col right">
+    <div><h2>[what]</h2><p>A player for your own YouTube Music account. Your likes, playlists and history stay with you.</p></div>
+    <div><h2>[inside]</h2><ul><li>Synced lyrics</li><li>DJ-style automix</li><li>Picks that learn you</li><li>Arabic and English</li></ul></div>
+    <div><h2>[runs on]</h2><p>Windows, Linux, Android and the terminal. Written in Rust.</p></div>
+    <div><h2>[move me]</h2><p>Drag your cursor through the logo.</p></div>
+  </div>
+</div>
+
+<section id="themes">
+  <div class="head">
+    <div><span class="tag">themes</span><h2 class="big">Eight moods.<br>One player.</h2></div>
+    <p>Pick one: this page changes color with it. In the app some of them move too, with rain on the window or ash in the air.</p>
+  </div>
+  <div class="stage-row">
+    <div class="themes" data-themes data-swatch></div>
+    <div class="stage"><img id="theme-img" src="screenshots/theme-oled-black.jpg" alt="RyM in the OLED Black theme" width="1280" height="819" loading="lazy"></div>
+  </div>
+</section>
+
+<section id="features">
+  <div class="head">
+    <div><span class="tag">features</span><h2 class="big">What YouTube Music doesn't give you</h2></div>
+    <p>Everything works on your own library, with your own account.</p>
+  </div>
+  <div class="bento">
+    <article class="card s7">
+      <h3>Lyrics that follow the song</h3>
+      <p>Line by line, from several sources. Japanese gets romaji and English underneath.</p>
+      <ul class="demo lyrics" aria-label="Example of synced lyrics">
+        <li class="on"><b lang="ja">夜の空に星が流れる</b><small>Yoru no sora ni hoshi ga nagareru · Stars run across the night sky</small></li>
+        <li><b lang="ja">君の声が遠くで響く</b><small>Kimi no koe ga tōku de hibiku · Your voice echoes far away</small></li>
+        <li><b lang="ar" dir="rtl" style="text-align:left">والليل يطول ويّانا</b><small>Arabic reads right to left, as it should</small></li>
       </ul>
+    </article>
+    <article class="card s5">
+      <h3>Smart Automix</h3>
+      <p>One song blends into the next on the beat, with the outgoing bass filtered out.</p>
+      <div class="demo mix" aria-hidden="true"><div class="wave a"></div><div class="wave b"></div></div>
+    </article>
+    <article class="card s4">
+      <h3>RaM points</h3>
+      <p>Hear a song to the end and it rises. Skip it early and it sinks.</p>
+      <ul class="demo points" aria-label="Example of song scores">
+        <li><span>Heard to the end</span><b data-count="12">+12</b></li>
+        <li><span>Its artist gets a share</span><b data-count="4">+4</b></li>
+        <li class="down"><span>Skipped in seconds</span><b data-count="-8">-8</b></li>
+      </ul>
+    </article>
+    <article class="card s4">
+      <h3>Seamless Music</h3>
+      <p>Open RyM on your phone and it picks up the PC's song at the same second.</p>
+      <div class="demo link">
+        <svg viewBox="0 0 280 130" role="img" aria-label="Music moving from the computer to the phone">
+          <g fill="none" stroke="currentColor" stroke-width="1.5"><rect x="6" y="42" width="78" height="50" rx="5"/><path d="M30 104h30M45 92v12"/><rect x="232" y="30" width="42" height="76" rx="8"/><path d="M246 98h14"/></g>
+          <path d="M92 66 Q158 10 224 66" fill="none" stroke="#333" stroke-width="2"/>
+          <path class="flow" d="M92 66 Q158 10 224 66"/>
+        </svg>
+      </div>
+    </article>
+    <article class="card s4">
+      <h3>Arabic is a first language</h3>
+      <p>Every screen flips right to left, with short modern Arabic.</p>
+      <div class="demo flip"><span>Up next</span><span lang="ar" dir="rtl">التالي بالدور</span></div>
+    </article>
+    <article class="card pic s6">
+      <img src="screenshots/feature-vinyl.jpg" alt="RyM with the cover spinning as a vinyl record" width="1280" height="819" loading="lazy">
+      <div><h3>Vinyl record</h3><p class="mut">The cover turns: faster on Nightcore, slower on Slowed.</p></div>
+    </article>
+    <article class="card pic s6">
+      <img src="screenshots/feature-aurora.jpg" alt="RyM with a moving aurora behind the song" width="1280" height="819" loading="lazy">
+      <div><h3>Liquid Aurora</h3><p class="mut">The cover's colors glow behind everything and pulse with the bass.</p></div>
+    </article>
+  </div>
+  <div class="more">
+    <div><b>Offline</b><span>Downloads at the best sound YouTube Music has.</span></div>
+    <div><b>Your files</b><span>Plays the Music folder on your device too.</span></div>
+    <div><b>Sound</b><span>5-band EQ, crossfade, even loudness, speed and pitch.</span></div>
+    <div><b>Floating lyrics</b><span>One line that stays on top of your other apps.</span></div>
+    <div><b>Sleep and wake</b><span>A sleep timer and an alarm.</span></div>
+    <div><b>Share</b><span>Discord status, Last.fm, songs shared as pictures.</span></div>
+    <div><b>Plugins</b><span>Video, Spotify to YouTube Music, SoundCloud.</span></div>
+    <div><b>Private sign-in</b><span>Your session is stored encrypted on Windows and Android.</span></div>
+  </div>
+</section>
+
+<section id="phone">
+  <div class="head">
+    <div><span class="tag">android</span><h2 class="big">The same music<br>in your pocket</h2></div>
+    <p>Android 10 and newer, with its own themes and Material You colors.</p>
+  </div>
+  <div class="marquee" tabindex="0" role="region" aria-label="Android screenshots">
+    <div class="track">
+      <img src="screenshots/w380/phone-player-oled-black.jpg" alt="Phone player, OLED Black" loading="lazy">
+      <img src="screenshots/w380/phone-player-lo-fi-rain.jpg" alt="Phone player, Lo-Fi Rain" loading="lazy">
+      <img src="screenshots/w380/phone-player-vinyl.jpg" alt="Phone player with vinyl record" loading="lazy">
+      <img src="screenshots/w380/phone-search-aqua-glass.jpg" alt="Phone search, Aqua Glass" loading="lazy">
+      <img src="screenshots/w380/phone-player-aurora.jpg" alt="Phone player with Liquid Aurora" loading="lazy">
+      <img src="screenshots/w380/phone-player-frosted-glass.jpg" alt="Phone player, Frosted Glass" loading="lazy">
     </div>
   </div>
-</div>
-        </div>
-        <div class="app__pane app__pane--open" data-ui-loop>
-<div class="ui ui-doc" data-ui="doc">
-  <article class="ui-doc__page">
-    <div class="ui-doc__label">Synced lyrics</div>
-    <div class="ui-doc__title">Scarborough Fair (traditional)</div>
-    <div class="ui-doc__text"><mark class="ui-doc__mark is-on" data-kind="0:12" data-msg="Next: Parsley, sage, rosemary and thyme" data-where="Up next in the lyrics">Are you going to Scarborough Fair?</mark></div>
-    <div class="ui-doc__text"><mark class="ui-doc__mark" data-kind="0:19" data-msg="Next: Remember me to one who lives there" data-where="Up next in the lyrics">Parsley, sage, rosemary and thyme</mark></div>
-    <div class="ui-doc__text"><mark class="ui-doc__mark" data-kind="0:26" data-msg="Next: She once was a true love of mine" data-where="Up next in the lyrics">Remember me to one who lives there</mark></div>
-    <div class="ui-doc__text"><mark class="ui-doc__mark" data-kind="0:33" data-msg="Next: Tell her to make me a cambric shirt" data-where="Up next in the lyrics">She once was a true love of mine</mark></div>
-    <div class="ui-doc__text">Tell her to make me a cambric shirt</div>
-    <div class="ui-doc__text">Without no seams nor needlework</div>
-    <div class="ui-doc__text">Then she shall be a true love of mine</div>
-  </article>
-  <aside class="ui-doc__note ui-panel is-on" aria-live="polite">
-    <div class="ui-doc__kind"><span class="ui-doc__dot"></span><span data-doc-kind>0:12</span></div>
-    <div class="ui-doc__msg" data-doc-msg>Next: Parsley, sage, rosemary and thyme</div>
-    <div class="ui-doc__where" data-doc-where>Up next in the lyrics</div>
-  </aside>
-</div>
-        </div>
-      </div>
-    </div>
-  </section>
+</section>
 
-  <section class="section g2" id="features" aria-labelledby="features-h">
-    <div class="wrap">
-      <div class="group">
-        <div class="section-head">
-          <h2 id="features-h">What the player adds to YouTube Music. <span class="muted">Each part works on your own library.</span></h2>
-        </div>
-        <div class="grid">
-          <article class="card card--row card--open span-6">
-            <h3>Music that flows song to song</h3>
-            <p>The sound engine fades and evens out loudness between songs, so a playlist runs like a DJ set.</p>
-            <div class="panel"><div class="stage stage--fade-br"><div class="at-corner wide" style="--ax: 40px; --ay: 44px; --w: 760px"><img class="win" src="screenshots/w640/feature-vinyl.jpg" srcset="screenshots/w640/feature-vinyl.jpg 640w, screenshots/feature-vinyl.jpg 1280w" sizes="(max-width: 639px) 340px, 760px" alt="RyM's player with a spinning vinyl record behind the song" loading="lazy" width="1280" height="819"></div></div></div>
-          </article>
-          <article class="card card--row card--open span-6">
-            <h3>Music picked for you</h3>
-            <p>RaM points learns from what you skip and replay.</p>
-            <div class="panel"><div class="stage stage--fade-br"><div class="at-corner wide" style="--ax: 40px; --ay: 44px; --w: 560px"><img class="win" src="screenshots/w640/slint-home.jpg" srcset="screenshots/w640/slint-home.jpg 640w, screenshots/slint-home.jpg 1280w" sizes="(max-width: 639px) 340px, 560px" alt="RyM's home page with suggested songs and mixes" loading="lazy" width="1280" height="819"></div></div></div>
-          </article>
-        </div>
-      </div>
-      <div class="grid">
-          <article class="card card--row card--open span-4">
-            <h3>Five window layouts</h3>
-            <p>Dusk, Noir, Flow, Top and Side.</p>
-            <div class="panel"><div class="stage stage--fade-br"><div class="at-corner wide" style="--ax: 40px; --ay: 44px; --w: 560px"><img class="win" src="screenshots/w640/slint-flow.jpg" srcset="screenshots/w640/slint-flow.jpg 640w, screenshots/slint-flow.jpg 1280w" sizes="(max-width: 639px) 340px, 560px" alt="RyM's Flow layout" loading="lazy" width="1280" height="819"></div></div></div>
-          </article>
-          <article class="card card--row card--open span-4">
-            <h3>The player in Arabic and English</h3>
-            <p>Every screen, right to left in Arabic.</p>
-            <div class="panel"><div class="stage stage--fade-br"><div class="at-corner wide" style="--ax: 40px; --ay: 44px; --w: 560px"><img class="win" src="screenshots/w640/slint-noir.jpg" srcset="screenshots/w640/slint-noir.jpg 640w, screenshots/slint-noir.jpg 1280w" sizes="(max-width: 639px) 340px, 560px" alt="RyM's Noir layout with the cover large on a dark ground" loading="lazy" width="1280" height="819"></div></div></div>
-          </article>
-          <article class="card card--row card--open span-4">
-            <h3>Downloads for offline play</h3>
-            <p>At the best sound YouTube Music has.</p>
-            <div class="panel"><div class="stage stage--fade-br"><div class="at-corner wide" style="--ax: 40px; --ay: 44px; --w: 560px"><img class="win" src="screenshots/w640/feature-aurora.jpg" srcset="screenshots/w640/feature-aurora.jpg 640w, screenshots/feature-aurora.jpg 1280w" sizes="(max-width: 639px) 340px, 560px" alt="RyM's player with a moving aurora behind the song" loading="lazy" width="1280" height="819"></div></div></div>
-          </article>
-      </div>
-    </div>
-  </section>
+<section id="download">
+  <div class="head">
+    <div><span class="tag">download</span><h2 class="big">Free. Pick your system.</h2></div>
+    <p>Open source under the MIT license. <a href="https://github.com/LuJhOn67/RyM/releases">All versions and betas</a>.</p>
+  </div>
+  <div class="dl">
+    <article class="card"><h3>Windows</h3><p>One file. No installer.</p><ul>
+      <li><a href="https://github.com/LuJhOn67/RyM/releases/latest/download/RyM-Slint.exe"><span>Window app</span><span>RyM-Slint.exe</span></a></li>
+      <li><a href="https://github.com/LuJhOn67/RyM/releases/latest/download/RyM.exe"><span>Terminal app</span><span>RyM.exe</span></a></li>
+    </ul></article>
+    <article class="card"><h3>Linux</h3><p>Pick the package your system likes.</p><ul>
+      <li><a href="https://github.com/LuJhOn67/RyM/releases/latest/download/RyM-Slint-x86_64.AppImage"><span>Any distro</span><span>AppImage</span></a></li>
+      <li><a href="https://github.com/LuJhOn67/RyM/releases/latest/download/RyM-x86_64.deb"><span>Ubuntu, Debian, Mint</span><span>.deb</span></a></li>
+      <li><a href="https://github.com/LuJhOn67/RyM/releases/latest/download/RyM-x86_64.rpm"><span>Fedora, openSUSE</span><span>.rpm</span></a></li>
+      <li><a href="https://github.com/LuJhOn67/RyM/releases/latest/download/RyM-x86_64.pkg.tar.zst"><span>Arch, CachyOS</span><span>.pkg.tar.zst</span></a></li>
+    </ul></article>
+    <article class="card"><h3>Android</h3><p>Android 10 and newer.</p><ul>
+      <li><a href="https://github.com/LuJhOn67/RyM/releases/latest"><span>From the release page</span><span>.apk</span></a></li>
+    </ul></article>
+  </div>
+</section>
 
-  <section class="section" id="themes" aria-labelledby="themes-h">
-    <div class="wrap">
-      <div class="section-head">
-        <h2 id="themes-h">Eight RyM color themes. <span class="muted">Some move: rain on the window, ash in the air.</span></h2>
-      </div>
-      <div data-moment="marquee-row" data-moment-opts='{"speed": 36}'>
-        <ul class="mo-mq__track"><li>OLED Black</li><li>Frosted Glass</li><li>Tactical Beige</li><li>Stellar Neon</li><li>Lo-Fi Rain</li><li>Aqua Glass</li><li>Manga Ink</li><li>Ashen Remorse</li></ul>
-      </div>
-      <div class="phones">
-        <img src="screenshots/w380/phone-player-oled-black.jpg" alt="RyM for Android on the OLED Black theme" loading="lazy" width="432" height="960">
-        <img src="screenshots/w380/phone-player-lo-fi-rain.jpg" alt="RyM for Android on the Lo-Fi Rain theme" loading="lazy" width="432" height="960">
-        <img src="screenshots/w380/phone-player-frosted-glass.jpg" alt="RyM for Android on the Frosted Glass theme" loading="lazy" width="432" height="960">
-        <img src="screenshots/w380/phone-search-aqua-glass.jpg" alt="RyM for Android searching on the Aqua Glass theme" loading="lazy" width="432" height="960">
-        <img src="screenshots/w380/phone-settings-manga-ink.jpg" alt="RyM for Android settings on the Manga Ink theme" loading="lazy" width="432" height="960">
-      </div>
-    </div>
-  </section>
-
-  <section class="section ground-inverse" id="download" aria-labelledby="download-h">
-    <div class="wrap">
-      <div class="section-head">
-        <h2 id="download-h">RyM for Windows, Linux and Android. <span class="muted">The same account, queue and lyrics on each.</span></h2>
-      </div>
-      <div class="grid">
-        <div class="span-4 stack-4">
-          <span class="ic-tile ic-tile--56"><img class="ic ic-56" src="assets/icons/windows.svg" alt="" loading="lazy" width="56" height="56"></span>
-          <h3>Windows</h3>
-          <p class="muted">One file, RyM-Slint.exe. It updates itself.</p>
-          <a class="link" href="https://github.com/LuJhOn67/RyM/releases/latest">Get the Windows file</a>
-        </div>
-        <div class="span-4 stack-4">
-          <span class="ic-tile ic-tile--56"><img class="ic ic-56" src="assets/icons/linux-tux.svg" alt="" loading="lazy" width="47" height="56"></span>
-          <h3>Linux</h3>
-          <p class="muted">AppImage, deb, rpm and an Arch package.</p>
-          <a class="link" href="https://github.com/LuJhOn67/RyM/releases/latest">Get a Linux package</a>
-        </div>
-        <div class="span-4 stack-4">
-          <span class="ic-tile ic-tile--56"><img class="ic ic-56 ic-land" src="assets/icons/android.svg" alt="" loading="lazy" width="56" height="33"></span>
-          <h3>Android</h3>
-          <p class="muted">An APK for Android 10 and newer.</p>
-          <a class="link" href="https://github.com/LuJhOn67/RyM/releases/latest">Get the Android APK</a>
-        </div>
-      </div>
-      <div class="stats" data-moment="counter-rolls">
-        <div class="stat"><p class="t-stat">8</p><p class="t-small muted">color themes</p></div>
-        <div class="stat"><p class="t-stat">5</p><p class="t-small muted">window layouts</p></div>
-        <div class="stat"><p class="t-stat">3</p><p class="t-small muted">systems it runs on</p></div>
-      </div>
-    </div>
-  </section>
-
-  <section class="section" id="faq" aria-labelledby="faq-h">
-    <div class="wrap">
-      <div class="grid fill">
-      <div class="span-6 stack-5">
-      <div class="section-head"><h2 id="faq-h">Questions about RyM</h2></div>
-      <div class="faq">
-        <div class="faq__item"><h3>Is the player free?</h3><p>No. It is free, and its code is on GitHub under the MIT license.</p></div>
-        <div class="faq__item"><h3>Do I need YouTube Premium?</h3><p>No. You sign in with your own Google account and play your own library without ads.</p></div>
-        <div class="faq__item"><h3>Where do downloaded songs go?</h3><p>To the RymPlayer folder in your Music folder, where any player can open them.</p></div>
-        <div class="faq__item"><h3>How does the player update?</h3><p>New versions come out on GitHub, and RyM checks for them on its own.</p></div>
-      </div>
-      </div>
-      <div class="panel phone-panel span-6 start-7"><img src="screenshots/phone-player-aurora.jpg" alt="RyM for Android playing a song over a moving aurora" loading="lazy" width="432" height="960"></div>
-      </div>
-    </div>
-  </section>
+<section class="faq" id="faq">
+  <div><span class="tag">questions</span><h2 class="big">Before you download</h2></div>
+  <div>
+    <details><summary>Is it really free?</summary><p>Yes. It is free, and its code is on GitHub under the MIT license.</p></details>
+    <details><summary>Do I need YouTube Premium?</summary><p>No. You sign in with your own Google account and play your library without ads. You can also listen without an account.</p></details>
+    <details><summary>Where do downloaded songs go?</summary><p>To the RymPlayer folder inside your Music folder, where any player can open them.</p></details>
+    <details><summary>How does it update?</summary><p>New versions come out on GitHub, and RyM checks for them on its own.</p></details>
+  </div>
+</section>
 </main>
 
-<footer class="footer closing footer--dark ground-inverse" id="contact" aria-labelledby="close-h">
-  <div class="wrap">
-    <div class="closing__cta close--type">
-      <div class="section-head">
-        <h2 id="close-h">Download RyM</h2>
-        <p>Free on Windows, Linux and Android.</p>
-      </div>
-      <a class="btn btn--primary btn--xl btn--wide" href="https://github.com/LuJhOn67/RyM/releases/latest">Download RyM<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a>
-    </div>
-    <div class="closing__links">
-      <div class="grid">
-        <div class="span-4 stack-4">
-          <a class="nav__logo" href="#top"><span class="mark mark--initial" aria-hidden="true">R</span>RyM</a>
-          <p class="footer__lede">An ad-free YouTube Music player, written in Rust.</p>
-        </div>
-        <div class="span-2 footer__col"><h3>Player</h3><ul><li><a href="#features">Features</a></li><li><a href="#themes">Themes</a></li></ul></div>
-        <div class="span-2 footer__col"><h3>Get it</h3><ul><li><a href="#download">Platforms</a></li><li><a href="https://github.com/LuJhOn67/RyM/releases">All versions</a></li></ul></div>
-        <div class="span-2 footer__col"><h3>Project</h3><ul><li><a href="https://github.com/LuJhOn67/RyM">Source code</a></li><li><a href="https://github.com/LuJhOn67/RyM/blob/main/docs/ROADMAP.md">Roadmap</a></li></ul></div>
-        <div class="span-2 footer__col"><h3>Help</h3><ul><li><a href="#faq">Questions</a></li><li><a href="https://discord.gg/MruRQzuSrd">Discord</a></li></ul></div>
-      </div>
-      <div class="footer__legal">
-        <span>&copy; 2026 RyM. Not made by or linked to YouTube or Google.</span>
-      </div>
-    </div>
-  </div>
+<footer>
+  <nav aria-label="Footer">
+    <a href="https://github.com/LuJhOn67/RyM">Source code</a>
+    <a href="https://discord.gg/MruRQzuSrd">Discord</a>
+    <a href="https://github.com/LuJhOn67/RyM/blob/main/docs/ROADMAP.md">Roadmap</a>
+    <a href="#top">Back to top</a>
+  </nav>
+  <div class="word" aria-hidden="true">RyM</div>
+  <small>&copy; 2026 RyM. Not made by or linked to YouTube or Google.</small>
 </footer>
 
-<script type="module" src="assets/system.js"></script>
-<script type="module" src="assets/motion/motion.js"></script>
-<script type="module" src="assets/layout/layout.js"></script>
+<dialog aria-label="Screenshot"><img alt=""><form method="dialog"><button>Close</button></form></dialog>
+
+<script>
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* themes: name, page accent (the theme's own color, lightened where it would vanish on black), screenshot */
+const THEMES = [
+  ['OLED Black','#00e5ff','oled-black'], ['Frosted Glass','#9ad0ff','frosted-glass'], ['Tactical Beige','#dad4bb','tactical-beige'],
+  ['Stellar Neon','#48a8ff','stellar-neon'], ['Lo-Fi Rain','#ffb347','lo-fi-rain'], ['Aqua Glass','#35e0b8','aqua-glass'],
+  ['Manga Ink','#ffffff','manga-ink'], ['Ashen Remorse','#c4606c','remorse']
+];
+let accentRGB = [0, .9, 1];
+function setTheme(i) {
+  const [name, color, file] = THEMES[i];
+  document.documentElement.style.setProperty('--accent', color);
+  accentRGB = [1, 3, 5].map(k => parseInt(color.slice(k, k + 2), 16) / 255);
+  $('#theme-img').src = `screenshots/theme-${file}.jpg`;
+  $('#theme-img').alt = `RyM in the ${name} theme`;
+  $$('[data-themes] button').forEach(b => b.setAttribute('aria-pressed', b.dataset.i == i));
+  if (still) draw();
+}
+for (const box of $$('[data-themes]'))
+  THEMES.forEach(([name, color], i) => {
+    const b = document.createElement('button');
+    b.dataset.i = i; b.setAttribute('aria-pressed', i === 0);
+    if ('swatch' in box.dataset) b.innerHTML = `<i style="--c:${color}"></i>`;
+    b.append(name);
+    b.onclick = () => setTheme(i);
+    box.append(b);
+  });
+
+/* screenshot lightbox */
+const dlg = $('dialog');
+$$('[data-shot]').forEach(b => b.onclick = () => {
+  const img = dlg.querySelector('img');
+  img.src = `screenshots/${b.dataset.shot}.jpg`; img.alt = b.querySelector('img').alt;
+  dlg.showModal();
+});
+dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
+
+/* spotlight, waveforms, lyrics */
+$$('.card').forEach(c => c.onpointermove = e => {
+  const r = c.getBoundingClientRect();
+  c.style.setProperty('--x', e.clientX - r.left + 'px'); c.style.setProperty('--y', e.clientY - r.top + 'px');
+});
+$$('.wave').forEach((w, n) => {
+  for (let i = 0; i < 44; i++) {
+    const bar = document.createElement('i');
+    bar.style.setProperty('--h', 18 + 80 * Math.abs(Math.sin(i * (n ? .53 : .37) + n) * Math.cos(i * .11)) + '%');
+    w.append(bar);
+  }
+});
+if (!still) {
+  const lines = $$('.lyrics li'); let at = 0;
+  setInterval(() => { lines[at].classList.remove('on'); at = (at + 1) % lines.length; lines[at].classList.add('on'); }, 2400);
+  const counter = new IntersectionObserver(es => es.forEach(e => {
+    if (!e.isIntersecting) return;
+    counter.unobserve(e.target);
+    const to = +e.target.dataset.count, t0 = performance.now();
+    (function tick(t) {
+      const k = Math.min(1, Math.max(0, (t - t0) / 900));
+      e.target.textContent = (to > 0 ? '+' : '') + Math.round(to * k);
+      if (k < 1) requestAnimationFrame(tick);
+    })(t0);
+  }));
+  $$('[data-count]').forEach(el => counter.observe(el));
+}
+/* the marquee needs a second copy to loop without a gap */
+if (!still) {
+  const copy = $('.track').cloneNode(true);
+  copy.setAttribute('aria-hidden', 'true');
+  $('.marquee').append(copy);
+}
+
+/* ---------- particle logo (WebGL2, transform feedback) ---------- */
+const MASK = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEAAQAAAAB0CZXLAAADIUlEQVR42u2YT27UMBTGvzgRk0U1k2UXqM0RumQxYnKUHoMFAgv1AByhB+kizAnmAAilEhIsrSpIaZXGLOzEz4nHHroBIb9F1ca/fH72+2OnQLRo0aJFixYt2r9qSRcAdrLxA1L23vFUSnlkiAEAMpmD+4D84bGqfFNc1th4vdwBqfBNIYEh9wGK8QO4CQFBhdoHfDuuZR43f+xDEwIKApT20KoGkOQehTLgg3o38ygULoVyJsGYRyFzKQwE4ACQEGALgKbc3rVR72kdAYDw+NAAyNREzFl8gk/xZ8apuXUE6ABGs7qrQuEugVytawIymjC9WRYbV3VOxjdDMW2+UhBAWc/iWcx2vU5ouwAgB8vJjV1ZN1PQNbAST0eyiqkfHewutp+qVSn8AD5bwD0wIKctyghsgQtcAlslqn14NnSlo1VZ0XTUfk8SLx3sbX6NVY132BqFhFvJZK/QTExlyjFHFHAYi2JtwtvhniRMYUqqt2tAAXdn85opxsxUwHNqAtCpcCZUIQPniwIXKjO1T/X1WH+5cPaow/m0XJWbnAF9aYD21biN80wbgzXtpc7NGg2GgqQcr/SLFbfrZfzl9kq/+NHsh8wJ8FNtVZpO9V3bCk+M1NTYIW4IIJWXU/2JRfFW1+p5Q9rUnvaHQwEA7ZQZOVXIAbRnaj+GMRs4cE+nGFLzRk9yzJx6JKCVXo3g1plVORu+AQ5Xi37eWUBrHb3DOBfp1Zl95dDOGkCm83GgtNpgRXq880hqKisI2hECiJI24Q96KQRoC+s80Y4w45F9xbijEVuTZNlw4kdnN/NP5hAwc1Hgi+vIoEDD572k1oB2X1SB+0NXkrRWEbaBPnQDIceI53oweBRkftIlp/AA3HGnY4trQ+4B6pN84A5gsJtmQKH2AM1JPrAQ0DgARjuXT1A4qOUU4sW34iMBfZnCXweKEBCqC+wc81yMlykASe9QEB5JBgAP5MFZG/DhSvi+xwBI7gEugJUMbNSbZ3gVksWH6UxhjVufwlssP1wthWGH76Foll7gKx6Xn8P0jxa/6vg/iGjRokWLFi3a/2C/AewFzToEZ5dLAAAAAElFTkSuQmCC';
+let draw = () => {};
+(async () => {
+  const canvas = $('#bg'), gl = canvas.getContext('webgl2', { antialias: false });
+  const mask = new Image(); mask.src = MASK; await mask.decode();
+  if (!gl) { mask.src = 'logo.png'; mask.alt = ''; mask.style.cssText = 'position:absolute;inset:0;margin:auto;width:min(60vw,420px)'; canvas.replaceWith(mask); return; }
+
+  /* targets: 74% on the hand-drawn letters, 16% on the oval, 10% dust */
+  const c2 = Object.assign(document.createElement('canvas'), { width: 256, height: 256 }).getContext('2d');
+  c2.drawImage(mask, 0, 0);
+  const px = c2.getImageData(0, 0, 256, 256).data, ink = [];
+  for (let i = 0; i < 65536; i++) if (px[i * 4] > 110) ink.push(i);
+  const N = innerWidth < 760 ? 16000 : 48000;
+  const target = new Float32Array(N * 3), rnd = new Float32Array(N * 4), pos = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    const r = Math.random(); let x, y, z = (Math.random() - .5) * .09, kind;
+    if (r < .74) {
+      const p = ink[Math.random() * ink.length | 0];
+      x = ((p % 256 + Math.random()) * 2 - 256) / 232; y = (258 - ((p >> 8) + Math.random()) * 2) / 232; kind = 0;
+    } else if (r < .9) {
+      const a = Math.random() * 6.2832, k = 1 + (Math.random() - .5) * (Math.random() < .9 ? .03 : .16);
+      x = Math.cos(a) * 1.03 * k; y = Math.sin(a) * .83 * k; kind = 1;
+    } else {
+      x = (Math.random() - .5) * 3.4; y = (Math.random() - .5) * 2.4; z = (Math.random() - .5) * 1.4; kind = 2;
+    }
+    target.set([x, y, z], i * 3);
+    rnd.set([kind, Math.random(), Math.random(), Math.random()], i * 4);
+    pos.set([(Math.random() - .5) * 4, (Math.random() - .5) * 3, (Math.random() - .5) * 2], i * 3);
+  }
+
+  const shader = (type, src) => {
+    const s = gl.createShader(type); gl.shaderSource(s, '#version 300 es\nprecision highp float;\n' + src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  const program = (vs, fs, varyings) => {
+    const p = gl.createProgram();
+    gl.attachShader(p, shader(gl.VERTEX_SHADER, vs)); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs));
+    ['aPos', 'aVel', 'aTarget', 'aRnd'].forEach((n, i) => gl.bindAttribLocation(p, i, n));
+    if (varyings) gl.transformFeedbackVaryings(p, varyings, gl.SEPARATE_ATTRIBS);
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
+    const u = {};
+    return [p, n => u[n] ??= gl.getUniformLocation(p, n)];
+  };
+
+  const [sim, su] = program(`
+    in vec3 aPos, aVel, aTarget; in vec4 aRnd; out vec3 vPos, vVel;
+    uniform float t; uniform vec2 mouse, push; uniform float near;
+    void main(){
+      vec3 p = aPos, v = aVel;
+      v += (aTarget - p) * (.004 + aRnd.y * .012);
+      v += vec3(sin(p.y*7.+t+aRnd.z*6.28), cos(p.x*7.-t*.8+aRnd.w*6.28), sin(p.x*5.+t*.6+aRnd.y*6.28)) * (aRnd.x > 1.5 ? .0004 : .00016);
+      vec2 d = p.xy - mouse; float f = exp(-dot(d,d) / .022);
+      float s = length(push);
+      v.xy += (push * .2 + vec2(-d.y, d.x) * s * 1.4) * f * (.4 + aRnd.z);
+      v.xy += d / (length(d) + .02) * f * .0028 * near;
+      v.z += (aRnd.w - .5) * f * (s * .9 + .004 * near);
+      v *= .9;
+      vPos = p + v; vVel = v;
+    }`, 'out vec4 o; void main(){ o = vec4(0); }', ['vPos', 'vVel']);
+
+  const [look, lu] = program(`
+    in vec3 aPos, aVel; in vec4 aRnd; out vec4 color;
+    uniform float t, size; uniform vec2 scale, offset, tilt; uniform vec3 accent;
+    void main(){
+      vec3 p = aPos;
+      float cy = cos(tilt.x), sy = sin(tilt.x), cx = cos(tilt.y), sx = sin(tilt.y);
+      p = vec3(p.x*cy + p.z*sy, p.y, p.z*cy - p.x*sy);
+      p = vec3(p.x, p.y*cx - p.z*sx, p.y*sx + p.z*cx);
+      float w = 1. - p.z * .28;
+      gl_Position = vec4(p.xy / w * scale + offset, 0, 1);
+      gl_PointSize = size * (.7 + pow(aRnd.y, 6.) * 2.4) / w;
+      float heat = clamp(length(aVel) * 45., 0., 1.);
+      vec3 c = aRnd.x < .5 ? vec3(.92) : accent;
+      if (aRnd.z > .94) c = accent;
+      float twinkle = .75 + .25 * sin(t * 2.5 + aRnd.w * 40.);
+      float a = aRnd.x < .5 ? .5 : aRnd.x < 1.5 ? .4 : .22;
+      color = vec4(mix(c, accent, heat), a * twinkle);
+    }`, `
+    in vec4 color; out vec4 o;
+    void main(){
+      float d = length(gl_PointCoord - .5);
+      if (d > .5) discard;
+      o = vec4(color.rgb, color.a * smoothstep(.5, .1, d));
+    }`);
+
+  const buffer = data => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_COPY); return b; };
+  const bTarget = buffer(target), bRnd = buffer(rnd);
+  const P = [buffer(pos), buffer(pos)], V = [buffer(new Float32Array(N * 3)), buffer(new Float32Array(N * 3))];
+  const vaos = [0, 1].map(i => {
+    const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+    [[P[i], 3], [V[i], 3], [bTarget, 3], [bRnd, 4]].forEach(([b, size], loc) => {
+      gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+    });
+    return vao;
+  });
+  const tfs = [0, 1].map(i => {
+    const tf = gl.createTransformFeedback(); gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, tf);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, P[i]); gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 1, V[i]);
+    return tf;
+  });
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null); gl.bindBuffer(gl.ARRAY_BUFFER, null);
+
+  /* layout: the logo sits in the free middle column */
+  let W = 1, H = 1, S = 1, cx = 0, cy = 0, dpr = 1;
+  function resize() {
+    dpr = Math.min(devicePixelRatio || 1, 2);
+    const r = canvas.getBoundingClientRect(), mid = $('.mid').getBoundingClientRect(), h1 = $('h1').getBoundingClientRect();
+    W = r.width; H = r.height;
+    canvas.width = W * dpr; canvas.height = H * dpr;
+    cx = mid.left - r.left + mid.width / 2;
+    const top = 90, bottom = h1.top - r.top - 16;
+    cy = (top + bottom) / 2;
+    S = Math.max(110, Math.min(mid.width * .47, (bottom - top) / 1.75));
+  }
+
+  const mouse = [9, 9], last = [9, 9], tilt = [0, 0], look_ = [0, 0];
+  let near = 0;
+  addEventListener('pointermove', e => {
+    const r = canvas.getBoundingClientRect();
+    mouse[0] = (e.clientX - r.left - cx) / S; mouse[1] = -(e.clientY - r.top - cy) / S;
+    if (near === 0) last.splice(0, 2, ...mouse);
+    near = 1;
+    look_[0] = (e.clientX / innerWidth - .5) * .45; look_[1] = (e.clientY / innerHeight - .5) * .28;
+  }, { passive: true });
+  const leave = () => near = 0;
+  addEventListener('pointerout', e => { if (!e.relatedTarget) leave(); });
+  addEventListener('pointerup', e => { if (e.pointerType === 'touch') leave(); });
+  addEventListener('pointercancel', leave);
+
+  let cur = 0, time = 0;
+  function step() {
+    time += 1 / 60;
+    gl.useProgram(sim);
+    gl.uniform1f(su('t'), time); gl.uniform1f(su('near'), near);
+    gl.uniform2f(su('mouse'), near ? mouse[0] : 9, near ? mouse[1] : 9);
+    const clamp = v => Math.max(-.09, Math.min(.09, v));
+    gl.uniform2f(su('push'), near ? clamp(mouse[0] - last[0]) : 0, near ? clamp(mouse[1] - last[1]) : 0);
+    last[0] = mouse[0]; last[1] = mouse[1];
+    gl.bindVertexArray(vaos[cur]);
+    gl.enable(gl.RASTERIZER_DISCARD);
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, tfs[1 - cur]);
+    gl.beginTransformFeedback(gl.POINTS); gl.drawArrays(gl.POINTS, 0, N); gl.endTransformFeedback();
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+    gl.disable(gl.RASTERIZER_DISCARD);
+    cur = 1 - cur;
+    tilt[0] += (look_[0] - tilt[0]) * .05; tilt[1] += (look_[1] - tilt[1]) * .05;
+  }
+  draw = () => {
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    gl.useProgram(look);
+    gl.uniform1f(lu('t'), time); gl.uniform1f(lu('size'), Math.max(1.4, S / 190) * dpr);
+    gl.uniform2f(lu('scale'), S * 2 / W, S * 2 / H);
+    gl.uniform2f(lu('offset'), cx / W * 2 - 1, 1 - cy / H * 2);
+    gl.uniform2f(lu('tilt'), tilt[0], tilt[1]);
+    gl.uniform3fv(lu('accent'), accentRGB);
+    gl.bindVertexArray(vaos[cur]); gl.drawArrays(gl.POINTS, 0, N);
+  };
+
+  resize();
+  if (still) {
+    for (let i = 0; i < 240; i++) step();
+    draw();
+    addEventListener('resize', () => { resize(); draw(); });
+    return;
+  }
+  addEventListener('resize', resize);
+  let visible = true, prev = 0, debt = 0, raf = 0;
+  function frame(now) {
+    /* fixed 60 Hz steps, so 144 Hz screens do not run it faster */
+    debt = Math.min(debt + (prev ? (now - prev) / 1000 * 60 : 1), 3); prev = now;
+    for (; debt >= 1; debt--) step();
+    draw();
+    raf = visible ? requestAnimationFrame(frame) : 0;
+  }
+  new IntersectionObserver(([e]) => {
+    visible = e.isIntersecting;
+    if (visible && !raf) { prev = 0; raf = requestAnimationFrame(frame); }
+  }).observe(canvas);
+})();
+</script>
 </body>
 </html>
