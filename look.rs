@@ -30,27 +30,36 @@ pub(super) struct Look {
     pub muted: bool,
 }
 
-const NIER: &str = "NieR";
+pub(super) const NIER: &str = "NieR";
 
 /// The engine's own theme, after NieR:Automata's menus: paper, ink, square.
-fn nier() -> Theme {
-    let ink = String::from("#454138");
+fn nier(day: bool) -> Theme {
+    // Ink on paper by day; by night the paper's colour is the ink, on near black.
+    let [bg, raised, ink, dim, bar, border] = if day { ["#d1cdb7", "#dcd8c0", "#454138", "#514d43", "#b8b49e", "#454138"] } else { ["#141310", "#1f1e19", "#d1cdb7", "#a8a491", "#38362e", "#8a8574"] };
+    let ink = String::from(ink);
     Theme {
         name: NIER.into(),
-        dark: false,
-        bg: "#d1cdb7".into(),
-        raised: "#dcd8c0".into(),
+        dark: !day,
+        bg: bg.into(),
+        raised: raised.into(),
         text: ink.clone(),
-        dim: "#514d43".into(),
+        dim: dim.into(),
         icon: ink.clone(),
-        accent: ink.clone(),
+        accent: ink,
         accent2: "#8a8574".into(),
-        bar: "#b8b49e".into(),
-        border: ink,
-        style: themes::Style::Grid,
+        bar: bar.into(),
+        border: border.into(),
         round: 0.0,
         ..Theme::default()
     }
+}
+
+/// Library themes the engine does not offer: here they looked unfinished.
+const DROPPED: [&str; 2] = ["Tactical Beige", "Manga Ink"];
+
+/// The library's themes the engine offers.
+fn presets() -> Vec<Theme> {
+    themes::presets().into_iter().filter(|t| !DROPPED.contains(&t.name.as_str())).collect()
 }
 
 /// NieR's fixed-width font, if one of its names is installed; looked for once.
@@ -71,12 +80,13 @@ pub(super) fn linear(c: [f32; 3], srgb: bool) -> [f32; 3] {
 }
 
 /// The theme `config.palette` names, as the Slint app reads it: a built-in, "Custom", or none.
-pub(super) fn theme(c: &Config) -> Option<Theme> {
+/// `day` is the light switch: NieR has both a paper and a night look.
+pub(super) fn theme(c: &Config, day: bool) -> Option<Theme> {
     match c.palette.as_str() {
         "" => None,
         "Custom" => c.custom_theme.clone(),
-        NIER => Some(nier()),
-        name => themes::preset(name),
+        NIER => Some(nier(day)),
+        name => themes::preset(name).filter(|t| !DROPPED.contains(&t.name.as_str())),
     }
 }
 
@@ -105,7 +115,7 @@ fn from_cover([r, g, b]: [u8; 3], dark: bool) -> [f32; 3] {
 fn deco(t: &Theme) -> [f32; 4] {
     let bg = rgb(&t.bg);
     let packed = |hex: &str| glass::rgb(over(hex, bg).map(|v| (v * 255.0).round() as u8));
-    let has = [(t.round == 0.0, glass::FLAT), (t.name == NIER, glass::HARD_SHADOW), (t.vignette, glass::VIGNETTE), (t.heartbeat, glass::HEARTBEAT)];
+    let has = [(t.round == 0.0, glass::FLAT), (t.name == NIER, glass::HARD_SHADOW), (t.name == NIER, glass::HUD), (t.vignette, glass::VIGNETTE), (t.heartbeat, glass::HEARTBEAT)];
     let line = if t.heartbeat { &t.accent } else { &t.border };
     [packed(&t.raised), packed(line), t.fall(), has.iter().filter(|h| h.0).map(|h| h.1).sum()]
 }
@@ -136,7 +146,7 @@ fn look(theme: Option<&Theme>, cover: Option<[u8; 3]>, see_through: bool, day: b
 
 /// The "Colors" button's next choice: the layout's own, each built-in theme, then "Custom" if there is one.
 fn next_palette(current: &str, custom: bool) -> String {
-    let mut names: Vec<String> = [String::new()].into_iter().chain(themes::presets().into_iter().map(|t| t.name)).chain([NIER.into()]).collect();
+    let mut names: Vec<String> = [String::new()].into_iter().chain(presets().into_iter().map(|t| t.name)).chain([NIER.into()]).collect();
     if custom {
         names.push("Custom".into());
     }
@@ -147,7 +157,7 @@ fn next_palette(current: &str, custom: bool) -> String {
 impl App {
     pub(super) fn look_now(&self) -> Look {
         let cover = (self.config.accent_from_cover && self.song_color).then_some(self.tint);
-        let theme = theme(&self.config);
+        let theme = theme(&self.config, self.light_mode);
         let mut look = look(theme.as_ref(), cover, self.see_through(), self.is_light_bg());
         // The expressive layout has its own surfaces: a theme only gives it the seed colour.
         if self.style == EXPRESSIVE {
@@ -279,7 +289,7 @@ impl App {
     fn export_colors(&self) {
         let title = self.tr("تصدير الألوان", "Export colors");
         let saved = self.tr("انحفظت بـ", "Saved to");
-        let theme = theme(&self.config).unwrap_or_else(|| Theme { name: "RyM".into(), ..Theme::default() });
+        let theme = theme(&self.config, self.light_mode).unwrap_or_else(|| Theme { name: "RyM".into(), ..Theme::default() });
         self.on_thread(move || {
             let name = format!("RyM theme - {}.json", theme.name.replace(['/', '\\', ':'], "-"));
             let file = rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter("JSON", &["json"]).save_file()?;
@@ -399,31 +409,55 @@ mod tests {
     #[test]
     fn nier_is_a_square_paper_theme_in_the_colours_list() {
         let c = Config { palette: "NieR".into(), ..Config::default() };
-        let t = theme(&c).expect("the engine's own theme");
+        let t = theme(&c, true).expect("the engine's own theme");
         let l = look(Some(&t), Some([200, 40, 60]), false, false);
         assert_eq!((l.bg, l.round, l.nier), (Some([0xd1, 0xcd, 0xb7]), Some(0.0), true));
         assert_eq!(l.accent, look(Some(&t), None, false, false).accent, "ink, not the cover's colour");
-        let all = themes::presets();
+        let all = presets();
         assert_eq!(next_palette(&all[all.len() - 1].name, false), "NieR");
         assert_eq!(next_palette("NieR", false), "");
     }
 
     #[test]
-    fn niers_quiet_ink_can_be_read_on_its_paper() {
-        let t = nier();
+    fn niers_quiet_ink_can_be_read_by_day_and_by_night() {
         let light = |hex: &str| {
             let c = linear(unit(rgb(hex)), true);
             0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
         };
-        let contrast = |ink: &str, paper: &str| (light(paper) + 0.05) / (light(ink) + 0.05);
-        assert!(contrast(&t.dim, &t.bg) > 4.5, "{}", contrast(&t.dim, &t.bg));
-        assert!(contrast(&t.dim, &t.bar) > 3.5, "{}", contrast(&t.dim, &t.bar));
+        let contrast = |a: &str, b: &str| (light(a).max(light(b)) + 0.05) / (light(a).min(light(b)) + 0.05);
+        for day in [true, false] {
+            let t = nier(day);
+            assert!(contrast(&t.dim, &t.bg) > 4.5, "day {day}: {}", contrast(&t.dim, &t.bg));
+            assert!(contrast(&t.dim, &t.bar) > 3.5, "day {day}: {}", contrast(&t.dim, &t.bar));
+        }
+    }
+
+    #[test]
+    fn the_light_switch_turns_nier_from_black_to_paper() {
+        let c = Config { palette: "NieR".into(), ..Config::default() };
+        let of = |day| look(theme(&c, day).as_ref(), None, false, day);
+        assert!(of(true).light && !of(false).light);
+        assert_eq!(of(true).bg, Some([0xd1, 0xcd, 0xb7]));
+        assert!(of(false).bg.unwrap().iter().all(|&v| v < 40), "black: {:?}", of(false).bg);
+        assert!(of(false).nier, "the same theme, the other way round");
+    }
+
+    #[test]
+    fn the_engine_offers_neither_beige_nor_manga_ink() {
+        let mut at = String::new();
+        for _ in 0..20 {
+            at = next_palette(&at, true);
+            assert!(at != "Tactical Beige" && at != "Manga Ink", "{at}");
+        }
+        for gone in ["Tactical Beige", "Manga Ink"] {
+            assert!(theme(&Config { palette: gone.into(), ..Config::default() }, true).is_none(), "{gone}");
+        }
     }
 
     #[test]
     fn a_painted_theme_says_how_it_shows_covers() {
         let of = |name: &str, see_through| {
-            let l = look(theme(&Config { palette: name.into(), ..Config::default() }).as_ref(), None, see_through, false);
+            let l = look(theme(&Config { palette: name.into(), ..Config::default() }, true).as_ref(), None, see_through, false);
             (l.glow, l.cover_border, l.muted)
         };
         assert_eq!(of("OLED Black", false), (true, true, false));
@@ -434,9 +468,8 @@ mod tests {
 
     #[test]
     fn a_painted_theme_says_what_its_glass_does() {
-        let of = |name: &str, see_through| look(theme(&Config { palette: name.into(), ..Config::default() }).as_ref(), None, see_through, false).deco;
-        assert_eq!(of("Tactical Beige", false)[3], glass::FLAT);
-        assert_eq!(of("NieR", false)[3], glass::FLAT + glass::HARD_SHADOW);
+        let of = |name: &str, see_through| look(theme(&Config { palette: name.into(), ..Config::default() }, true).as_ref(), None, see_through, false).deco;
+        assert_eq!(of("NieR", false)[3], glass::FLAT + glass::HARD_SHADOW + glass::HUD);
         assert_eq!(of("Ashen Remorse", false)[3], glass::VIGNETTE + glass::HEARTBEAT);
         assert_eq!(of("Stellar Neon", false)[3], 0.0);
         assert!(of("Lo-Fi Rain", false)[2] > 0.0, "the rain falls");
@@ -445,12 +478,12 @@ mod tests {
 
     #[test]
     fn a_theme_paints_only_a_solid_window_and_the_cover_beats_its_accent() {
-        let beige = themes::preset("Tactical Beige").unwrap();
-        let solid = look(Some(&beige), None, false, false);
-        assert_eq!(solid.bg, Some([0xda, 0xd4, 0xbb]));
+        let paper = nier(true);
+        let solid = look(Some(&paper), None, false, false);
+        assert_eq!(solid.bg, Some([0xd1, 0xcd, 0xb7]));
         assert!(solid.light && solid.colors.is_some());
         // Through glass nothing is painted, and a light theme's dark accent would vanish on it.
-        let glass = look(Some(&beige), None, true, false);
+        let glass = look(Some(&paper), None, true, false);
         assert_eq!((glass.bg, glass.colors, glass.accent, glass.light), (None, None, None, false));
         let neon = themes::preset("Stellar Neon").unwrap();
         assert_eq!(look(Some(&neon), None, true, false).accent, Some([0.0, 225.0 / 255.0, 1.0]));
@@ -463,7 +496,7 @@ mod tests {
 
     #[test]
     fn colors_step_through_the_layouts_own_the_presets_and_custom() {
-        let all = themes::presets();
+        let all = presets();
         assert_eq!(next_palette("", false), all[0].name);
         assert_eq!(next_palette("NieR", false), "");
         assert_eq!(next_palette("NieR", true), "Custom");

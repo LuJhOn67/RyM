@@ -533,7 +533,6 @@ struct App {
     binding: Option<&'static str>,
     show_keys: bool,
     /// The link typed to download from, and the performance monitor's numbers.
-    link_text: String,
     perf: more::Perf,
     reset_asked: Option<(u8, Instant)>,
     /// Songs (rows of the list) to play next, in order: right-click adds one.
@@ -606,7 +605,6 @@ const AUTOEQ_FIELD: u64 = 42;
 const KEY_FIELD: u64 = 43;
 const MODEL_FIELD: u64 = 44;
 const BASE_FIELD: u64 = 45;
-const LINK_FIELD: u64 = 46;
 /// The glass as it starts, and what "Reset glass" goes back to.
 const BLUR0: f32 = 6.0;
 const BEND0: f32 = 34.0;
@@ -1366,38 +1364,12 @@ impl App {
         if self.playing {
             self.toggle();
         }
-        let title = track.title.clone();
-        let vid = track.video_id.clone();
+        let title = &track.title;
         self.toast(if self.config.arabic { format!("جاي يفتح الفيديو: {title}…") } else { format!("Opening video: {title}…") });
-        self.rt.spawn(async move {
-            let url = rymplayer::video::watch_url(&vid);
-            if let Some(vlc) = rymplayer::vlc::find()
-                && let Ok((v_url, a_url)) = rymplayer::video::links(&vid).await
-                && rymplayer::video::watch_in_vlc(&vlc, &v_url, a_url.as_deref(), &title).is_ok()
-            {
-                return;
-            }
-            // RyM's own opener: `cmd /C start` reads a `&` as the end of the command.
-            let _ = rymplayer::updates::open_link(&url);
-        });
-    }
-
-    /// Downloads `track` as a video file to `Videos/RymPlayer`.
-    fn download_video(&mut self, track: Track) {
-        if !has_video(&track) {
-            let msg = self.tr("هاي الأغنية ما بيها فيديو", "This song has no video").to_string();
-            self.toast(msg);
-            return;
+        // RyM's own opener: `cmd /C start` reads a `&` as the end of the command.
+        if let Err(e) = rymplayer::updates::open_link(&rymplayer::video::watch_url(&track.video_id)) {
+            self.toast(e.to_string());
         }
-        let ar = self.config.arabic;
-        let title = track.title.clone();
-        let url = rymplayer::video::watch_url(&track.video_id);
-        self.toast(if ar { format!("جاي ينزّل الفيديو: {title}…") } else { format!("Downloading video: {title}…") });
-        let label = if ar { format!("فيديو: {title}") } else { format!("Video: {title}") };
-        self.ask(async move {
-            let res = rymplayer::video::download(&url, true).await;
-            Got::Downloaded(label, res)
-        });
     }
 
     /// Toggles vocal-removal karaoke mode live on the audio DSP chain.
@@ -2159,7 +2131,7 @@ impl App {
         self.look = self.look_now();
         self.move_look(dt);
         // The painted theme's background pattern, sent to the card only when the theme changes.
-        let painted = self.look.bg.and_then(|_| look::theme(&self.config));
+        let painted = self.look.bg.and_then(|_| look::theme(&self.config, self.light_mode));
         if let Some(g) = self.gpu.as_mut().filter(|_| painted != self.pattern_of) {
             let tile = painted.as_ref().and_then(|t| t.tile());
             g.glass.set_pattern(&g.device, &g.queue, tile.as_ref().map(|(w, h, px)| (*w, *h, px.as_slice())));
@@ -2387,9 +2359,9 @@ impl App {
                 (false, false) => "Like ♥",
             };
             let items = if ar {
-                ["تشغيل الآن", "تشغيل تالي (انتظار)", "بدء راديو 📻", like_label, "مشاهدة الفيديو 🎬", "تنزيل فيديو 🎬", "صفحة الفنان", "صفحة الألبوم", "تنزيل للأوفلاين", "نسخ الاسم", "نسخ رابط الأغنية", "اقترح أكثر 👍", "لا تقترح 👎"]
+                ["تشغيل الآن", "تشغيل تالي (انتظار)", "بدء راديو 📻", like_label, "مشاهدة الفيديو 🎬", "صفحة الفنان", "صفحة الألبوم", "تنزيل للأوفلاين", "نسخ الاسم", "نسخ رابط الأغنية", "اقترح أكثر 👍", "لا تقترح 👎"]
             } else {
-                ["Play now", "Play next (Queue)", "Start Radio 📻", like_label, "Watch Video 🎬", "Download Video 🎬", "Artist page", "Album page", "Download offline", "Copy title", "Copy link", "Recommend more 👍", "Don't recommend 👎"]
+                ["Play now", "Play next (Queue)", "Start Radio 📻", like_label, "Watch Video 🎬", "Artist page", "Album page", "Download offline", "Copy title", "Copy link", "Recommend more 👍", "Don't recommend 👎"]
             };
             let picked = ui.menu(fonts, pos, [sw, sh], &items, self.style == 0 && !self.mini_mode);
             if !menu_before {
@@ -2429,15 +2401,10 @@ impl App {
                 }
                 5 => {
                     if let Some(t) = self.tracks.get(row).cloned() {
-                        self.download_video(t);
-                    }
-                }
-                6 => {
-                    if let Some(t) = self.tracks.get(row).cloned() {
                         self.open_artist(t.artist, t.artist_id);
                     }
                 }
-                7 => {
+                6 => {
                     if let Some(t) = self.tracks.get(row).cloned() {
                         if let Some(aid) = t.album_id {
                             let label = if t.album.is_empty() { t.title } else { t.album };
@@ -2447,28 +2414,28 @@ impl App {
                         }
                     }
                 }
-                8 => {
+                7 => {
                     if let Some(t) = self.tracks.get(row).cloned() {
                         self.download_track(t);
                     }
                 }
-                9 => {
-        let names = self.names();
+                8 => {
+                    let names = self.names();
                     if let Some(name) = names.get(row) {
                         ui::copy_text(name);
                         self.toast(if self.config.arabic { "اننسخ الاسم" } else { "Title copied" });
                     }
                 }
-                10 => {
+                9 => {
                     if let Some(t) = self.tracks.get(row) {
                         let url = format!("https://music.youtube.com/watch?v={}", t.video_id);
                         ui::copy_text(&url);
                         self.toast(if self.config.arabic { "اننسخ رابط الأغنية 🔗" } else { "Link copied 🔗" });
                     }
                 }
-                11 | 12 => {
+                10 | 11 => {
                     if let Some(t) = self.tracks.get(row).cloned() {
-                        if choice == 11 {
+                        if choice == 10 {
                             self.rt.spawn_blocking(move || rymplayer::ram_points::recommend_more(&t));
                             let msg = self.tr("راح نقترح أكثر مثلها", "Will recommend more like it").to_string();
                             self.toast(msg);
@@ -3375,7 +3342,7 @@ impl App {
     }
 
     fn see_through(&self) -> bool {
-        sees_desktop(self.desktop_glass, self.style, look::theme(&self.config).is_some())
+        sees_desktop(self.desktop_glass, self.style, look::theme(&self.config, self.light_mode).is_some())
     }
 
     /// How solid Expressive's panels are: over the desktop it shows a little through them.
@@ -3965,7 +3932,6 @@ fn apply_settings(c: &rymplayer::config::Config) {
     rymplayer::i18n::set_arabic(c.arabic);
     rymplayer::fx::set(c.fx());
     rymplayer::stream::use_source(c.source);
-    rymplayer::ytmusicapi::use_engine(rymplayer::ytmusicapi::Engine::from_index(c.music_engine));
     rymplayer::ram_points::set_discovery(c.discovery);
     rymplayer::ytmusicapi::use_language(c.arabic);
     rymplayer::stream::prefer_lossless(c.prefer_lossless);
@@ -5449,6 +5415,8 @@ fn trace(s: std::fmt::Arguments) {
 }
 
 fn main() {
+    // The engine ships without Python tools: nothing here runs yt-dlp, ytmusicapi or pip.
+    rymplayer::no_python();
     #[cfg(windows)]
     if std::env::var_os("RYM_ENGINE_CAPTURE_TEST").is_some() {
         capture::selftest();
@@ -5660,7 +5628,6 @@ fn main() {
         has_vlc: rymplayer::vlc::find().is_some(),
         binding: None,
         show_keys: false,
-        link_text: String::new(),
         perf: more::Perf::default(),
         reset_asked: None,
         queue: Vec::new(),
@@ -5701,7 +5668,6 @@ fn main() {
     if app.config.auto_update_check {
         app.check_updates();
     }
-    app.weekly_ytdlp();
     app.start_phone();
     app.set_page(Page::Home);
     watch_theme(app.tx.clone(), el.create_proxy());

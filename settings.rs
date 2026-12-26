@@ -246,7 +246,8 @@ impl App {
             }),
             self.switch("وضع النهار", "Light mode", self.light_mode, |a| {
                 a.light_mode ^= true;
-                if a.light_mode && (a.song_color || a.desktop_capture) {
+                // NieR has its own paper look, so nothing has to be turned off for it.
+                if a.light_mode && a.config.palette != super::look::NIER && (a.song_color || a.desktop_capture) {
                     a.toast(a.tr("وضع النهار يشتغل من تطفي لون الأغنية والريفلكشن", "Light Mode applies when Song colour & Reflections are off"));
                 }
                 a.save_theme();
@@ -455,18 +456,9 @@ impl App {
         y = self.setting_rows(ui, fonts, at(y), k, &rows);
 
         y = self.setting_head(ui, fonts, x, y, k, self.tr("منين تجي الأغاني", "Where songs come from"));
-        let finder = rymplayer::ytmusicapi::Engine::from_index(self.config.music_engine);
         let rows = [
-            self.choice("مصدر الصوت", "Audio source", rymplayer::i18n::tr(self.config.source.label()), |a| {
-                a.config.source = a.config.source.next();
-                a.save_config();
-            }),
             self.switch("فضّل FLAC (lossless)", "Prefer lossless (FLAC)", self.config.prefer_lossless, |a| {
                 a.config.prefer_lossless ^= true;
-                a.save_config();
-            }),
-            self.choice("محرك البحث", "Song finder", rymplayer::i18n::tr(finder.label()), |a| {
-                a.config.music_engine = (a.config.music_engine + 1) % 3;
                 a.save_config();
             }),
             Row { on: self.config.js_node, ..self.choice("محرك JavaScript", "JavaScript engine", js_engine(self.config.arabic, self.config.js_node, rymplayer::ytjs::last_run()), |a| {
@@ -509,7 +501,6 @@ impl App {
             }),
         ];
         y = self.setting_rows(ui, fonts, [x, y, max_x], k, &rows);
-        y = self.link_row(ui, fonts, x, y, max_x, k);
         self.tool_rows(ui, fonts, x, y, max_x, k)
     }
 

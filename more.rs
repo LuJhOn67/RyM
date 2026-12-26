@@ -187,18 +187,6 @@ impl App {
         });
     }
 
-    /// RyM's "Update by itself": yt-dlp once a week, when the window opens.
-    pub(super) fn weekly_ytdlp(&mut self) {
-        let now = rymplayer::updates::now();
-        if !self.config.ytdlp_auto_update || !rymplayer::ytdlp::update_due(self.config.ytdlp_updated_at, now) {
-            return;
-        }
-        self.config.ytdlp_updated_at = now;
-        self.save_config();
-        let nightly = self.config.ytdlp_nightly;
-        self.ask(async move { Got::Tool(format!("yt-dlp: {}", rymplayer::ytdlp::update(nightly).await.unwrap_or_else(|e| e.to_string()))) });
-    }
-
     /// The tools RyM plays through, and the look for a new release.
     pub(super) fn tool_rows(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, mut y: f32, max_x: f32, k: f32) -> f32 {
         let ar = self.config.arabic;
@@ -211,33 +199,13 @@ impl App {
         ui.text(fonts, self.tr("الأدوات والتحديثات", "Tools & updates"), x, y, 20.0, [1.0, 1.0, 1.0, 0.8], f32::MAX);
         y += 34.0 * k;
         let bgutil = if rymplayer::bgutil::installed() { self.tr("حدّث مساعد التوكن", "Update token helper") } else { self.tr("نصّب مساعد التوكن", "Install token helper") };
-        let labels = [self.tr("حدّث المحلّلات", "Update parsers"), self.tr("حدّث yt-dlp", "Update yt-dlp"), bgutil];
-        let nightly = self.config.ytdlp_nightly;
-        let pressed = super::extras::button_row(ui, fonts, x, y, k, &labels);
+        let pressed = super::extras::button_row(ui, fonts, x, y, k, &[bgutil]);
         if pressed.is_some() {
             let msg = self.tr("جاي يحدّث… (دقيقة أو دقيقتين)", "Updating… (a minute or two)").to_string();
             self.tools_note = msg;
         }
-        match pressed {
-            Some(0) => self.ask(async move { Got::Tool(rymplayer::ytmusicapi::update_parsers(nightly).await) }),
-            Some(1) => self.ask(async move { Got::Tool(format!("yt-dlp: {}", rymplayer::ytdlp::update(nightly).await.unwrap_or_else(|e| e.to_string()))) }),
-            Some(_) => self.ask(async { Got::Tool(rymplayer::bgutil::install().await.unwrap_or_else(|e| e.to_string())) }),
-            None => {}
-        }
-        y += 40.0 * k;
-
-        let weekly = format!("{}: {}", self.tr("yt-dlp يحدّث نفسه أسبوعياً", "yt-dlp updates weekly"), on(self.config.ytdlp_auto_update));
-        let night = format!("{}: {}", self.tr("نسخ yt-dlp اليومية", "yt-dlp nightly builds"), on(nightly));
-        match super::extras::button_row(ui, fonts, x, y, k, &[&weekly, &night]) {
-            Some(0) => {
-                self.config.ytdlp_auto_update = !self.config.ytdlp_auto_update;
-                self.save_config();
-            }
-            Some(1) => {
-                self.config.ytdlp_nightly = !self.config.ytdlp_nightly;
-                self.save_config();
-            }
-            _ => {}
+        if pressed.is_some() {
+            self.ask(async { Got::Tool(rymplayer::bgutil::install().await.unwrap_or_else(|e| e.to_string())) });
         }
         y += 40.0 * k;
 
@@ -279,42 +247,6 @@ impl App {
         y + 16.0 * k
     }
 
-    /// Saves a link's video, or only its sound, with yt-dlp, as RyM's Video plugin does.
-    fn download_link(&mut self, video: bool) {
-        let link = self.link_text.trim().to_string();
-        if !(link.starts_with("http://") || link.starts_with("https://")) {
-            let msg = self.tr("الصق رابط يبدي بـ https", "Paste a link that starts with https");
-            self.toast(msg);
-            return;
-        }
-        self.link_text.clear();
-        let saved = self.tr("انحفظ بـ", "Saved to");
-        let failed = self.tr("فشل التنزيل", "Download failed");
-        let msg = self.tr("جاي أنزّل…", "Downloading…");
-        self.toast(msg);
-        self.ask(async move {
-            Got::Said(match rymplayer::video::download(&link, video).await {
-                Ok(file) => format!("{saved} {}", file.display()),
-                Err(e) => format!("{failed}: {e}"),
-            })
-        });
-    }
-
-    /// The rows from `y` down; returns where they end.
-    pub(super) fn link_row(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, mut y: f32, max_x: f32, k: f32) -> f32 {
-        ui.text(fonts, self.tr("تنزيل من رابط (يوتيوب أو أي موقع)", "Download from a link (YouTube or any site)"), x, y, 13.0, [1.0, 1.0, 1.0, 0.6], f32::MAX);
-        y += 22.0 * k;
-        let bw = 110.0 * k;
-        let field_w = (max_x - x - 2.0 * (bw + 8.0 * k)).max(160.0 * k);
-        ui.field(fonts, LINK_FIELD, [x, y, field_w, 34.0 * k], &mut self.link_text, "https://…");
-        if ui.button(fonts, [x + field_w + 8.0 * k, y, bw, 34.0 * k], self.tr("فيديو", "Video")) {
-            self.download_link(true);
-        }
-        if ui.button(fonts, [x + field_w + bw + 16.0 * k, y, bw, 34.0 * k], self.tr("صوت بس", "Sound only")) {
-            self.download_link(false);
-        }
-        y + 50.0 * k
-    }
 }
 
 #[cfg(test)]
