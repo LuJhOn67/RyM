@@ -147,6 +147,10 @@ impl App {
             let [lw, lh] = ui.measure(fonts, label, 14.0);
             let ic = 20.0 * k;
             let x0 = r[0] + (r[2] - (ic + 8.0 * k + lw)).max(0.0) / 2.0;
+            // The sliding tab is glass; a theme that inverts it marks it here too.
+            if on && ui.invert.is_some() {
+                ui.chosen(inner, inner[3] / 2.0, ink);
+            }
             ui.icon(icon, [x0, r[1] + (r[3] - ic) / 2.0, ic, ic], ink);
             ui.text(fonts, label, x0 + ic + 8.0 * k, r[1] + (r[3] - lh) / 2.0, 14.0, ink, item - ic - 14.0 * k);
             if ui.hovered(r) && ui.pressed {

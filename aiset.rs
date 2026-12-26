@@ -183,7 +183,7 @@ impl App {
             }
             let r = [cx, y, w, 32.0 * k];
             if p == provider {
-                ui.rect(r, self.round(r[3]), self.picked(0.22));
+                ui.chosen(r, self.round(r[3]), self.picked(0.22));
             }
             if ui.button(fonts, r, name) && p != provider {
                 if ask_first(has_key, p, self.ai.sure.as_ref()) {
@@ -280,7 +280,7 @@ impl App {
             }
             let r = [cx, y, w, 32.0 * k];
             if on {
-                ui.rect(r, self.round(r[3]), self.picked(0.22));
+                ui.chosen(r, self.round(r[3]), self.picked(0.22));
             }
             if ui.button(fonts, r, label) {
                 match i {

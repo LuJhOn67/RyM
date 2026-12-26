@@ -11,6 +11,8 @@ pub(super) struct Look {
     pub colors: Option<ui::Colors>,
     /// Bars' filled parts and the chosen tab; `None`: white.
     pub accent: Option<[f32; 3]>,
+    /// The NieR look: chosen rows inverted, hard shadows, a fixed-width font, quick motion.
+    pub nier: bool,
     /// How round the theme's corners are (1 as the layout's, 0 sharp); `None`: the layout's.
     pub round: Option<f32>,
     /// The background to paint instead of the cover's glow.
@@ -21,11 +23,44 @@ pub(super) struct Look {
     pub seed: Option<[u8; 3]>,
 }
 
+const NIER: &str = "NieR";
+
+/// The engine's own theme, after NieR:Automata's menus: paper, ink, square.
+fn nier() -> Theme {
+    let ink = String::from("#454138");
+    Theme {
+        name: NIER.into(),
+        dark: false,
+        bg: "#d1cdb7".into(),
+        raised: "#dcd8c0".into(),
+        text: ink.clone(),
+        dim: "#6b6758".into(),
+        icon: ink.clone(),
+        accent: ink.clone(),
+        accent2: "#8a8574".into(),
+        bar: "#b8b49e".into(),
+        border: ink,
+        style: themes::Style::Grid,
+        round: 0.0,
+        ..Theme::default()
+    }
+}
+
+/// NieR's fixed-width font, if one of its names is installed; looked for once.
+pub(super) fn nier_font(fonts: &FontSystem) -> &'static str {
+    static FOUND: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+    FOUND.get_or_init(|| {
+        let has = |name: &&str| fonts.db().faces().any(|f| f.families.iter().any(|(n, _)| n == *name));
+        ["JetBrainsMono Nerd Font", "JetBrains Mono", "Consolas", "DejaVu Sans Mono"].into_iter().find(has).unwrap_or("Segoe UI")
+    })
+}
+
 /// The theme `config.palette` names, as the Slint app reads it: a built-in, "Custom", or none.
 fn theme(c: &Config) -> Option<Theme> {
     match c.palette.as_str() {
         "" => None,
         "Custom" => c.custom_theme.clone(),
+        NIER => Some(nier()),
         name => themes::preset(name),
     }
 }
@@ -61,9 +96,11 @@ fn look(theme: Option<&Theme>, cover: Option<[u8; 3]>, see_through: bool, day: b
             let bg = rgb(&t.bg);
             ui::Colors { text: over(&t.text, bg), dim: over(&t.dim, bg), raised: over(&t.raised, bg) }
         }),
-        accent: cover.map(|c| from_cover(c, !light)).or_else(|| theme.filter(|t| t.dark || !see_through).map(|t| unit(rgb(&t.accent)))),
+        // NieR is ink on paper: the cover does not tint it.
+        accent: cover.filter(|_| !painted.is_some_and(|t| t.name == NIER)).map(|c| from_cover(c, !light)).or_else(|| theme.filter(|t| t.dark || !see_through).map(|t| unit(rgb(&t.accent)))),
         bg: painted.map(|t| rgb(&t.bg)),
         round: painted.map(|t| t.round),
+        nier: painted.is_some_and(|t| t.name == NIER),
         light,
         seed: cover.or_else(|| theme.map(|t| rgb(&t.accent))),
     }
@@ -71,7 +108,7 @@ fn look(theme: Option<&Theme>, cover: Option<[u8; 3]>, see_through: bool, day: b
 
 /// The "Colors" button's next choice: the layout's own, each built-in theme, then "Custom" if there is one.
 fn next_palette(current: &str, custom: bool) -> String {
-    let mut names: Vec<String> = [String::new()].into_iter().chain(themes::presets().into_iter().map(|t| t.name)).collect();
+    let mut names: Vec<String> = [String::new()].into_iter().chain(themes::presets().into_iter().map(|t| t.name)).chain([NIER.into()]).collect();
     if custom {
         names.push("Custom".into());
     }
@@ -317,6 +354,18 @@ mod tests {
     use rymplayer::themes;
 
     #[test]
+    fn nier_is_a_square_paper_theme_in_the_colours_list() {
+        let c = Config { palette: "NieR".into(), ..Config::default() };
+        let t = theme(&c).expect("the engine's own theme");
+        let l = look(Some(&t), Some([200, 40, 60]), false, false);
+        assert_eq!((l.bg, l.round, l.nier), (Some([0xd1, 0xcd, 0xb7]), Some(0.0), true));
+        assert_eq!(l.accent, look(Some(&t), None, false, false).accent, "ink, not the cover's colour");
+        let all = themes::presets();
+        assert_eq!(next_palette(&all[all.len() - 1].name, false), "NieR");
+        assert_eq!(next_palette("NieR", false), "");
+    }
+
+    #[test]
     fn a_theme_paints_only_a_solid_window_and_the_cover_beats_its_accent() {
         let beige = themes::preset("Tactical Beige").unwrap();
         let solid = look(Some(&beige), None, false, false);
@@ -338,8 +387,8 @@ mod tests {
     fn colors_step_through_the_layouts_own_the_presets_and_custom() {
         let all = themes::presets();
         assert_eq!(next_palette("", false), all[0].name);
-        assert_eq!(next_palette(&all[all.len() - 1].name, false), "");
-        assert_eq!(next_palette(&all[all.len() - 1].name, true), "Custom");
+        assert_eq!(next_palette("NieR", false), "");
+        assert_eq!(next_palette("NieR", true), "Custom");
         assert_eq!(next_palette("Custom", true), "");
         assert_eq!(next_palette("gone", false), "");
     }

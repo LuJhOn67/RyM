@@ -70,7 +70,7 @@ impl App {
             let r = [max_x - w, top + 5.0 * k, w, 32.0 * k];
             ui.text(fonts, row.label, x, top + 11.0 * k, 15.0, [1.0, 1.0, 1.0, 0.85], (r[0] - x - 12.0 * k).max(40.0 * k));
             if row.on {
-                ui.rect(r, self.round(r[3]), self.picked(0.22));
+                ui.chosen(r, self.round(r[3]), self.picked(0.22));
             }
             if ui.button(fonts, r, &row.value) {
                 pressed = Some(row.act);
@@ -92,7 +92,7 @@ impl App {
         for (i, ([px, py], w)) in places.iter().zip(&widths).enumerate() {
             let r = [*px, y + py, *w, 32.0 * k];
             if lit(i) {
-                ui.rect(r, self.round(r[3]), self.picked(0.26));
+                ui.chosen(r, self.round(r[3]), self.picked(0.26));
             }
             if ui.button(fonts, r, labels[i]) {
                 pressed = Some(i);

@@ -130,6 +130,8 @@ struct Spring {
 thread_local! {
     /// RyM's "Less motion": springs arrive at once. The window's own thread holds it.
     static CALM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The NieR theme: springs are quick and never pass their mark.
+    static SNAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl Spring {
@@ -138,7 +140,7 @@ impl Spring {
             (self.x, self.v) = (target, 0.0);
             return;
         }
-        let (k, c) = (260.0, 22.0);
+        let (k, c) = if SNAP.get() { (600.0, 50.0) } else { (260.0, 22.0) };
         self.v += (k * (target - self.x) - c * self.v) * dt;
         self.x += self.v * dt;
     }
@@ -148,7 +150,7 @@ impl Spring {
             (self.x, self.v) = (target, 0.0);
             return;
         }
-        let (k, c, h) = (280.0, 34.0, dt * 0.5);
+        let (k, c, h) = if SNAP.get() { (600.0, 50.0, dt * 0.5) } else { (280.0, 34.0, dt * 0.5) };
         for _ in 0..2 {
             self.v += (k * (target - self.x) - c * self.v) * h;
             self.x += self.v * h;
@@ -2160,6 +2162,9 @@ impl App {
         self.move_look(dt);
         (ui.light, ui.colors, ui.accent) = (self.look.light, self.look.colors, self.look.accent);
         ui.round = self.look.round.unwrap_or(1.0);
+        SNAP.set(self.look.nier);
+        ui.invert = self.look.colors.filter(|_| self.look.nier).map(|c| [c.text, c.raised]);
+        ui.set_font(if self.look.nier { look::nier_font(&font_system) } else { "Segoe UI" });
         // A menu opened by this frame's click (the ••• button) must not be closed by that same click.
         let menu_before = self.menu.is_some();
         // The mini player draws no menu, so one left open must not freeze it.
@@ -2231,7 +2236,7 @@ impl App {
             let lbl = page.label(ar);
             let w = ui.measure(fonts, lbl, 15.0)[0] + 28.0 * k;
             if self.page == page {
-                ui.rect([x, y, w, h], self.round(h), self.picked(0.16));
+                ui.chosen([x, y, w, h], self.round(h), self.picked(0.16));
             }
             if ui.button(fonts, [x, y, w, h], lbl) && self.page != page {
                 go = Some(page);
@@ -2874,7 +2879,7 @@ impl App {
                 let w = ui.measure(fonts, lbl, 15.0)[0] + 24.0 * k;
                 let r = [x, 62.0 * k, w, 32.0 * k];
                 if self.shelf == shelf {
-                    ui.rect(r, self.round(r[3]), self.picked(0.16));
+                    ui.chosen(r, self.round(r[3]), self.picked(0.16));
                 }
                 if ui.button(fonts, r, lbl) {
                     self.open_shelf(shelf);
@@ -2893,7 +2898,7 @@ impl App {
             };
             let tw = ui.measure(fonts, toggle_lbl, 14.0)[0] + 22.0 * k;
             let tr = [x, 62.0 * k, tw, 32.0 * k];
-            ui.rect(tr, self.round(tr[3]), self.picked(0.14));
+            ui.chosen(tr, self.round(tr[3]), self.picked(0.14));
             if ui.button(fonts, tr, toggle_lbl) {
                 self.grid_view = !self.grid_view;
                 self.reset_scroll();
@@ -3024,7 +3029,7 @@ impl App {
             (ui.shift[1], ui.fade) = (base_y + (1.0 - e) * 26.0 * k, base_fade * e);
             let r = [48.0 * k, top + 2.0 * k, 544.0 * k, row - 4.0 * k];
             if i == self.song && !self.tracks.is_empty() {
-                ui.rect(r, self.round(r[3]), self.picked(0.14));
+                ui.chosen(r, self.round(r[3]), self.picked(0.14));
             } else if hover == Some(i) {
                 ui.rect(r, 12.0 * k, [1.0, 1.0, 1.0, 0.07]);
             }
@@ -3100,7 +3105,7 @@ impl App {
         for ((label, on, code), w) in btns.into_iter().zip(widths) {
             let r = [bx, ctrl_y, w, 30.0 * k];
             if on {
-                ui.rect(r, self.round(r[3]), self.picked(0.24));
+                ui.chosen(r, self.round(r[3]), self.picked(0.24));
             }
             if ui.button(fonts, r, label) {
                 clicked_act = Some(code);
@@ -3166,7 +3171,7 @@ impl App {
                 let bx = (sw - bw) / 2.0;
                 let bh = th + 8.0 * k;
                 ui.rect([bx, y - 4.0 * k, bw, bh], bh / 2.0, [1.0, 1.0, 1.0, 0.08]);
-                ui.rect([bx, y - 4.0 * k, bw * fill, bh], bh / 2.0, self.picked(0.22));
+                ui.chosen([bx, y - 4.0 * k, bw * fill, bh], bh / 2.0, self.picked(0.22));
             }
             centred(ui, fonts, text, y, f * if lit { 30.0 } else { 24.0 }, if lit { 1.0 } else { 0.4 });
             if has_rom && let Some(rom) = self.romaji.get(i) && !rom.is_empty() {
