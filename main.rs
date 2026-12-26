@@ -2160,10 +2160,15 @@ impl App {
         }
         self.look = self.look_now();
         self.move_look(dt);
-        (ui.light, ui.colors, ui.accent) = (self.look.light, self.look.colors, self.look.accent);
+        let srgb = self.gpu.as_ref().is_some_and(|g| g.config.format.is_srgb());
+        let lit = |c: [f32; 3]| look::linear(c, srgb);
+        ui.light = self.look.light;
+        ui.colors = self.look.colors.map(|c| ui::Colors { text: lit(c.text), dim: lit(c.dim), raised: lit(c.raised) });
+        // A theme's accent is a colour of its own too; without one it is the cover's, as before.
+        ui.accent = if ui.colors.is_some() { self.look.accent.map(lit) } else { self.look.accent };
         ui.round = self.look.round.unwrap_or(1.0);
         SNAP.set(self.look.nier);
-        ui.invert = self.look.colors.filter(|_| self.look.nier).map(|c| [c.text, c.raised]);
+        ui.invert = ui.colors.filter(|_| self.look.nier).map(|c| [c.text, c.raised]);
         ui.set_font(if self.look.nier { look::nier_font(&font_system) } else { "Segoe UI" });
         // A menu opened by this frame's click (the ••• button) must not be closed by that same click.
         let menu_before = self.menu.is_some();

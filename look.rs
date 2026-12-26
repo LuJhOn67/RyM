@@ -55,6 +55,14 @@ pub(super) fn nier_font(fonts: &FontSystem) -> &'static str {
     })
 }
 
+/// A theme's sRGB numbers as the window's light, when its surface encodes them again (`srgb`).
+pub(super) fn linear(c: [f32; 3], srgb: bool) -> [f32; 3] {
+    if !srgb {
+        return c;
+    }
+    c.map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) })
+}
+
 /// The theme `config.palette` names, as the Slint app reads it: a built-in, "Custom", or none.
 fn theme(c: &Config) -> Option<Theme> {
     match c.palette.as_str() {
@@ -352,6 +360,15 @@ mod tests {
 
     use super::*;
     use rymplayer::themes;
+
+    /// The window blends in light: a theme's sRGB numbers are turned into it, or ink comes out grey.
+    #[test]
+    fn theme_inks_are_turned_into_light_for_an_srgb_window() {
+        let ink = linear([0.0, 69.0 / 255.0, 1.0], true);
+        assert_eq!((ink[0], ink[2]), (0.0, 1.0));
+        assert!((ink[1] - 0.0595).abs() < 0.001, "{}", ink[1]);
+        assert_eq!(linear([0.5; 3], false), [0.5; 3]);
+    }
 
     #[test]
     fn nier_is_a_square_paper_theme_in_the_colours_list() {
