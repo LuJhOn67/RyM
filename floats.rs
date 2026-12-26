@@ -236,6 +236,11 @@ impl App {
             use winit::platform::windows::WindowAttributesExtWindows as _;
             attrs.with_skip_taskbar(true).with_no_redirection_bitmap(std::env::var_os("WGPU_BACKEND").is_none()).with_border_color(None)
         };
+        #[cfg(target_os = "linux")]
+        let attrs = {
+            let name = if kind == Kind::Lyrics { "rym-engine-lyrics" } else { "rym-engine-widget" };
+            winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, name, name)
+        };
         let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
         // The screen reader's adapter has to be there before the window first shows.
         let ak = self.wake.clone().map(|proxy| accesskit_winit::Adapter::with_event_loop_proxy(el, &window, proxy));

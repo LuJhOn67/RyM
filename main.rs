@@ -2176,6 +2176,8 @@ impl App {
         // A theme's accent is a colour of its own too; without one it is the cover's, as before.
         ui.accent = if ui.colors.is_some() { self.look.accent.map(lit) } else { self.look.accent };
         ui.round = self.look.round.unwrap_or(1.0);
+        ui.muted = self.look.muted;
+        ui.frame = self.look.cover_border.then(|| lit(self.tint.map(|v| v as f32 / 255.0)));
         SNAP.set(self.look.nier);
         ui.invert = ui.colors.filter(|_| self.look.nier).map(|c| [c.text, c.raised]);
         ui.set_font(if self.look.nier { look::nier_font(&font_system) } else { "Segoe UI" });
@@ -4277,6 +4279,9 @@ impl ApplicationHandler<UserEvent> for App {
             use winit::platform::windows::WindowAttributesExtWindows as _;
             attrs.with_taskbar_icon(extras::window_icon(&icon)).with_no_redirection_bitmap(std::env::var_os("WGPU_BACKEND").is_none()).with_border_color(None)
         };
+        // A name of its own (the Wayland app id, the X11 class), for a window manager's rules.
+        #[cfg(target_os = "linux")]
+        let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, "rym-engine", "rym-engine");
         let window = Arc::new(el.create_window(attrs).unwrap());
         if let Some(proxy) = self.wake.clone() {
             self.accesskit = Some(accesskit_winit::Adapter::with_event_loop_proxy(el, &window, proxy));

@@ -24,6 +24,10 @@ pub(super) struct Look {
     /// The glass's extras for a painted theme (`glass::Uniforms::deco`), except that [2] is how
     /// fast its pattern falls, in pixels a millisecond.
     pub deco: [f32; 4],
+    /// A halo round the big cover, borders in the song's colour, and faded covers.
+    pub glow: bool,
+    pub cover_border: bool,
+    pub muted: bool,
 }
 
 const NIER: &str = "NieR";
@@ -124,6 +128,9 @@ fn look(theme: Option<&Theme>, cover: Option<[u8; 3]>, see_through: bool, day: b
         light,
         seed: cover.or_else(|| theme.map(|t| rgb(&t.accent))),
         deco: painted.map_or([0.0; 4], deco),
+        glow: painted.is_some_and(|t| t.glow),
+        cover_border: painted.is_some_and(|t| t.cover_border),
+        muted: painted.is_some_and(|t| t.muted),
     }
 }
 
@@ -192,6 +199,14 @@ impl App {
 
     /// A big cover: a turning record when that is on, else the picture with corners `radius`.
     pub(super) fn big_cover(&mut self, ui: &mut ui::Ui, r: [f32; 4], radius: f32) {
+        if self.look.glow {
+            // Soft rings of the accent, one over the other.
+            let corner = if self.config.vinyl { r[2] / 2.0 } else { radius };
+            for i in 1..=10 {
+                let g = i as f32 * r[2] / 200.0;
+                ui.accent_rect([r[0] - g, r[1] - g, r[2] + 2.0 * g, r[3] + 2.0 * g], corner + g, 0.022);
+            }
+        }
         if !self.config.vinyl {
             return ui.picture(r, radius, [COVER as f32; 2]);
         }
@@ -394,6 +409,18 @@ mod tests {
         let all = themes::presets();
         assert_eq!(next_palette(&all[all.len() - 1].name, false), "NieR");
         assert_eq!(next_palette("NieR", false), "");
+    }
+
+    #[test]
+    fn a_painted_theme_says_how_it_shows_covers() {
+        let of = |name: &str, see_through| {
+            let l = look(theme(&Config { palette: name.into(), ..Config::default() }).as_ref(), None, see_through, false);
+            (l.glow, l.cover_border, l.muted)
+        };
+        assert_eq!(of("OLED Black", false), (true, true, false));
+        assert_eq!(of("Stellar Neon", false), (true, false, false));
+        assert_eq!(of("Ashen Remorse", false), (false, false, true));
+        assert_eq!(of("OLED Black", true), (false, false, false));
     }
 
     #[test]
