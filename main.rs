@@ -3154,7 +3154,7 @@ impl App {
             if cur_track.as_ref().is_some_and(has_video) {
                 btns.push((if ar { "فيديو 🎬" } else { "Video 🎬" }, false, 8));
             }
-            btns.push((if ar { "تنزيل ⬇" } else { "Download ⬇" }, false, 3));
+            btns.push((if ar { "تنزيل ↓" } else { "Download ↓" }, false, 3));
             btns.push((if ar { "الفنان" } else { "Artist" }, false, 4));
             if cur_track.as_ref().and_then(|t| t.album_id.as_ref()).is_some() {
                 btns.push((if ar { "الألبوم" } else { "Album" }, false, 5));
