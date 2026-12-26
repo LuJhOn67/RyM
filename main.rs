@@ -465,6 +465,8 @@ struct App {
     home_at: Option<Instant>,
     /// "Up to date" or "new version", for Settings.
     update_note: String,
+    /// A new version is being downloaded, or waits for the next start.
+    updating: bool,
     /// The song that just ended finished by itself (not skipped).
     ended_naturally: bool,
     /// The auto radio was asked for at the end of the list and hasn't answered yet.
@@ -927,8 +929,11 @@ enum Got {
     /// The AI's answer about your taste (or why not), and whether it was asked to correct it.
     Taste(Result<String, String>, bool),
     Sources(u64, Vec<rymplayer::lyrics::Lyrics>),
-    /// None: couldn't check; Some(None): up to date; Some(Some(v)): version v is out.
-    Update(Option<Option<String>>),
+    /// None: couldn't check; Some(None): up to date; Some(Some(..)): that version is out, with the
+    /// engine's file in it if it has one.
+    Update(Option<Option<(String, Option<String>)>>),
+    /// The new version that was put in place, or why it wasn't.
+    Installed(Result<String, String>),
     Song(u64, anyhow::Result<rymplayer::stream::Playable>),
     /// A shelf's or a playlist's songs: they replace the list, the song playing stays.
     /// Tagged with the shelf that asked, so a late answer for another shelf is dropped.
@@ -4990,12 +4995,31 @@ impl App {
                         self.apply_lyric_alt();
                     }
                 }
-                Got::Update(found) => {
+                Got::Update(found) if !self.updating => {
                     self.update_note = match found {
                         None => String::new(),
                         Some(None) => self.tr("محدّث", "up to date").to_string(),
-                        Some(Some(v)) => format!("{} {v}", self.tr("إصدار جديد:", "new version:")),
+                        Some(Some((v, file))) => {
+                            // Windows only: the releases hold no Linux build of the engine.
+                            if let Some(url) = file.filter(|_| cfg!(windows)) {
+                                self.updating = true;
+                                self.ask(async move { Got::Installed(rymplayer::updates::install(&url, |_| {}).await.map(|_| v).map_err(|e| e.to_string())) });
+                                self.tr("جاي ينزّل الإصدار الجديد…", "Downloading the new version…").to_string()
+                            } else {
+                                format!("{} {v}", self.tr("إصدار جديد:", "new version:"))
+                            }
+                        }
                     };
+                }
+                Got::Update(_) => {}
+                Got::Installed(Ok(v)) => {
+                    self.update_note = format!("{v} {}", self.tr("تنزّل، ويشتغل من تعيد تشغيل البرنامج", "is ready: it starts the next time you open the app"));
+                    let msg = self.update_note.clone();
+                    self.toast(msg);
+                }
+                Got::Installed(Err(e)) => {
+                    self.updating = false;
+                    self.update_note = format!("{}: {e}", self.tr("التحديث ما نجح", "Update failed"));
                 }
                 Got::Media(key) => {
                     use souvlaki::MediaControlEvent as K;
@@ -5595,6 +5619,8 @@ fn trace(s: std::fmt::Arguments) {
 fn main() {
     // The engine ships without Python tools: nothing here runs yt-dlp, ytmusicapi or pip.
     rymplayer::no_python();
+    // What the last update put aside.
+    rymplayer::updates::clean_old();
     #[cfg(windows)]
     if std::env::var_os("RYM_ENGINE_CAPTURE_TEST").is_some() {
         capture::selftest();
@@ -5771,6 +5797,7 @@ fn main() {
         floats: Default::default(),
         saver: Default::default(),
         update_note: String::new(),
+        updating: false,
         ended_naturally: false,
         radio_coming: false,
         follow_on: false,

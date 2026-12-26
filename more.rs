@@ -180,7 +180,7 @@ impl App {
         let beta = self.config.beta_updates;
         self.ask(async move {
             Got::Update(match rymplayer::updates::check(beta).await {
-                Ok(Some(r)) => Some(Some(r.version)),
+                Ok(Some(r)) => Some(Some((r.version, engine_file(&r.files)))),
                 Ok(None) => Some(None),
                 Err(_) => None,
             })
@@ -209,7 +209,7 @@ impl App {
         }
         y += 40.0 * k;
 
-        let auto = format!("{}: {}", self.tr("فحص الإصدارات من يفتح", "Check for releases on open"), on(self.config.auto_update_check));
+        let auto = format!("{}: {}", self.tr("تحديث تلقائي", "Update by itself"), on(self.config.auto_update_check));
         let beta = format!("{}: {}", self.tr("النسخ التجريبية", "Beta updates"), on(self.config.beta_updates));
         let labels = [auto.as_str(), beta.as_str(), self.tr("افحص هسه", "Check now"), self.tr("صفحة الإصدارات", "Releases page")];
         match super::extras::button_row(ui, fonts, x, y, k, &labels) {
@@ -222,10 +222,12 @@ impl App {
                 self.save_config();
             }
             Some(2) => {
-                self.update_note = self.tr("جاي يفحص…", "Checking…").to_string();
-                self.check_updates();
+                // A download under way keeps its own note.
+                if !self.updating {
+                    self.update_note = self.tr("جاي يفحص…", "Checking…").to_string();
+                    self.check_updates();
+                }
             }
-            // Only the page: an update here would put RyM's own window in this one's place.
             Some(_) => {
                 if let Err(e) = rymplayer::updates::open_link(&format!("{}/releases", rymplayer::updates::GITHUB)) {
                     self.toast(e.to_string());
@@ -249,9 +251,22 @@ impl App {
 
 }
 
+/// The engine's own file in a release: installing any other would put that app in this one's
+/// place.
+fn engine_file(files: &[(String, String)]) -> Option<String> {
+    files.iter().find(|(name, _)| name.starts_with("RyM-Engine") && name.ends_with(".exe")).map(|(_, url)| url.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_update_is_the_engines_own_file() {
+        let files = |names: &[&str]| names.iter().map(|n| (n.to_string(), format!("u/{n}"))).collect::<Vec<_>>();
+        assert_eq!(super::engine_file(&files(&["RyM-Slint.exe", "RyM-Engine-REV3.exe"])).as_deref(), Some("u/RyM-Engine-REV3.exe"));
+        assert_eq!(super::engine_file(&files(&["RyM-Slint.exe", "RyM.exe"])), None, "never another app in this one's place");
+    }
 
     #[test]
     fn waking_is_for_the_device_and_the_focus_part() {
