@@ -3834,8 +3834,8 @@ impl App {
     /// The window's name: the song while one plays.
     fn title_text(&self) -> String {
         match self.tracks.get(self.song) {
-            Some(t) if self.playing => format!("{} — {} · RyM", t.title, t.artist),
-            _ => "RyM".to_string(),
+            Some(t) if self.playing => format!("{} — {} · RyM Engine REV2", t.title, t.artist),
+            _ => "RyM Engine REV2".to_string(),
         }
     }
 
