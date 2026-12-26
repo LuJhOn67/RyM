@@ -11,6 +11,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod home;
+mod history;
 mod settings;
 mod welcome;
 mod pill;
@@ -539,6 +540,12 @@ struct App {
     queue: Vec<usize>,
     /// Context menu open at (x, y) for song row index.
     menu: Option<([f32; 2], usize)>,
+    /// The song of a menu opened off the open list (its row is `usize::MAX`).
+    loose: Option<Track>,
+    /// The right button was pressed this frame, off the list: a card under it opens the menu.
+    right_click: bool,
+    /// The Home page's listening history, while it is open.
+    history: Option<history::Open>,
     /// Keyboard-selected row on the songs page.
     kb_row: Option<usize>,
     /// Playback repeat mode and shuffle toggle.
@@ -1091,7 +1098,10 @@ impl App {
         if !self.counted {
             self.counted = true;
             let started = t.clone();
-            self.rt.spawn_blocking(move || rymplayer::recent::played(&started));
+            self.rt.spawn_blocking(move || {
+                rymplayer::recent::played(&started);
+                history::played(&rymplayer::data_dir(), &started, rymplayer::updates::now());
+            });
         }
         self.ticket += 1;
         let (i, tx) = (self.ticket, self.tx.clone());
@@ -1812,7 +1822,7 @@ impl App {
                     self.search_open = false;
                 } else if self.now_expanded {
                     self.now_expanded = false;
-                } else if self.menu.take().is_none() {
+                } else if self.menu.take().is_none() && self.history.take().is_none() {
                     self.kb_row = None;
                 }
             }
@@ -2025,6 +2035,7 @@ impl App {
             self.ask(async { Got::Cache(tokio::task::spawn_blocking(rymplayer::stream::cache_size).await.unwrap_or(0), None) });
         }
         if page == Page::Home {
+            self.history = None;
             self.home_scroll = 0.0;
             self.home_scroll_to = 0.0;
             // Back and forth between the lyrics and Home shouldn't read the files each time.
@@ -2351,7 +2362,7 @@ impl App {
         if let Some((pos, row)) = self.menu {
             ui.layer = ui::OVER;
             let ar = self.config.arabic;
-            let liked = self.tracks.get(row).is_some_and(|t| self.likes.contains(&t.video_id));
+            let liked = self.tracks.get(row).or(self.loose.as_ref()).is_some_and(|t| self.likes.contains(&t.video_id));
             let like_label = match (liked, ar) {
                 (true, true) => "إلغاء الإعجاب",
                 (false, true) => "إعجاب ♥",
@@ -2377,7 +2388,10 @@ impl App {
         ui.consumed();
         self.ui = Some(ui);
         self.fonts = Some(font_system);
-        if let Some((choice, row)) = menu_act {
+        self.right_click = false;
+        if let Some((choice, row)) = menu_act
+            && let Some(row) = self.menu_row(row)
+        {
             match choice {
                 0 => self.activate_row(row),
                 1 => {
@@ -2401,6 +2415,7 @@ impl App {
                 }
                 5 => {
                     if let Some(t) = self.tracks.get(row).cloned() {
+                        self.set_page(Page::Songs);
                         self.open_artist(t.artist, t.artist_id);
                     }
                 }
@@ -2408,6 +2423,7 @@ impl App {
                     if let Some(t) = self.tracks.get(row).cloned() {
                         if let Some(aid) = t.album_id {
                             let label = if t.album.is_empty() { t.title } else { t.album };
+                            self.set_page(Page::Songs);
                             self.open_album(label, aid);
                         } else {
                             self.toast(if self.config.arabic { "ماكو معرّف ألبوم لهالأغنية" } else { "This song has no album id" });
@@ -2601,9 +2617,14 @@ impl App {
         if self.first_run() {
             return self.welcome_page(ui, fonts, k);
         }
+        if self.history.is_some() {
+            return self.history_page(ui, fonts, k);
+        }
         // Expressive uses the cover's Material colours; liquid glass draws white on clear glass.
         let glass = self.style != EXPRESSIVE;
         let mut r = self.roles().unwrap_or_else(|| rymplayer::material::scheme(u32::from_be_bytes([0, self.tint[0], self.tint[1], self.tint[2]]), true));
+        // A cover's stand-in keeps the three real pairs: glass whitens some of them below.
+        let tiles = [(r.primary_container, r.on_primary_container), (r.secondary_container, r.on_secondary_container), (r.tertiary_container, r.on_tertiary_container)];
         if glass {
             (r.on_surface, r.on_surface_variant, r.primary, r.on_secondary_container) = (0xFFFFFF, 0xB9BDC6, 0xFFFFFF, 0xFFFFFF);
             (r.surface_container_high, r.secondary_container) = (0xFFFFFF, 0xFFFFFF);
@@ -2710,15 +2731,14 @@ impl App {
                     }
                 } else {
                     let hash = c.label.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
-                    let (bg, fg) = match hash % 3 {
-                        0 => (r.primary_container, r.on_primary_container),
-                        1 => (r.secondary_container, r.on_secondary_container),
-                        _ => (r.tertiary_container, r.on_tertiary_container),
-                    };
-                    ui.rect(pic, radius, rgba(bg, 1.0));
+                    let (bg, fg) = tiles[hash as usize % 3];
                     let letter = home::artist_initial(&c.label).to_uppercase().to_string();
                     let [tw, th] = ui.measure(fonts, &letter, 44.0);
-                    ui.text(fonts, &letter, x + (card - tw) / 2.0, y + (card - th) / 2.0, 44.0, rgba(fg, 1.0), f32::MAX);
+                    // The pair reads as it is; a theme would turn both to its one ink.
+                    ui.as_is(|ui| {
+                        ui.rect(pic, radius, rgba(bg, 1.0));
+                        ui.text(fonts, &letter, x + (card - tw) / 2.0, y + (card - th) / 2.0, 44.0, rgba(fg, 1.0), f32::MAX);
+                    });
                     if self.thumbs_asked.insert(thumb_key.clone()) {
                         if let Some(t) = &c.track {
                             if t.thumb.is_some() {
@@ -2763,6 +2783,11 @@ impl App {
                     ui.text(fonts, &c.label, x, y + card + 8.0 * k, 15.0, ink, card);
                     ui.text(fonts, &c.sub, x, y + card + 32.0 * k, 13.0, dim, card);
                 }
+                if hot && self.right_click
+                    && let Some(t) = &c.track
+                {
+                    self.song_menu(t.clone());
+                }
                 if hot && ui.pressed {
                     let screen_pic = [pic[0] + ui.shift[0], pic[1] + ui.shift[1], pic[2], pic[3]];
                     hit = Some((ri, ci, c.track.as_ref().map(|t| (t.video_id.clone(), screen_pic, radius))));
@@ -2771,6 +2796,23 @@ impl App {
             y += cell_h + 28.0 * k;
         }
         self.home_h = y + self.home_scroll + 40.0 * k;
+        // The two number cards open the history.
+        let mut open = None;
+        if self.home.is_some() {
+            for (card, code, name) in [(wcard, history::WEEK_CARD, if ar { "هذا الأسبوع: السجل" } else { "This week: open the history" }), (ycard, history::YEAR_CARD, if ar { "هذي السنة: السجل" } else { "This year: open the history" })] {
+                ui.claim(card);
+                if ui.hovered(card) {
+                    ui.rect(card, 28.0 * k, [1.0, 1.0, 1.0, 0.08]);
+                    if ui.pressed {
+                        open = Some(code);
+                    }
+                }
+                self.home_cards.push((usize::MAX, code, name.to_string()));
+            }
+        }
+        if let Some(code) = open {
+            self.history_act(code);
+        }
 
         if let Some((ri, ci, fly)) = hit {
             if let Some((tid, rect, rad)) = fly
@@ -2794,8 +2836,26 @@ impl App {
         (rows, shown)
     }
 
+    /// The right button's menu for a song that is not a row of the open list.
+    fn song_menu(&mut self, t: Track) {
+        self.menu = Some((self.mouse, usize::MAX));
+        self.loose = Some(t);
+    }
+
+    /// The row a menu's action works on; a song from elsewhere joins the end of the list.
+    fn menu_row(&mut self, row: usize) -> Option<usize> {
+        if row != usize::MAX {
+            return Some(row);
+        }
+        self.loose.take().map(|t| row_of(&mut self.tracks, t))
+    }
+
     /// Card `ci` of row `ri` was pressed (by the mouse or by a screen reader).
     fn home_click(&mut self, ri: usize, ci: usize) {
+        // The history's own buttons and rows.
+        if ri == usize::MAX {
+            return self.history_act(ci);
+        }
         if self.first_run() {
             return self.welcome_pick(ci);
         }
@@ -4382,7 +4442,9 @@ impl ApplicationHandler<UserEvent> for App {
             // Right-click on a song opens its context menu.
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
                 let k = look::scale(&g.window, &self.config);
-                self.menu = self.row_at(k).map(|row| (self.mouse, row));
+                let row = self.row_at(k);
+                self.right_click = row.is_none();
+                self.menu = row.map(|row| (self.mouse, row));
                 if let Some(g) = &self.gpu {
                     g.window.request_redraw();
                 }
@@ -5391,6 +5453,14 @@ fn plain_picture() -> image::RgbaImage {
 
 /// Replaces `tracks` with `list`, keeping the currently playing track (if any) in `tracks`
 /// and returning its index.
+/// Where `t` is in `tracks`; added at the end when it isn't there.
+fn row_of(tracks: &mut Vec<Track>, t: Track) -> usize {
+    tracks.iter().position(|x| x.video_id == t.video_id).unwrap_or_else(|| {
+        tracks.push(t);
+        tracks.len() - 1
+    })
+}
+
 fn keep_playing(tracks: &mut Vec<Track>, song: usize, list: Vec<Track>) -> usize {
     let now = tracks.get(song).cloned();
     *tracks = list;
@@ -5632,6 +5702,9 @@ fn main() {
         reset_asked: None,
         queue: Vec::new(),
         menu: None,
+        loose: None,
+        right_click: false,
+        history: None,
         kb_row: None,
         repeat: Repeat::All,
         shuffle: false,
@@ -6024,6 +6097,16 @@ mod tests {
         }
         let on_songs = build_a11y_tree(Page::Songs, Shelf::Recent, false, "", "", &[], false, None, &[], &[], &cards, &[], EXPRESSIVE, true);
         assert!(!on_songs.nodes.iter().any(|(id, _)| id.0 >= HOME_BASE), "the cards belong to the Home page only");
+    }
+
+    #[test]
+    fn a_song_from_a_card_joins_the_list_once() {
+        let song = |id: &str| rymplayer::api::Track { video_id: id.into(), title: id.into(), artist: String::new(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None };
+        let mut list = vec![song("a"), song("b")];
+        assert_eq!(super::row_of(&mut list, song("b")), 1);
+        assert_eq!(super::row_of(&mut list, song("c")), 2);
+        assert_eq!(super::row_of(&mut list, song("c")), 2);
+        assert_eq!(list.len(), 3);
     }
 
     #[test]
