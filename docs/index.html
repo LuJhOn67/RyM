@@ -93,14 +93,33 @@ h2.big{font-size:clamp(26px,3.6vw,48px);line-height:1.08;letter-spacing:-.04em;t
   -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;
   animation:beam 7s linear infinite}
 @keyframes beam{to{--ang:360deg}}
-.stage img{width:100%;height:auto;border-radius:9px;aspect-ratio:1280/819;background:var(--card);transition:opacity .25s}
-.stage-row{display:grid;grid-template-columns:220px 1fr;gap:24px}
-.themes{display:flex;flex-direction:column}
-.themes button{display:flex;align-items:center;gap:10px;text-align:left;padding:13px 0;border-top:1px solid var(--line);
-  text-transform:uppercase;font-size:12px;color:var(--muted)}
-.themes button i{width:10px;height:10px;background:var(--c);flex:none}
-.themes button[aria-pressed=true]{color:var(--text);border-color:var(--accent)}
-@media(max-width:860px){.stage-row{grid-template-columns:1fr}.themes{flex-direction:row;flex-wrap:wrap;gap:0 18px}}
+.stage img{width:100%;height:auto;border-radius:9px;aspect-ratio:1280/819;background:var(--card)}
+
+/* record shelf: the sleeve is the theme's screenshot, everything is sized from the deck's width */
+.deck{position:relative;width:min(100%,920px);margin:0 auto;aspect-ratio:1/.5}
+.deck .stage{position:absolute;left:0;top:2.5%;width:74%;z-index:2;background:#000;box-shadow:0 30px 60px -24px #000,0 0 80px -30px var(--accent)}
+.disc{position:absolute;left:52%;top:4%;width:44%;aspect-ratio:1;border-radius:50%;z-index:1;opacity:0;transform:translateX(-45%);transition:transform .22s,opacity .2s;filter:drop-shadow(0 16px 20px #000)}
+.landed .disc{opacity:1;transform:none;transition:transform .8s cubic-bezier(.2,.8,.2,1),opacity .1s}
+.disc span{position:absolute;inset:0;border-radius:50%;border:1px solid #333;animation:spin 1.8s linear infinite paused;
+  background:radial-gradient(circle,#000 0 1.6%,var(--accent) 2% 19%,transparent 19.5%),
+    conic-gradient(from 20deg,#fff0,#fff2 40deg,#fff0 80deg 180deg,#ffffff18 220deg,#fff0 260deg),
+    repeating-radial-gradient(circle,#0c0c0e 0 1.4px,#202025 1.9px,#0c0c0e 2.6px)}
+.playing .disc span{animation-play-state:running}
+@keyframes spin{to{transform:rotate(360deg)}}
+.arm{position:absolute;left:97%;top:8%;width:0;height:56%;z-index:3;transform-origin:0 0;transform:rotate(-8deg);transition:transform .9s cubic-bezier(.2,.8,.2,1)}
+.playing .arm{transform:rotate(27deg)}
+.arm::before{content:"";position:absolute;left:-11px;top:-11px;width:22px;height:22px;border-radius:50%;background:#ddd;box-shadow:inset 0 0 0 5px #777}
+.arm::after{content:"";position:absolute;left:-1.5px;top:0;width:3px;height:100%;background:#ccc;border-radius:2px}
+.arm i{position:absolute;left:-5px;bottom:-12px;width:10px;height:20px;background:#eee;border-radius:2px;transform:rotate(22deg)}
+.shelf{display:flex;justify-content:center;align-items:flex-end;gap:4px;height:232px;margin-top:20px;border-bottom:8px solid #1b1b1b}
+.shelf .lp{width:clamp(32px,6vw,54px);height:172px;padding:12px 0;background:var(--c);color:#000;border-radius:3px 3px 0 0;
+  writing-mode:vertical-rl;transform:translateY(var(--lift,0));transition:transform .35s cubic-bezier(.2,.8,.2,1),filter .35s;
+  text-transform:uppercase;font-weight:700;font-size:11px;white-space:nowrap;overflow:hidden;box-shadow:inset 1px 0 0 #ffffff80,inset -8px 0 10px -6px #000a}
+.shelf .lp:nth-child(3n+2){height:180px}.shelf .lp:nth-child(3n){height:166px}
+.shelf .lp:hover,.shelf .lp:focus-visible{--lift:-14px}
+.shelf .lp[aria-pressed=true]{--lift:-36px;filter:brightness(.85)}
+.play-row{display:flex;justify-content:center;margin-top:20px}
+.play-row button{min-width:190px}
 
 /* bento with cursor spotlight */
 .bento{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:12px}
@@ -237,13 +256,16 @@ dialog button{display:block;width:100%;padding:12px;text-transform:uppercase;fon
 
 <section id="themes">
   <div class="head">
-    <div><span class="tag">themes</span><h2 class="big">Eight moods.<br>One player.</h2></div>
-    <p>Pick one: this page changes color with it. In the app some of them move too, with rain on the window or ash in the air.</p>
+    <div><span class="tag">themes</span><h2 class="big">Pull a record.<br>Change the mood.</h2></div>
+    <p>Each record is one of RyM's eight themes, and the page takes its color. Press play for a small tune made in your browser.</p>
   </div>
-  <div class="stage-row">
-    <div class="themes" data-themes data-swatch></div>
+  <div class="deck" id="deck">
     <div class="stage"><img id="theme-img" src="screenshots/theme-oled-black.jpg" alt="RyM in the OLED Black theme" width="1280" height="819" loading="lazy"></div>
+    <div class="disc" aria-hidden="true"><span></span></div>
+    <div class="arm" aria-hidden="true"><i></i></div>
   </div>
+  <div class="shelf" data-themes data-shelf role="group" aria-label="Theme records"></div>
+  <div class="play-row"><button class="btn" id="play">&#9654; Play the record</button></div>
 </section>
 
 <section id="features">
@@ -390,20 +412,94 @@ function setTheme(i) {
   const [name, color, file] = THEMES[i];
   document.documentElement.style.setProperty('--accent', color);
   accentRGB = [1, 3, 5].map(k => parseInt(color.slice(k, k + 2), 16) / 255);
+  const changed = !$('#theme-img').src.endsWith(`theme-${file}.jpg`);
   $('#theme-img').src = `screenshots/theme-${file}.jpg`;
   $('#theme-img').alt = `RyM in the ${name} theme`;
   $$('[data-themes] button').forEach(b => b.setAttribute('aria-pressed', b.dataset.i == i));
+  if (changed) pull(i);
+  current = i;
   if (still) draw();
 }
 for (const box of $$('[data-themes]'))
   THEMES.forEach(([name, color], i) => {
     const b = document.createElement('button');
     b.dataset.i = i; b.setAttribute('aria-pressed', i === 0);
-    if ('swatch' in box.dataset) b.innerHTML = `<i style="--c:${color}"></i>`;
+    if ('shelf' in box.dataset) { b.className = 'lp'; b.style.setProperty('--c', color); }
     b.append(name);
     b.onclick = () => setTheme(i);
     box.append(b);
   });
+
+/* ---------- the record: the sleeve rises from its spine, the disc slides out ---------- */
+let current = 0, landing = 0, sound = null, audio;
+const deck = $('#deck');
+deck.classList.add('landed');
+function pull(i) {
+  stop();
+  clearTimeout(landing);
+  deck.classList.remove('landed');
+  const sleeve = $('#deck .stage'), spine = $(`.shelf [data-i="${i}"]`);
+  sleeve.getAnimations().forEach(a => a.cancel());
+  const a = spine.getBoundingClientRect(), b = sleeve.getBoundingClientRect();
+  const dx = a.left + a.width / 2 - b.left - b.width / 2, dy = a.top + a.height / 2 - b.top - b.height / 2;
+  sleeve.animate([
+    { transform: `translate(${dx}px,${dy}px) scale(${a.width / b.width},${a.height / b.height})`, filter: 'brightness(.7)' },
+    { transform: `translate(${dx * .4}px,${dy * .3}px) scale(.26,.86)`, offset: .5 },
+    { transform: 'none', filter: 'brightness(1)' }
+  ], { duration: still ? 0 : 820, easing: 'cubic-bezier(.3,.7,.2,1)' });
+  landing = setTimeout(() => deck.classList.add('landed'), still ? 0 : 820);
+}
+
+/* a pad and a plucked arpeggio, different for every record */
+function start() {
+  audio ??= new AudioContext();
+  audio.resume();
+  const t = audio.currentTime, master = audio.createGain(), pads = [];
+  master.gain.setValueAtTime(0, t);
+  master.gain.linearRampToValueAtTime(.4, t + 1.2);
+  master.connect(audio.destination);
+  const root = 174.6 * 2 ** (current * 5 % 12 / 12), semi = n => root * 2 ** (n / 12);
+  const tone = (type, freq, level) => {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = type; o.frequency.value = freq; g.gain.value = level; o.connect(g).connect(master);
+    return [o, g];
+  };
+  for (const n of [0, current % 2 ? 3 : 4, 7]) { const [o] = tone('triangle', semi(n), .03); o.start(); pads.push(o); }
+  const notes = [0, 7, 4, 12, 2, 9], beat = 30 / (72 + current * 5);
+  let at = t + .2, n = 0;
+  const schedule = () => {
+    for (; at < audio.currentTime + .4; at += beat) {
+      const [o, g] = tone('sine', semi(notes[(n++ * (current % 2 ? 5 : 1) + current) % 6] + 12), 0);
+      g.gain.setValueAtTime(0, at);
+      g.gain.linearRampToValueAtTime(.12, at + .012);
+      g.gain.exponentialRampToValueAtTime(.001, at + .7);
+      o.start(at); o.stop(at + .75);
+    }
+  };
+  schedule();
+  sound = { master, pads, timer: setInterval(schedule, 100) };
+}
+function stop() {
+  deck.classList.remove('playing');
+  $('#play').textContent = '\u25B6 Play the record';
+  if (!sound) return;
+  const { master, pads, timer } = sound, t = audio.currentTime;
+  sound = null;
+  clearInterval(timer);
+  master.gain.cancelScheduledValues(t);
+  master.gain.setValueAtTime(master.gain.value, t);
+  master.gain.linearRampToValueAtTime(0, t + .25);
+  pads.forEach(o => o.stop(t + .27));
+  setTimeout(() => master.disconnect(), 500);
+}
+$('#play').onclick = () => {
+  if (sound) return stop();
+  start();
+  deck.classList.add('playing');
+  $('#play').textContent = '\u25A0 Stop';
+};
+new IntersectionObserver(([e]) => { if (!e.isIntersecting) stop(); }, { rootMargin: '-80px 0px' }).observe($('#themes'));
+document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
 
 /* screenshot lightbox */
 const dlg = $('dialog');
