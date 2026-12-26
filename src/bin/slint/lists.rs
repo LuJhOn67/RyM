@@ -53,6 +53,20 @@ pub(super) fn track_of(st: &Shared, key: &str) -> Option<Track> {
     }
 }
 
+/// Looks up the links of songs likely to be pressed next, so pressing one doesn't wait for YouTube.
+pub(super) fn look_ahead<'a>(st: &Shared, songs: impl IntoIterator<Item = &'a Track>) {
+    let ids: Vec<String> = songs.into_iter().filter(|t| t.link.is_none()).take(4).map(|t| t.video_id.clone()).collect();
+    // A resting pointer asks again and again: the same songs are asked for once.
+    if ids.is_empty() || st.borrow().looked_ahead == ids {
+        return;
+    }
+    st.borrow_mut().looked_ahead.clone_from(&ids);
+    post(async move {
+        stream::look_ahead(ids).await;
+        Ev::Done
+    });
+}
+
 pub(super) fn play_key(st: &Shared, key: &str) {
     st.borrow_mut().peers.played_here();
     st.borrow_mut().user_pick = true;

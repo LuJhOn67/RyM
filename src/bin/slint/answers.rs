@@ -118,6 +118,7 @@ pub(super) fn handle(st: &Shared, ev: Ev) {
                         refresh_hearts(st);
                     }
                     rymplayer::page_cache::save_home(&fresh.home);
+                    look_ahead(st, &fresh.home);
                     st.borrow_mut().home_more = fresh.more;
                     show_home(st, fresh.home);
                 }
@@ -188,6 +189,7 @@ pub(super) fn handle(st: &Shared, ev: Ev) {
             with_app(st, |a| a.set_list_loading(false));
             match result {
                 Ok(tracks) => {
+                    look_ahead(st, &tracks);
                     st.borrow_mut().list = tracks;
                     show_songs(st, 'l');
                     mark_playing(st);
@@ -203,6 +205,7 @@ pub(super) fn handle(st: &Shared, ev: Ev) {
             match result {
                 Ok(p) => {
                     let more = p.more.is_some();
+                    look_ahead(st, &p.tracks);
                     {
                         let mut s = st.borrow_mut();
                         s.list = p.tracks;
@@ -239,6 +242,7 @@ pub(super) fn handle(st: &Shared, ev: Ev) {
             with_app(st, |a| a.set_searching(false));
             match result {
                 Ok(p) => {
+                    look_ahead(st, &p.tracks);
                     {
                         let mut s = st.borrow_mut();
                         s.results = p.tracks.into_iter().filter(|t| matches!(t.link, None | Some(Link::Playlist(_)))).collect();

@@ -445,6 +445,8 @@ export global App {
     callback repeat();
     callback go(int);
     callback play(string);
+    // The pointer rests on a song: its link is looked up, so a click starts it sooner.
+    callback rest(string);
     callback menu(string, string);
     callback move-queue(string, int);
     callback open-card(string);
@@ -896,6 +898,7 @@ component SongRow inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { App.play(root.song.key); }
     }
+    Timer { interval: 250ms; running: area.has-hover; triggered => { App.rest(root.song.key); } }
     KeyFocus { radius: root.border-radius; activate => { App.play(root.song.key); } }
     ContextMenuArea {
         Menu {
@@ -1074,6 +1077,7 @@ component CardItem inherits VerticalLayout {
             mouse-cursor: pointer;
             clicked => { App.open-card(root.card.key); }
         }
+        Timer { interval: 250ms; running: area.has-hover; triggered => { App.rest(root.card.key); } }
         KeyFocus { radius: (6px * Ui.k) * Theme.round; activate => { App.open-card(root.card.key); } }
         ContextMenuArea {
             Menu {

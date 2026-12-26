@@ -199,6 +199,8 @@ struct App {
     page_title: String,
     tracks: Vec<Track>,
     track_state: TableState,
+    /// The selected song, since when, and whether its link was looked up.
+    rest: (Option<String>, Instant, bool),
 
     /// What plays: the songs, the playing one, and the ones added to play after it.
     pub q: rymplayer::queue::Queue,
@@ -316,6 +318,7 @@ impl App {
             page_title: tr("Search").into(),
             tracks: Vec::new(),
             track_state: TableState::default(),
+            rest: (None, Instant::now(), false),
             q: Default::default(),
             removed: Vec::new(),
             search_sc: false,
@@ -2260,6 +2263,16 @@ impl App {
             rymplayer::memory::trim_if_over_limit();
         }
         self.load_more_near_the_end();
+        // The selection resting on a song looks its link up, so Enter starts it sooner.
+        let picked = self.track_state.selected().and_then(|i| self.tracks.get(i)).filter(|t| t.link.is_none()).map(|t| &t.video_id);
+        if picked != self.rest.0.as_ref() {
+            self.rest = (picked.cloned(), Instant::now(), false);
+        } else if !self.rest.2 && self.rest.1.elapsed() > Duration::from_millis(300) {
+            self.rest.2 = true;
+            if let Some(id) = self.rest.0.clone() {
+                tokio::spawn(stream::look_ahead(vec![id]));
+            }
+        }
         // What plays and where, kept every 3 seconds (a crash loses at most that much).
         if self.session_checked.elapsed() > Duration::from_secs(3) {
             self.session_checked = Instant::now();

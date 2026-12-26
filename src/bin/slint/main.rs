@@ -242,6 +242,8 @@ struct State {
     radio_pending: bool,
     /// The next song was picked by hand (RaM points: its minus points go).
     user_pick: bool,
+    /// The songs whose links were last looked up ahead of a press.
+    looked_ahead: Vec<String>,
     /// Liquid Aurora: the loudest bass lately (the pulse is against it).
     bass_peak: f32,
     /// The phone of this account heard last (its address, port and the account's key): Mix Tastes.
@@ -951,6 +953,7 @@ fn build(ui: &AppWindow, config: Config) -> Shared {
         resume_at: None,
         radio_pending: false,
         user_pick: false,
+        looked_ahead: Vec::new(),
         bass_peak: 0.05,
         reset_asked: None,
         last_phone: None,
@@ -1295,6 +1298,14 @@ fn wire(ui: &AppWindow, st: &Shared) {
     }
     {
         let st = st.clone();
+        app.on_rest(move |key| {
+            if let Some(t) = track_of(&st, &key) {
+                look_ahead(&st, [&t]);
+            }
+        });
+    }
+    {
+        let st = st.clone();
         app.on_open_card(move |key| open_card(&st, &key));
     }
     {
@@ -1574,7 +1585,15 @@ fn on_key(st: &Shared, text: &str, ctrl: bool, alt: bool, shift: bool) -> bool {
         let page = s.ui.upgrade().map_or(0, |ui| ui.global::<App>().get_page());
         (rymplayer::shortcuts::action_for(&s.config.shortcuts, &combo), page)
     };
-    let Some(action) = action else { return false };
+    let Some(action) = action else {
+        // F5 reads the home page and the liked songs again, unless it was bound to something.
+        if combo != "f5" {
+            return false;
+        }
+        refresh_home(st);
+        go(st, 3);
+        return true;
+    };
     // A plain key types in the search page's box.
     if page == 1 && rymplayer::shortcuts::types(&combo) {
         return false;
