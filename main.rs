@@ -2265,7 +2265,15 @@ impl App {
         ui.fade = (1.0 - self.page_in.x * 0.6).clamp(0.0, 1.0);
         ui.clip = Some(self.page_rect);
         if self.roles().is_some() && !matches!(self.page, Page::Playing | Page::Home) {
-            ui.text(fonts, self.page.label(self.config.arabic), 48.0 * k, 26.0 * k, 40.0, [1.0; 4], page_w - 96.0 * k);
+            if self.page != Page::Songs || self.view_title.is_none() {
+                ui.text(fonts, self.page.label(self.config.arabic), 48.0 * k, 26.0 * k, 40.0, [1.0; 4], page_w - 96.0 * k);
+            }
+            // Settings and the queue scroll under the title: cut them off below it.
+            if matches!(self.page, Page::Settings | Page::Queue) {
+                let [x, y, w, h] = self.page_rect;
+                let below = self.content_off[1] + 80.0 * k;
+                ui.clip = Some([x, below, w, y + h - below]);
+            }
         }
         let show_expanded = self.pill_mode() && (self.now_expanded || self.expand_anim.x > 0.02);
         if show_expanded {
@@ -2660,7 +2668,7 @@ impl App {
                 ui.text(fonts, &total, px, py + 76.0 * k, 14.0, dim, 200.0 * k);
                 // The seven days as slim vertical bars, the last one (today) in the main colour.
                 let bars = home::week_bars(&week);
-                let area = [wcard[0] + 230.0 * k, wcard[1] + 24.0 * k, (wcard_w - 254.0 * k).max(70.0 * k), 112.0 * k];
+                let area = [wcard[0] + 230.0 * k, wcard[1] + 20.0 * k, (wcard_w - 254.0 * k).max(70.0 * k), 100.0 * k];
                 let bw = ((area[2] / 7.0) - 10.0 * k).clamp(6.0 * k, 20.0 * k);
                 let step = (bw + 14.0 * k).min(area[2] / 7.0);
                 let chart_w = step * 6.0 + bw;
@@ -2672,6 +2680,9 @@ impl App {
                     let bh = (area[3] * b).clamp(8.0 * k, area[3]);
                     let (col, a) = if i + 1 == bars.len() { (r.primary, 1.0) } else { (r.secondary_container, ba) };
                     ui.rect([bx, area[1] + area[3] - bh, bw, bh], bw / 2.0, rgba(col, a));
+                    let day = history::day_name(&week[i].0, ar);
+                    let w = ui.measure(fonts, day, 10.5)[0];
+                    ui.text(fonts, day, bx + (bw - w) / 2.0, area[1] + area[3] + 6.0 * k, 10.5, rgba(r.on_surface_variant, 1.0), step);
                 }
             }
             let on = r.on_secondary_container;
@@ -2901,7 +2912,7 @@ impl App {
         let base_x = if grid { gx0 } else { 48.0 * k };
         let mut x = base_x;
         let ar = self.config.arabic;
-        let search_w = if grid { (self.page_rect[2] - 2.0 * gx0).min(544.0 * k) } else { 544.0 * k };
+        let search_w = if grid { (self.page_rect[2] - 2.0 * gx0).min(544.0 * k) } else { list_width(self.style == EXPRESSIVE, self.page_rect[2], k) };
         if self.pill_mode() && ui.field(fonts, SEARCH, [x, 12.0 * k, search_w, 34.0 * k], &mut self.query, if ar { "ابحث بيوتيوب ميوزك…" } else { "Search YouTube Music…" }) {
             self.page = Page::Songs;
             self.search();
@@ -2944,7 +2955,11 @@ impl App {
                 "Grid ⊞"
             };
             let tw = ui.measure(fonts, toggle_lbl, 14.0)[0] + 22.0 * k;
-            let tr = [x, 62.0 * k, tw, 32.0 * k];
+            let tr = if self.style == EXPRESSIVE && self.view_title.is_none() {
+                [self.page_rect[2] - 48.0 * k - tw, 34.0 * k, tw, 32.0 * k]
+            } else {
+                [x, 62.0 * k, tw, 32.0 * k]
+            };
             ui.chosen(tr, self.round(tr[3]), self.picked(0.14));
             if ui.button(fonts, tr, toggle_lbl) {
                 self.grid_view = !self.grid_view;
@@ -2969,13 +2984,13 @@ impl App {
                 if top > sh {
                     break;
                 }
-                let r = [48.0 * k, top + 2.0 * k, 544.0 * k, row - 4.0 * k];
+                let r = [48.0 * k, top + 2.0 * k, list_width(self.style == EXPRESSIVE, self.page_rect[2], k), row - 4.0 * k];
                 ui.claim(r);
                 if ui.hovered(r) {
                     ui.rect(r, 12.0 * k, [1.0, 1.0, 1.0, 0.07]);
                 }
                 let th = ui.measure(fonts, &p.title, 22.0)[1];
-                ui.text(fonts, &p.title, 64.0 * k, top + (row - th) / 2.0, 22.0, [1.0; 4], 520.0 * k);
+                ui.text(fonts, &p.title, 64.0 * k, top + (row - th) / 2.0, 22.0, [1.0; 4], r[2] - 24.0 * k);
                 if ui.hovered(r) && ui.pressed && ui.mouse[1] >= top_y {
                     open = Some(p.id.clone());
                 }
@@ -3074,7 +3089,7 @@ impl App {
             }
             let e = entrance(self.list_in, i - first);
             (ui.shift[1], ui.fade) = (base_y + (1.0 - e) * 26.0 * k, base_fade * e);
-            let r = [48.0 * k, top + 2.0 * k, 544.0 * k, row - 4.0 * k];
+            let r = [48.0 * k, top + 2.0 * k, list_width(self.style == EXPRESSIVE, self.page_rect[2], k), row - 4.0 * k];
             if i == self.song && !self.tracks.is_empty() {
                 ui.chosen(r, self.round(r[3]), self.picked(0.14));
             } else if hover == Some(i) {
@@ -3095,7 +3110,7 @@ impl App {
                 tx = 112.0 * k;
             }
             let th = ui.measure(fonts, name, 22.0)[1];
-            ui.text(fonts, name, tx, top + (row - th) / 2.0, 22.0, [1.0; 4], 520.0 * k - (tx - 64.0 * k));
+            ui.text(fonts, name, tx, top + (row - th) / 2.0, 22.0, [1.0; 4], r[0] + r[2] - 8.0 * k - tx);
             if let Some(n) = self.queue.iter().position(|&q| q == i) {
                 let tag = format!("{}", n + 1);
                 ui.rect([r[0] + r[2] - 40.0 * k, top + 14.0 * k, 28.0 * k, 24.0 * k], 12.0 * k, [1.0, 1.0, 1.0, 0.25]);
@@ -3284,13 +3299,19 @@ impl App {
         let side = [gap, gap + top, side_w - gap, sh - bar_h - 3.0 * gap - top];
         ui.rect(side, 28.0 * k, rgba(r.surface_container, self.panel_alpha()));
         ui.claim(side);
-        let (px, pw, ph) = (side[0] + 12.0 * k, side[2] - 24.0 * k, 44.0 * k);
+        let (px, pw) = (side[0] + 12.0 * k, side[2] - 24.0 * k);
         let mut y = side[1] + 20.0 * k;
         // The title bar says RyM already, except in full screen.
         if top == 0.0 {
             ui.text(fonts, "RyM", side[0] + 24.0 * k, y, 26.0, rgba(r.primary, 1.0), f32::MAX);
             y += 54.0 * k;
         }
+        // The rows end above the search box, whatever the window's height.
+        let list_end = side[1] + side[3] - 102.0 * k;
+        let rows = Page::pages(self.style).len() + Shelf::ALL.len();
+        let step = side_step(list_end - y - 40.0 * k, rows, k);
+        let ph = step - 4.0 * k;
+        ui.clip = Some([side[0], side[1], side[2], list_end - side[1]]);
         let pill = |ui: &mut ui::Ui, fonts: &mut FontSystem, y: f32, icon: &'static str, label: &str, on: bool| {
             let p = [px, y, pw, ph];
             if on {
@@ -3302,6 +3323,7 @@ impl App {
             let ink = rgba(if on { r.on_secondary_container } else { r.on_surface_variant }, 1.0);
             ui.icon(icon, [px + 16.0 * k, y + (ph - 22.0 * k) / 2.0, 22.0 * k, 22.0 * k], ink);
             ui.text(fonts, label, px + 52.0 * k, y + (ph - th) / 2.0, 16.0, ink, pw - 72.0 * k);
+            ui.claim(p);
             ui.hovered(p) && ui.pressed
         };
         let ar = self.config.arabic;
@@ -3309,18 +3331,19 @@ impl App {
             if pill(ui, fonts, y, page.icon(), page.label(ar), self.page == page) && self.page != page {
                 *go = Some(page);
             }
-            y += ph + 4.0 * k;
+            y += step;
         }
-        y += 16.0 * k;
+        y += 10.0 * k;
         ui.text(fonts, if ar { "المكتبة" } else { "Library" }, px + 20.0 * k, y, 14.0, rgba(r.on_surface_variant, 0.8), f32::MAX);
-        y += 30.0 * k;
+        y += 26.0 * k;
         for s in Shelf::ALL {
             if pill(ui, fonts, y, s.icon(), s.label(ar), self.page == Page::Songs && self.shelf == s) {
                 *go = (self.page != Page::Songs).then_some(Page::Songs);
                 *shelf = Some(s);
             }
-            y += ph + 4.0 * k;
+            y += step;
         }
+        ui.clip = None;
         // Search and volume at the foot of the list.
         let foot = side[1] + side[3] - 16.0 * k;
         let entered = ui.field(fonts, SEARCH, [px, foot - 78.0 * k, pw, 34.0 * k], &mut self.query, if ar { "ابحث…" } else { "Search…" });
@@ -3393,6 +3416,11 @@ impl App {
         let lw = (560.0 * k).min(sw - 2.0 * tw - 4.0 * gap);
         let line = [cx - lw / 2.0, bar[1] + bar_h - 14.0 * k, lw, 4.0 * k];
         let hit = [line[0] - 6.0 * k, line[1] - 8.0 * k, line[2] + 12.0 * k, 20.0 * k];
+        let dim = rgba(r.on_surface_variant, 1.0);
+        let elapsed = rymplayer::fmt_time(self.at);
+        let w = ui.measure(fonts, &elapsed, 11.0)[0];
+        ui.text(fonts, &elapsed, line[0] - w - 10.0 * k, line[1] - 6.0 * k, 11.0, dim, w + 2.0 * k);
+        ui.text(fonts, &rymplayer::fmt_time(self.length()), line[0] + line[2] + 10.0 * k, line[1] - 6.0 * k, 11.0, dim, 60.0 * k);
         let mut done = (self.at / self.length()).clamp(0.0, 1.0);
         if ui.drag_bar(SEEK_BAR, hit, line[0], line[2], &mut done) {
             self.seek_to(done);
@@ -3570,7 +3598,8 @@ impl App {
             return (idx < count).then_some(idx);
         }
         let row = ((my - LIST_TOP * k + self.scroll) / (52.0 * k)).floor();
-        (mx >= 48.0 * k && mx <= (48.0 + 544.0) * k && row >= 0.0 && (row as usize) < count).then_some(row as usize)
+        let right = 48.0 * k + list_width(self.style == EXPRESSIVE, self.page_rect[2], k);
+        (mx >= 48.0 * k && mx <= right && row >= 0.0 && (row as usize) < count).then_some(row as usize)
     }
 
     /// The queue, the song and where it was, as RyM keeps them (its Session): picked up next time.
@@ -5465,6 +5494,16 @@ fn plain_picture() -> image::RgbaImage {
 
 /// Replaces `tracks` with `list`, keeping the currently playing track (if any) in `tracks`
 /// and returning its index.
+/// How wide a row of the song list is: Expressive's page is one panel, so its rows fill it.
+fn list_width(expressive: bool, page_w: f32, k: f32) -> f32 {
+    if expressive { (page_w - 96.0 * k).max(280.0 * k) } else { 544.0 * k }
+}
+
+/// The height of one row of Expressive's side list: `rows` of them share `room`.
+fn side_step(room: f32, rows: usize, k: f32) -> f32 {
+    (room / rows.max(1) as f32).clamp(30.0 * k, 48.0 * k)
+}
+
 fn hwnd_of(window: &Window) -> Option<isize> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match window.window_handle().map(|h| h.as_raw()) {
@@ -6127,6 +6166,23 @@ mod tests {
         }
         let on_songs = build_a11y_tree(Page::Songs, Shelf::Recent, false, "", "", &[], false, None, &[], &[], &cards, &[], EXPRESSIVE, true);
         assert!(!on_songs.nodes.iter().any(|(id, _)| id.0 >= HOME_BASE), "the cards belong to the Home page only");
+    }
+
+    #[test]
+    fn expressive_rows_fill_the_page() {
+        use super::list_width;
+        assert_eq!(list_width(true, 800.0, 1.0), 704.0, "48 of margin on each side");
+        assert_eq!(list_width(false, 800.0, 1.0), 544.0, "the glass keeps its column");
+        assert_eq!(list_width(true, 100.0, 1.0), 280.0, "still pressable in a sliver");
+    }
+
+    #[test]
+    fn the_side_list_shrinks_to_fit_above_the_search() {
+        use super::side_step;
+        assert_eq!(side_step(900.0, 11, 1.0), 48.0, "roomy: as designed");
+        let step = side_step(400.0, 11, 1.0);
+        assert!(step * 11.0 <= 400.0 && step >= 30.0, "{step}");
+        assert_eq!(side_step(100.0, 11, 1.0), 30.0, "never too thin to press: the rest is clipped");
     }
 
     #[test]

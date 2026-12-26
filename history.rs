@@ -81,12 +81,44 @@ fn ranked(list: impl Iterator<Item = (String, u64)>) -> Vec<(String, u64)> {
     out
 }
 
-/// `month` ("2026-12"), or with None the seven days ending at `now`.
+/// The seven days ending at `now`, oldest first, with the milliseconds listened in each.
+pub(super) fn week_days(data: &Path, now: u64) -> Vec<(String, u64)> {
+    let stats = stats(data);
+    (0..7u64).rev().map(|back| day_of(now.saturating_sub(back * 86_400))).map(|d| (d.clone(), stats["days"][d.as_str()].as_u64().unwrap_or(0))).collect()
+}
+
+/// 0 for Sunday, of a date like "2026-12-26" (Sakamoto's way).
+pub(super) fn weekday(date: &str) -> usize {
+    let mut part = date.split('-').map(|p| p.parse::<usize>().unwrap_or(1));
+    let (mut year, month, day) = (part.next().unwrap_or(2000), part.next().unwrap_or(1).clamp(1, 12), part.next().unwrap_or(1));
+    if month < 3 {
+        year -= 1;
+    }
+    (year + year / 4 - year / 100 + year / 400 + [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4][month - 1] + day) % 7
+}
+
+pub(super) fn day_name(date: &str, ar: bool) -> &'static str {
+    let names = if ar { ["أحد", "اثنين", "ثلاثاء", "أربعاء", "خميس", "جمعة", "سبت"] } else { ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] };
+    names[weekday(date)]
+}
+
+/// `month` ("2026-12") or one day ("2026-12-26"), or with None the seven days ending at `now`.
 pub(super) fn period(data: &Path, month: Option<&str>, now: u64, recent: &[Played]) -> Period {
+    let one_day = month.filter(|m| m.len() == 10);
+    let month = month.filter(|m| m.len() != 10);
+    if let Some(day) = one_day {
+        return between(data, day.to_string(), day.to_string(), None, recent);
+    }
     let (first, last) = match month {
         Some(m) => (format!("{m}-01"), format!("{m}-31")),
         None => (day_of(now.saturating_sub(6 * 86_400)), day_of(now)),
     };
+    between(data, first, last, month, recent)
+}
+
+/// From the day `first` to the day `last`; `month` when that is a whole month, which RyM has
+/// its own numbers for.
+fn between(data: &Path, first: String, last: String, month: Option<&str>, recent: &[Played]) -> Period {
     let within = |day: &str| day >= first.as_str() && day <= last.as_str();
     let mut counts: BTreeMap<String, (Track, u32)> = BTreeMap::new();
     for name in months(data).into_iter().filter(|m| m.as_str() >= &first[..7] && m.as_str() <= &last[..7]) {
@@ -123,6 +155,9 @@ pub(super) struct Open {
     months: Vec<String>,
     /// 0: this week; else `months[at - 1]`.
     at: usize,
+    /// The week's days with their time, and the one looked at alone.
+    week: Vec<(String, u64)>,
+    day: Option<usize>,
     period: Period,
 }
 
@@ -130,7 +165,9 @@ pub(super) struct Open {
 const BACK: usize = 0;
 pub(super) const WEEK_CARD: usize = 1;
 pub(super) const YEAR_CARD: usize = 2;
+const PLAY_ALL: usize = 3;
 const PERIOD: usize = 100;
+const DAY: usize = 500;
 const SONG: usize = 1000;
 const ARTIST: usize = 2000;
 
@@ -141,14 +178,18 @@ fn span(ms: u64, ar: bool) -> String {
 }
 
 impl App {
-    fn show_history(&mut self, at: usize) {
+    fn show_history(&mut self, at: usize, day: Option<usize>) {
         let data = rymplayer::data_dir();
         // The minute not yet written counts too.
         rymplayer::stats::flush();
         let months = months(&data);
         let at = at.min(months.len());
-        let period = period(&data, at.checked_sub(1).map(|i| months[i].as_str()), rymplayer::updates::now(), &rymplayer::recent::load());
-        self.history = Some(Open { months, at, period });
+        let now = rymplayer::updates::now();
+        let week = week_days(&data, now);
+        let day = day.filter(|&d| at == 0 && d < week.len());
+        let when = day.map(|d| week[d].0.as_str()).or_else(|| at.checked_sub(1).map(|i| months[i].as_str()));
+        let period = period(&data, when, now, &rymplayer::recent::load());
+        self.history = Some(Open { months, at, week, day, period });
         (self.home_scroll, self.home_scroll_to) = (0.0, 0.0);
     }
 
@@ -158,9 +199,23 @@ impl App {
                 self.history = None;
                 (self.home_scroll, self.home_scroll_to) = (0.0, 0.0);
             }
-            WEEK_CARD => self.show_history(0),
-            YEAR_CARD => self.show_history(1),
-            PERIOD..SONG => self.show_history(act - PERIOD),
+            WEEK_CARD => self.show_history(0, None),
+            YEAR_CARD => self.show_history(1, None),
+            PLAY_ALL => {
+                if let Some(h) = &self.history
+                    && !h.period.songs.is_empty()
+                {
+                    let songs = h.period.songs.iter().map(|s| s.0.clone()).collect();
+                    self.play_from(songs, 0);
+                }
+            }
+            // The same day again goes back to the whole week.
+            DAY..SONG => {
+                let day = act - DAY;
+                let was = self.history.as_ref().and_then(|h| h.day);
+                self.show_history(0, (was != Some(day)).then_some(day));
+            }
+            PERIOD..DAY => self.show_history(act - PERIOD, None),
             SONG..ARTIST => {
                 if let Some(h) = &self.history {
                     let songs = h.period.songs.iter().map(|s| s.0.clone()).collect();
@@ -218,6 +273,34 @@ impl App {
         }
         y += 50.0 * k;
 
+        // The week, day by day: press one to see it alone.
+        if h.at == 0 {
+            let step = (cw / 7.0).min(92.0 * k);
+            let bars = super::home::week_bars(&h.week);
+            for (i, ((date, ms), part)) in h.week.iter().zip(bars).enumerate() {
+                let r = [m + i as f32 * step, y, step - 8.0 * k, 112.0 * k];
+                ui.claim(r);
+                let chosen = h.day == Some(i);
+                if chosen || ui.hovered(r) {
+                    ui.rect(r, 10.0 * k, [1.0, 1.0, 1.0, if chosen { 0.2 } else { 0.1 }]);
+                }
+                let tall = 56.0 * k * part;
+                let bar_w = 18.0 * k;
+                ui.rect([r[0] + (r[2] - bar_w) / 2.0, y + 8.0 * k + 56.0 * k - tall, bar_w, tall], 6.0 * k, [1.0, 1.0, 1.0, if chosen { 0.95 } else { 0.5 }]);
+                let name = if i + 1 == h.week.len() { if ar { "اليوم" } else { "Today" } } else { day_name(date, ar) };
+                let time = span(*ms, ar);
+                for (text, top, size, colour) in [(name, 70.0, 13.0, ink), (time.as_str(), 90.0, 11.0, dim)] {
+                    let w = ui.measure(fonts, text, size)[0];
+                    ui.text(fonts, text, r[0] + (r[2] - w) / 2.0, y + top * k, size, colour, r[2]);
+                }
+                if ui.hovered(r) && ui.pressed {
+                    act = Some(DAY + i);
+                }
+                self.home_cards.push((usize::MAX, DAY + i, format!("{name} · {time}")));
+            }
+            y += 128.0 * k;
+        }
+
         ui.text(fonts, &span(h.period.ms, ar), m, y, 34.0, ink, cw);
         y += 46.0 * k;
         let (n, plays) = (h.period.songs.len(), h.period.plays);
@@ -235,7 +318,16 @@ impl App {
         let left = if wide { (cw * 0.64).floor() } else { cw };
         let row = 46.0 * k;
         let top = y;
-        ui.text(fonts, if ar { "الأكثر تكراراً" } else { "Most repeated" }, m, y, 18.0, ink, left);
+        let title = if ar { "الأكثر تكراراً" } else { "Most repeated" };
+        ui.text(fonts, title, m, y, 18.0, ink, left);
+        if !h.period.songs.is_empty() {
+            let all = if ar { "تشغيل الكل" } else { "Play all" };
+            let w = ui.measure(fonts, all, 15.0)[0] + 28.0 * k;
+            if ui.button(fonts, [m + left - w, y - 4.0 * k, w, 30.0 * k], all) {
+                act = Some(PLAY_ALL);
+            }
+            self.home_cards.push((usize::MAX, PLAY_ALL, all.to_string()));
+        }
         y += 32.0 * k;
         if h.period.songs.is_empty() {
             ui.text(fonts, if ar { "ماكو شي محفوظ لهالفترة" } else { "Nothing is kept for this time" }, m, y, 14.0, dim, left);
@@ -358,6 +450,28 @@ mod tests {
         let got: Vec<(&str, u32)> = got.songs.iter().map(|(t, n)| (t.video_id.as_str(), *n)).collect();
         assert_eq!(got, [("counted", 1), ("old", 0)]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn one_day_of_the_week_holds_only_its_own() {
+        let dir = folder("day");
+        for at in [NOW, NOW - DAY, NOW - DAY] {
+            played(&dir, &song(if at == NOW { "today" } else { "before" }, "Adele"), at);
+        }
+        std::fs::write(dir.join("stats.json"), r#"{"total_ms":1,"months":{},"days":{"2026-12-15":1500,"2026-12-14":500}}"#).unwrap();
+        let day = period(&dir, Some("2026-12-14"), NOW, &[]);
+        assert_eq!((day.songs.len(), day.plays, day.ms, day.timed), (1, 2, 500, false));
+        let week = week_days(&dir, NOW);
+        assert_eq!(week.len(), 7);
+        assert_eq!(week[5], ("2026-12-14".to_string(), 500));
+        assert_eq!(week[6], ("2026-12-15".to_string(), 1500));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_date_knows_its_weekday() {
+        // Sunday is 0; across a new year and a leap day.
+        assert_eq!(["2026-12-27", "2026-12-26", "2027-01-01", "2024-02-29"].map(weekday), [0, 6, 5, 4]);
     }
 
     #[test]
