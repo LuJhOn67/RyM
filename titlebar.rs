@@ -1,5 +1,5 @@
 //! The window's own title bar, drawn on the glass so the whole window is see-through: the icon
-//! and the name on the left, minimize, maximize and close on the right. Windows' bar is off, so
+//! and the name on the left, refresh, minimize, maximize and close on the right. Windows' bar is off, so
 //! moving and resizing are asked of it from here.
 
 use super::*;
@@ -8,7 +8,7 @@ use winit::window::{CursorIcon, ResizeDirection, Window};
 /// The strip at the top, in logical pixels: what isn't a button there moves the window. The
 /// liquid glass capsules start right under it.
 const BAR_H: f32 = 26.0;
-/// One of the three buttons.
+/// One of the four buttons.
 const BTN_W: f32 = 44.0;
 /// How close to a side of the window resizes it.
 const EDGE: f32 = 6.0;
@@ -121,25 +121,28 @@ impl App {
         ui.thumb([12.0 * k, (h - side) / 2.0, side, side], 4.0 * k, icon);
         let title = self.title_text();
         let th = ui.measure(fonts, &title, 13.0)[1];
-        ui.text(fonts, &title, 36.0 * k, (h - th) / 2.0, 13.0, [1.0, 1.0, 1.0, 0.85], (sw - 3.0 * BTN_W * k - 58.0 * k).max(0.0));
+        ui.text(fonts, &title, 36.0 * k, (h - th) / 2.0, 13.0, [1.0, 1.0, 1.0, 0.85], (sw - 4.0 * BTN_W * k - 58.0 * k).max(0.0));
         let maximized = window.is_maximized();
-        for (i, icon) in [MINIMIZE, if maximized { RESTORE } else { MAXIMIZE }, CLOSE].into_iter().enumerate() {
+        for (i, icon) in [icons::REFRESH, MINIMIZE, if maximized { RESTORE } else { MAXIMIZE }, CLOSE].into_iter().enumerate() {
             // In from the right: the window's corner is round.
-            let r = [sw - 10.0 * k - (3 - i) as f32 * BTN_W * k, 0.0, BTN_W * k, h];
+            let r = [sw - 10.0 * k - (4 - i) as f32 * BTN_W * k, 0.0, BTN_W * k, h];
             ui.claim(r);
             // The last position stays after the pointer leaves, and close would stay red.
             let hot = self.cursor_in && ui.hovered(r);
             if hot {
-                ui.rect([r[0], 3.0 * k, r[2], h - 6.0 * k], 6.0 * k, if i == 2 { [0.86, 0.15, 0.18, 0.95] } else { [1.0, 1.0, 1.0, 0.14] });
+                ui.rect([r[0], 3.0 * k, r[2], h - 6.0 * k], 6.0 * k, if i == 3 { [0.86, 0.15, 0.18, 0.95] } else { [1.0, 1.0, 1.0, 0.14] });
             }
             let s = 14.0 * k;
             ui.icon(icon, [r[0] + (r[2] - s) / 2.0, r[1] + (r[3] - s) / 2.0, s, s], [1.0, 1.0, 1.0, if hot { 1.0 } else { 0.82 }]);
             // On the press, like the rest of the app: a resize ends with a release that could land here.
             if hot && ui.pressed {
-                super::let_animate(&window);
+                if i > 0 {
+                    super::let_animate(&window);
+                }
                 match i {
-                    0 => window.set_minimized(true),
-                    1 => window.set_maximized(!maximized),
+                    0 => self.refresh(),
+                    1 => window.set_minimized(true),
+                    2 => window.set_maximized(!maximized),
                     _ => self.close_requested(),
                 }
             }

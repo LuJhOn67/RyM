@@ -296,6 +296,8 @@ struct App {
     /// Waiting for the song to open.
     loading: bool,
     shelf: Shelf,
+    /// The next list is the same one read again: the queue and the scroll stay.
+    refreshing: bool,
     /// "قوائمي" shows these until one is opened.
     playlists: Vec<rymplayer::api::Playlist>,
     /// One screen refresh: Mailbox doesn't wait for the screen, so draws are spaced by hand.
@@ -797,6 +799,7 @@ mod icons {
     icon!(SHUFFLE, "shuffle-linear.svg");
     icon!(LYRICS, "text-square-bold.svg");
     icon!(MORE, "menu-dots-bold.svg");
+    icon!(REFRESH, "refresh-linear.svg");
     icon!(USER, "user.svg");
     icon!(VOLUME, "volume-loud-bold.svg");
     icon!(MUTE, "volume-cross-bold.svg");
@@ -1738,6 +1741,11 @@ impl App {
             self.toggle_fullscreen();
             return;
         }
+        // F5, unless the user gave it to something else.
+        if matches!(&key.logical_key, Key::Named(NamedKey::F5)) && !self.config.shortcuts.values().any(|c| c == "f5") {
+            self.refresh();
+            return;
+        }
         let is_shot = matches!(&key.logical_key, Key::Named(NamedKey::F12))
             || (ctrl && shift && matches!(&key.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("s")));
         if is_shot {
@@ -2075,8 +2083,22 @@ impl App {
         self.ask(async { Got::Home(tokio::task::spawn_blocking(home::load).await.unwrap_or_default()) });
     }
 
+    /// F5 and the title bar's button: what comes from outside is read again.
+    fn refresh(&mut self) {
+        self.for_you_at = None;
+        self.request_home();
+        self.request_feed();
+        // An artist's, a radio's or a playlist's page stays: reading the shelf would leave it.
+        if self.view_title.is_none() {
+            self.open_shelf(self.shelf);
+            self.refreshing = true;
+        }
+        self.toast(self.tr("جاي يحدّث…", "Refreshing…").to_string());
+    }
+
     /// Fills the songs list from `shelf`.
     fn open_shelf(&mut self, shelf: Shelf) {
+        self.refreshing = false;
         self.shelf = shelf;
         self.view_title = None;
         self.playlists.clear();
@@ -5018,11 +5040,15 @@ impl App {
                         self.learn_kinds(&list);
                     }
                     // The song playing keeps playing, and stays in the list.
-                    self.queue.clear();
-                    self.reset_scroll();
+                    let again = std::mem::take(&mut self.refreshing);
+                    let queued: Vec<Track> = if again { self.queue.iter().filter_map(|&i| self.tracks.get(i).cloned()).collect() } else { Vec::new() };
+                    if !again {
+                        self.reset_scroll();
+                    }
                     self.kb_row = None;
                     self.look_ahead(list.iter().take(4).map(|t| t.video_id.clone()).collect());
                     self.song = keep_playing(&mut self.tracks, self.song, list);
+                    self.queue = keep_queue(&mut self.tracks, queued);
                     self.list_in = 0.0;
                 }
                 Got::Page(title, Ok(list)) if !list.is_empty() => {
@@ -5545,6 +5571,19 @@ fn keep_playing(tracks: &mut Vec<Track>, song: usize, list: Vec<Track>) -> usize
     }
 }
 
+/// Where the queued songs are in a list that was read again; one that left it goes to its end.
+fn keep_queue(tracks: &mut Vec<Track>, queued: Vec<Track>) -> Vec<usize> {
+    queued
+        .into_iter()
+        .map(|t| {
+            tracks.iter().position(|x| x.video_id == t.video_id).unwrap_or_else(|| {
+                tracks.push(t);
+                tracks.len() - 1
+            })
+        })
+        .collect()
+}
+
 /// `RYM_ENGINE_TRACE=1`: timings on stderr.
 fn trace(s: std::fmt::Arguments) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -5619,6 +5658,7 @@ fn main() {
         loading_since: Instant::now(),
         shelf: Shelf::Recent,
         playlists: Vec::new(),
+        refreshing: false,
         gpu: None,
         pattern_of: None,
         picture,
@@ -6035,6 +6075,16 @@ mod tests {
         let (cols_wide, cw_wide, _, _, x0) = super::grid_metrics(1600.0, 1.0);
         assert_eq!(cols_wide, 6);
         assert!(cw_wide >= 120.0 && x0 >= 48.0);
+    }
+
+    #[test]
+    fn queued_songs_stay_queued_when_their_list_is_read_again() {
+        let queued = vec![track("b"), track("gone")];
+        let mut tracks = vec![track("c"), track("b"), track("d")];
+        let queue = super::keep_queue(&mut tracks, queued);
+        let ids: Vec<&str> = queue.iter().map(|&i| tracks[i].video_id.as_str()).collect();
+        assert_eq!(ids, ["b", "gone"], "in their order, and one that left the list is still there to play");
+        assert_eq!(tracks.len(), 4);
     }
 
     #[test]
