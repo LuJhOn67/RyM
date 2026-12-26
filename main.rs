@@ -187,7 +187,7 @@ fn eval_cover_fly(from: [f32; 4], to: [f32; 4], from_r: f32, to_r: f32, t: f32, 
 
 /// Whether the rain has anything to show: on, over a glass look, and water coming or still there.
 fn rains(on: bool, style: usize, amount: f32, water: bool) -> bool {
-    on && style <= 1 && (amount > 0.0 || water)
+    on && style == 0 && (amount > 0.0 || water)
 }
 
 /// The least time between two frames. `limit` is the user's frames a second (0: auto), never
@@ -671,11 +671,7 @@ impl Page {
     }
     /// The tabs for style `style`.
     fn pages(style: usize) -> &'static [Page] {
-        match style {
-            EXPRESSIVE => &Self::WITH_HOME,
-            0 => &Self::WITH_PILLS,
-            _ => &Self::ALL,
-        }
+        if style == EXPRESSIVE { &Self::WITH_HOME } else { &Self::WITH_PILLS }
     }
     fn label(self, ar: bool) -> &'static str {
         match (self, ar) {
@@ -699,10 +695,6 @@ impl Page {
 /// queue, in liquid glass) leaves it where it is.
 fn tab_moving(style: usize, page: Page, tab_x: &Spring) -> bool {
     Page::pages(style).iter().position(|p| *p == page).is_some_and(|i| tab_x.moving(i as f32))
-}
-
-fn page_for_style(page: Page, style: usize) -> Page {
-    if page == Page::Home && style != EXPRESSIVE && style != 0 { Page::Songs } else { page }
 }
 
 /// The page behind Ctrl+`n` (1 is the first tab) for `style`, if there is one.
@@ -769,7 +761,7 @@ async fn signed() -> anyhow::Result<rymplayer::api::Api> {
 }
 
 /// Tab cycles through these.
-const STYLES: [&str; 5] = ["liquid glass", "frosted", "solid", "cover colour", "expressive"];
+const STYLES: [&str; 2] = ["liquid glass", "expressive"];
 
 /// RyM's own icons (ui/icons), drawn by the UI layer.
 mod icons {
@@ -831,7 +823,13 @@ impl Shelf {
 }
 
 /// The "expressive" style: RyM's Expressive theme, Material 3 colours made from the cover.
-const EXPRESSIVE: usize = 4;
+const EXPRESSIVE: usize = 1;
+
+/// Whether the desktop shows through: the switch asks for it, but a chosen colour theme paints
+/// liquid glass solid. Expressive only takes the theme's colour, so it stays see-through.
+fn sees_desktop(switch: bool, style: usize, themed: bool) -> bool {
+    switch && (style == EXPRESSIVE || !themed)
+}
 
 /// 0xRRGGBB to a colour for the UI layer.
 fn rgba(c: u32, a: f32) -> [f32; 4] {
@@ -2153,8 +2151,6 @@ impl App {
     /// content under the glass.
     fn build_ui(&mut self, sw: f32, sh: f32, k: f32, dt: f32) {
         self.under = None;
-        // Home exists in expressive and liquid glass only: leaving it (Tab, the theme file, Settings) lands on Songs.
-        self.page = page_for_style(self.page, self.style);
         let (Some(mut ui), Some(mut font_system)) = (self.ui.take(), self.fonts.take()) else { return };
         ui.begin(k);
         if self.page != Page::Settings {
@@ -2226,7 +2222,7 @@ impl App {
             let c = card.0;
             // The page's card, under the page (and under the glass layer, which is off here).
             ui.layer = ui::CONTENT;
-            ui.rect(c, 28.0 * k, rgba(r.surface_container, 1.0));
+            ui.rect(c, 28.0 * k, rgba(r.surface_container, self.panel_alpha()));
             self.content_off = [c[0], c[1]];
             self.page_rect = c;
             (page_w, page_h) = (c[2], c[1] + c[3]);
@@ -2395,7 +2391,7 @@ impl App {
             } else {
                 ["Play now", "Play next (Queue)", "Start Radio 📻", like_label, "Watch Video 🎬", "Download Video 🎬", "Artist page", "Album page", "Download offline", "Copy title", "Copy link", "Recommend more 👍", "Don't recommend 👎"]
             };
-            let picked = ui.menu(fonts, pos, [sw, sh], &items, self.style <= 1 && !self.mini_mode);
+            let picked = ui.menu(fonts, pos, [sw, sh], &items, self.style == 0 && !self.mini_mode);
             if !menu_before {
                 // Just opened: it stays until a later click or Escape.
             } else if let Some(choice) = picked {
@@ -2645,7 +2641,8 @@ impl App {
             (r.on_surface, r.on_surface_variant, r.primary, r.on_secondary_container) = (0xFFFFFF, 0xB9BDC6, 0xFFFFFF, 0xFFFFFF);
             (r.surface_container_high, r.secondary_container) = (0xFFFFFF, 0xFFFFFF);
         }
-        let (wa, ya, ba) = if glass { (0.10, 0.16, 0.26) } else { (1.0, 1.0, 1.0) };
+        let pa = self.panel_alpha();
+        let (wa, ya, ba) = if glass { (0.10, 0.16, 0.26) } else { (pa, pa, pa) };
         let ar = self.config.arabic;
         let pr = self.page_rect;
         let (m, gap, card) = (48.0 * k, 12.0 * k, 140.0 * k);
@@ -3251,7 +3248,7 @@ impl App {
         // The side list, under the title bar.
         let top = self.bar_height(k);
         let side = [gap, gap + top, side_w - gap, sh - bar_h - 3.0 * gap - top];
-        ui.rect(side, 28.0 * k, rgba(r.surface_container, 1.0));
+        ui.rect(side, 28.0 * k, rgba(r.surface_container, self.panel_alpha()));
         ui.claim(side);
         let (px, pw, ph) = (side[0] + 12.0 * k, side[2] - 24.0 * k, 44.0 * k);
         let mut y = side[1] + 20.0 * k;
@@ -3303,7 +3300,7 @@ impl App {
 
         // The player bar, floating.
         let bar = [gap, sh - bar_h - gap, sw - 2.0 * gap, bar_h];
-        ui.rect(bar, 28.0 * k, rgba(r.surface_container_high, 1.0));
+        ui.rect(bar, 28.0 * k, rgba(r.surface_container_high, self.panel_alpha()));
         ui.claim(bar);
         let (artist, title) = &self.now_parts();
         let tw = bar[2] * 0.3;
@@ -3375,6 +3372,15 @@ impl App {
     /// The loudest the volume goes (1 = 100%), RyM's "Volume up to".
     fn vol_max(&self) -> f32 {
         self.config.volume_max.clamp(1.0, 3.0)
+    }
+
+    fn see_through(&self) -> bool {
+        sees_desktop(self.desktop_glass, self.style, look::theme(&self.config).is_some())
+    }
+
+    /// How solid Expressive's panels are: over the desktop it shows a little through them.
+    fn panel_alpha(&self) -> f32 {
+        if self.see_through() { 0.72 } else { 1.0 }
     }
 
     fn roles(&self) -> Option<rymplayer::material::Roles> {
@@ -4624,6 +4630,7 @@ impl App {
     fn sync_capture(&mut self) {
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         let ar = self.config.arabic;
+        let see_through = self.see_through();
         let Some(g) = &mut self.gpu else { return };
         let hwnd = match g.window.window_handle().map(|h| h.as_raw()) {
             Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get()),
@@ -4634,7 +4641,7 @@ impl App {
             self.capture_retry_at = None;
         }
         let unseen = self.tray.hidden || g.window.is_minimized() == Some(true);
-        let want = self.desktop_capture && self.desktop_glass && self.style == 0 && !unseen && !self.capture_failed;
+        let want = self.desktop_capture && see_through && !unseen && !self.capture_failed;
         let pos = g.window.inner_position().unwrap_or_default();
         let size = g.window.inner_size();
         let centre = (pos.x + size.width as i32 / 2, pos.y + size.height as i32 / 2);
@@ -5121,7 +5128,8 @@ impl App {
         // A place saved for a bigger window: at least 40 px of the panel stays in sight.
         self.rect[0] = self.rect[0].clamp(40.0 - self.rect[2], (sw - 40.0).max(0.0));
         self.rect[1] = self.rect[1].clamp(40.0 - self.rect[3], (sh - 40.0).max(0.0));
-        let style_val = self.style as f32 + if self.desktop_glass { 10.0 } else { 0.0 };
+        // The shader's numbers: 0 liquid glass, 4 expressive, +10 over the desktop.
+        let style_val = if self.style == EXPRESSIVE { 4.0 } else { 0.0 } + if self.see_through() { 10.0 } else { 0.0 };
         // HEARTBEAT is the highest effect bit: a theme that beats takes the bass too.
         let beats = self.config.aurora || self.look.deco[3] >= glass::HEARTBEAT;
         let aurora_bass = if self.style == 0 && beats && !self.config.less_motion {
@@ -5152,10 +5160,6 @@ impl App {
         if let Some(r) = self.roles() {
             u.surface = r.surface as f32;
             u.tint = r.surface_container as f32;
-        }
-        // Frosted: the blur without the bend.
-        if self.style == 1 {
-            u.bend = 0.0;
         }
         // Shapes: the panel and the bar (layer 0), the buttons (layer 1), the rest unused.
         let pills = self.pill_mode();
@@ -5699,9 +5703,7 @@ fn main() {
     }
     app.weekly_ytdlp();
     app.start_phone();
-    if app.style == EXPRESSIVE || app.style == 0 {
-        app.set_page(Page::Home);
-    }
+    app.set_page(Page::Home);
     watch_theme(app.tx.clone(), el.create_proxy());
     el.run_app(&mut app).unwrap();
 }
@@ -5753,11 +5755,21 @@ mod tests {
     }
 
     #[test]
+    fn a_colour_theme_keeps_the_glass_solid_and_expressive_shows_the_desktop() {
+        use super::{EXPRESSIVE, STYLES, sees_desktop};
+        assert_eq!(STYLES, ["liquid glass", "expressive"]);
+        assert!(sees_desktop(true, 0, false), "plain glass");
+        assert!(!sees_desktop(true, 0, true), "a theme paints it");
+        assert!(sees_desktop(true, EXPRESSIVE, true), "a theme only gives Expressive its colour");
+        assert!(!sees_desktop(false, EXPRESSIVE, false), "switched off");
+    }
+
+    #[test]
     fn the_window_keeps_drawing_only_while_there_is_rain_to_see() {
-        use super::rains;
-        assert!(rains(true, 0, 0.5, false) && rains(true, 1, 0.5, false));
+        use super::{EXPRESSIVE, rains};
+        assert!(rains(true, 0, 0.5, false));
         assert!(!rains(false, 0, 0.5, true), "switched off");
-        assert!(!rains(true, 2, 0.5, true), "a solid look shows no drops");
+        assert!(!rains(true, EXPRESSIVE, 0.5, true), "no glass, no drops");
         assert!(!rains(true, 0, 0.0, false), "no rain coming, none left");
         assert!(rains(true, 0, 0.0, true), "the last drops still have to dry");
     }
@@ -5980,7 +5992,7 @@ mod tests {
         let s = build(super::Page::Settings);
         let blur = s.nodes.iter().find(|(n, _)| *n == accesskit::NodeId(super::a11y::SLIDER_BASE)).map(|(_, n)| n).unwrap();
         assert_eq!((blur.numeric_value(), blur.max_numeric_value()), (Some(6.0), Some(40.0)));
-        assert!(has(&s, super::a11y::STYLE_BASE + 4) && !has(&s, super::a11y::QUEUE_BASE) && !has(&s, super::a11y::SONG_BASE));
+        assert!(has(&s, super::a11y::STYLE_BASE + 1) && !has(&s, super::a11y::QUEUE_BASE) && !has(&s, super::a11y::SONG_BASE));
 
         let songs_page = build(super::Page::Songs);
         assert!(has(&songs_page, super::a11y::SONG_BASE + 1) && !has(&songs_page, super::a11y::SLIDER_BASE));
@@ -6010,7 +6022,6 @@ mod tests {
         assert_eq!(super::Page::pages(0).len(), 4);
         assert!(super::Page::pages(0)[0] == super::Page::Home);
         assert!(!super::Page::pages(0).contains(&super::Page::Queue));
-        assert!(!super::Page::pages(1).contains(&super::Page::Home));
     }
 
     #[test]
@@ -6025,15 +6036,6 @@ mod tests {
     }
 
     #[test]
-    fn page_for_style_falls_back() {
-        use super::{EXPRESSIVE, Page, page_for_style};
-        assert!(page_for_style(Page::Home, 0) == Page::Home);
-        assert!(page_for_style(Page::Home, 1) == Page::Songs);
-        assert!(page_for_style(Page::Home, EXPRESSIVE) == Page::Home);
-        assert!(page_for_style(Page::Queue, 0) == Page::Queue);
-    }
-
-    #[test]
     fn page_by_number_is_safe() {
         use super::{EXPRESSIVE, Page, page_by_number};
         assert!(page_by_number(EXPRESSIVE, 1) == Some(Page::Home));
@@ -6041,7 +6043,6 @@ mod tests {
         assert!(page_by_number(0, 5).is_none());
         assert!(page_by_number(0, 1) == Some(Page::Home));
         assert!(page_by_number(0, 3) == Some(Page::Songs));
-        assert!(page_by_number(1, 1) == Some(Page::Songs));
         assert!(page_by_number(EXPRESSIVE, 0).is_none());
     }
 

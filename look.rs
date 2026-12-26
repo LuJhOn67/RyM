@@ -41,7 +41,7 @@ fn nier() -> Theme {
         bg: "#d1cdb7".into(),
         raised: "#dcd8c0".into(),
         text: ink.clone(),
-        dim: "#6b6758".into(),
+        dim: "#514d43".into(),
         icon: ink.clone(),
         accent: ink.clone(),
         accent2: "#8a8574".into(),
@@ -148,7 +148,7 @@ impl App {
     pub(super) fn look_now(&self) -> Look {
         let cover = (self.config.accent_from_cover && self.song_color).then_some(self.tint);
         let theme = theme(&self.config);
-        let mut look = look(theme.as_ref(), cover, self.desktop_glass, self.is_light_bg());
+        let mut look = look(theme.as_ref(), cover, self.see_through(), self.is_light_bg());
         // The expressive layout has its own surfaces: a theme only gives it the seed colour.
         if self.style == EXPRESSIVE {
             look = Look { seed: look.seed, ..Look::default() };
@@ -265,9 +265,6 @@ impl App {
     pub(super) fn next_colours(&mut self) {
         self.config.palette = next_palette(&self.config.palette, self.config.custom_theme.is_some());
         self.save_config();
-        if self.desktop_glass && !self.config.palette.is_empty() {
-            self.toast(self.tr("الشفافية شغالة: يتغير لون الأشرطة بس، والباقي من تطفيها", "See-through is on: only the accent changes until it is off"));
-        }
     }
 
     pub(super) fn look_rows(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, x: f32, y: f32, k: f32) -> f32 {
@@ -409,6 +406,18 @@ mod tests {
         let all = themes::presets();
         assert_eq!(next_palette(&all[all.len() - 1].name, false), "NieR");
         assert_eq!(next_palette("NieR", false), "");
+    }
+
+    #[test]
+    fn niers_quiet_ink_can_be_read_on_its_paper() {
+        let t = nier();
+        let light = |hex: &str| {
+            let c = linear(unit(rgb(hex)), true);
+            0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+        };
+        let contrast = |ink: &str, paper: &str| (light(paper) + 0.05) / (light(ink) + 0.05);
+        assert!(contrast(&t.dim, &t.bg) > 4.5, "{}", contrast(&t.dim, &t.bg));
+        assert!(contrast(&t.dim, &t.bar) > 3.5, "{}", contrast(&t.dim, &t.bar));
     }
 
     #[test]
