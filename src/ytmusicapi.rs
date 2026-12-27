@@ -85,6 +85,10 @@ pub fn use_language(arabic: bool) {
     }
 }
 
+pub(crate) fn language() -> &'static str {
+    LANG.lock().map_or("en", |l| *l)
+}
+
 /// A result worth keeping: an empty list from ytmusicapi counts as a failure in Auto (a parser
 /// that broke quietly), so the built-in engine gets its turn.
 pub trait Found {
