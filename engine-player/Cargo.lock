@@ -4693,7 +4693,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 [[package]]
 name = "rym-engine"
 version = "0.1.0"
-source = "git+https://github.com/LuJhOn67/rym-engine?rev=b4cb236a50e1e41ad998b5de7a6c601eb74425e9#b4cb236a50e1e41ad998b5de7a6c601eb74425e9"
+source = "git+https://github.com/LuJhOn67/rym-engine?rev=ab34e99f28ec179f1814c236337f71cd643d2986#ab34e99f28ec179f1814c236337f71cd643d2986"
 dependencies = [
  "bytemuck",
  "cosmic-text",
