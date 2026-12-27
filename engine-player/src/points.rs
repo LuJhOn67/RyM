@@ -16,13 +16,15 @@ fn radio_list(seed: Track, mut list: Vec<Track>, ended: bool) -> Vec<Track> {
 pub(super) fn ranked_radio(q: rymplayer::queue::Queue, seed: Track, radio: Vec<Track>, ended: bool) -> Vec<Track> {
     let liked = rymplayer::likes::load().0;
     let rank = |q: &rymplayer::queue::Queue| rymplayer::player_core::fresh_up_next(q, &Default::default(), &liked, radio.clone(), &seed, true);
-    let mut ranked = rank(&q);
-    // All queued already: the list is replaced anyway, so those may come again. Never the raw
-    // radio: it mixes kinds and brings back "Don't recommend" songs.
-    if ranked.is_empty() {
-        ranked = rank(&Default::default());
-    }
+    let ranked = ranked_or_again(&q, rank);
     radio_list(seed, ranked, ended)
+}
+
+/// Ranked for `q`; when all are queued already, ranked again without it (the list is replaced
+/// anyway). Never the raw radio: it mixes kinds and brings back "Don't recommend" songs.
+fn ranked_or_again(q: &rymplayer::queue::Queue, rank: impl Fn(&rymplayer::queue::Queue) -> Vec<Track>) -> Vec<Track> {
+    let ranked = rank(q);
+    if ranked.is_empty() { rank(&Default::default()) } else { ranked }
 }
 
 /// Whether this press is the second on `what` within five seconds (for what can't be undone).
@@ -167,7 +169,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{future_date, pressed_twice, radio_list};
+    use super::{future_date, pressed_twice, radio_list, ranked_or_again};
 
     fn song(id: &str) -> rymplayer::api::Track {
         serde_json::from_value(serde_json::json!({ "video_id": id, "title": id, "artist": "a", "album": "", "duration": "" })).unwrap()
@@ -183,6 +185,15 @@ mod tests {
         assert_eq!(ids(&radio_list(song("seed"), ranked, true)), ["c", "b"]);
         // Nothing fits: no unranked songs come in.
         assert!(radio_list(song("seed"), Vec::new(), true).is_empty());
+    }
+
+    #[test]
+    fn an_all_queued_radio_is_ranked_again_without_the_queue() {
+        // Stands in for the ranking: never "no", and nothing already queued.
+        let rank = |q: &rymplayer::queue::Queue| ["a", "no", "b"].into_iter().filter(|&id| id != "no" && !q.songs.iter().any(|s| s.video_id == id)).map(song).collect();
+        let queue = |ids: &[&str]| rymplayer::queue::Queue { songs: ids.iter().map(|&i| song(i)).collect(), current: None, added: 0 };
+        assert_eq!(ids(&ranked_or_again(&queue(&["a"]), rank)), ["b"]);
+        assert_eq!(ids(&ranked_or_again(&queue(&["a", "b"]), rank)), ["a", "b"]);
     }
 
     #[test]
