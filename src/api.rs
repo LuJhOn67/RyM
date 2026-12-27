@@ -1,7 +1,8 @@
 //! Thin wrapper over the YouTube Music API library (music_api) that hides the auth type and flattens results.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use music_api::YtMusic as Client;
@@ -71,8 +72,28 @@ fn err(e: impl fmt::Debug) -> anyhow::Error {
     anyhow!("{e:?}")
 }
 
+/// `slot`'s value while it's younger than `ttl`; otherwise `make`'s, kept when it works.
+async fn kept<T: Clone>(slot: &Mutex<Option<(Instant, T)>>, ttl: Duration, make: impl Future<Output = Result<T>>) -> Result<T> {
+    let held = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some((at, value)) = held
+        && at.elapsed() < ttl
+    {
+        return Ok(value);
+    }
+    let value = make.await?;
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), value.clone()));
+    Ok(value)
+}
+
 impl Api {
+    /// The signed-out client, kept for an hour: a new one first loads music.youtube.com for a
+    /// visitor id and opens its own connection, which every search then paid for.
     pub async fn guest() -> Result<Api> {
+        static KEPT: Mutex<Option<(Instant, Api)>> = Mutex::new(None);
+        kept(&KEPT, Duration::from_secs(3600), Api::new_guest()).await
+    }
+
+    async fn new_guest() -> Result<Api> {
         let yt = music_api::YtMusicBuilder::new_with_client(http1_client()?).build().await.map_err(err)?;
         Ok(Api::Guest(Arc::new(yt)))
     }
@@ -1586,5 +1607,35 @@ mod lead_tests {
         // Persian yeh and keheh, and Arabic digits, as they're often typed and titled.
         let t = [row("s1", "أغنیة کربلاء 1", "x")];
         assert!(!needs_youtube("اغنية كربلاء ١", &t));
+    }
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_kept_value_is_made_again_only_when_old_or_never_made() {
+        let slot = Mutex::new(None);
+        let hour = Duration::from_secs(3600);
+        assert!(kept(&slot, hour, async { Err::<u8, _>(anyhow!("offline")) }).await.is_err());
+        assert_eq!(kept(&slot, hour, async { Ok(1) }).await.unwrap(), 1, "a failure isn't kept");
+        assert_eq!(kept(&slot, hour, async { Ok(2) }).await.unwrap(), 1);
+        assert_eq!(kept(&slot, Duration::ZERO, async { Ok(3) }).await.unwrap(), 3);
+    }
+
+    /// Real requests (search results only, no audio):
+    /// `cargo test --release --lib --no-default-features bench_guest_search -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn bench_guest_search() {
+        for (name, fresh) in [("a new client each search", true), ("the kept client", false)] {
+            for _ in 0..4 {
+                let t = Instant::now();
+                let api = if fresh { Api::new_guest().await } else { Api::guest().await }.unwrap();
+                let found = api.search("nocturne".into()).await.unwrap().len();
+                println!("{name:<26} {:>6.0} ms ({found} results)", t.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
     }
 }
