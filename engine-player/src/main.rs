@@ -1514,6 +1514,15 @@ impl App {
         }
     }
 
+    /// The last song ended and nothing follows it.
+    fn stop_after_end(&mut self) {
+        self.radio_coming = false;
+        (self.playing, self.ended_naturally) = (false, false);
+        if let Some(a) = &mut self.audio {
+            a.stop();
+        }
+    }
+
     /// Called when the current song finishes naturally: respects Repeat::One / Off / All & Shuffle.
     fn advance_on_end(&mut self) {
         self.ended_naturally = true;
@@ -1963,7 +1972,7 @@ impl App {
             return;
         }
         // Keep recent searches locally so newly searched terms show immediately in the search popover.
-        self.search_history.retain(|s| !s.eq_ignore_ascii_case(&q));
+        pill::drop_search(&mut self.search_history, &q);
         self.search_history.insert(0, q.clone());
         self.search_history.truncate(12);
         self.search_open = false;
@@ -2061,7 +2070,12 @@ impl App {
     fn show_local(&mut self, search: u64, hits: Vec<Track>) {
         let title = self.tr("البحث (الي على جهازك أولاً)", "Search (on this device first)").to_string();
         let queued: Vec<Track> = self.queue.iter().filter_map(|&i| self.tracks.get(i).cloned()).collect();
+        // The song had ended and the radio was on its way: the longer list mustn't start one by itself.
+        if self.radio_coming {
+            self.stop_after_end();
+        }
         self.song = keep_playing(&mut self.tracks, self.song, hits);
+        let rows = self.tracks.len();
         self.queue = keep_queue(&mut self.tracks, queued);
         self.playlists.clear();
         self.reset_scroll();
@@ -2069,7 +2083,9 @@ impl App {
         self.list_in = 0.0;
         self.view_title = Some(title.clone());
         let ids = self.tracks.iter().map(|t| t.video_id.clone()).collect();
-        self.local_shown = Some(LocalShown { search, title, ids, ticket: self.ticket, queue: self.queue.clone() });
+        self.local_shown = Some(LocalShown { search, title, ids, rows, ticket: self.ticket, queue: self.queue.clone() });
+        // Over the search's "…".
+        self.show(PANEL);
     }
 
     /// The network's answer to a search whose local matches are on screen.
@@ -2079,7 +2095,7 @@ impl App {
             return;
         }
         let picked = shown.picked(self.ticket, self.kb_row, &self.queue);
-        if let Some(row) = add_online(&mut self.tracks, found, picked) {
+        if let Some(row) = add_online(&mut self.tracks, shown.rows, found, picked) {
             self.queue.clear();
             self.playing = true;
             self.skip(row as isize - self.song as isize);
@@ -4375,6 +4391,13 @@ fn watch_theme(tx: mpsc::Sender<Got>, wake: winit::event_loop::EventLoopProxy<Us
 }
 
 impl ApplicationHandler<UserEvent> for App {
+    /// The Wayland connection closes with the event loop, so what draws on it goes first.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if cfg!(target_os = "linux") {
+            self.gpu = None;
+        }
+    }
+
     fn user_event(&mut self, _: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Wake => {
@@ -5143,10 +5166,14 @@ impl App {
                 // The first result plays, its name on the bar.
                 Got::Found(n, _) if n != self.searches => {}
                 Got::Local(n, hits) if n == self.searches => self.show_local(n, hits),
-                Got::Found(n, Ok(found)) if !found.is_empty() => match self.local_shown.take_if(|s| s.search == n) {
-                    Some(shown) => self.add_to_local(shown, found),
-                    None => self.play_from(found, 0),
-                },
+                Got::Found(n, Ok(found)) if !found.is_empty() => {
+                    // Over the search's "…": the lyrics of what plays redraw it.
+                    self.show(PANEL);
+                    match self.local_shown.take_if(|s| s.search == n) {
+                        Some(shown) => self.add_to_local(shown, found),
+                        None => self.play_from(found, 0),
+                    }
+                }
                 Got::List(shelf, _) | Got::Playlists(shelf, _) if shelf != self.shelf => {}
                 Got::List(shelf, Ok(list)) if !list.is_empty() => {
                     if shelf == Shelf::Home {
@@ -5193,11 +5220,7 @@ impl App {
                     self.toast(why);
                     // Nothing follows the song that ended: stop there, without asking again.
                     if ended {
-                        self.radio_coming = false;
-                        (self.playing, self.ended_naturally) = (false, false);
-                        if let Some(a) = &mut self.audio {
-                            a.stop();
-                        }
+                        self.stop_after_end();
                     }
                 }
                 Got::Downloaded(title, Ok(_)) => self.toast(if self.config.arabic { format!("انحفظت بالأوفلاين ✓ {title}") } else { format!("Saved offline ✓ {title}") }),
@@ -5688,6 +5711,8 @@ struct LocalShown {
     search: u64,
     title: String,
     ids: Vec<String>,
+    /// How many of them are matches and the playing song; the queue's own rows come after.
+    rows: usize,
     ticket: u64,
     queue: Vec<usize>,
 }
@@ -5705,8 +5730,12 @@ impl LocalShown {
 }
 
 /// Puts the network's songs under the listed ones, so no row moves. Returns the row to play: the
-/// first of them, unless the user has picked something meanwhile.
-fn add_online(tracks: &mut Vec<Track>, found: Vec<Track>, picked: bool) -> Option<usize> {
+/// first of them, unless the user has picked something meanwhile. Then the queue stays; otherwise it
+/// goes, as `play_from` drops it, and its rows (past `listed`) with it.
+fn add_online(tracks: &mut Vec<Track>, listed: usize, found: Vec<Track>, picked: bool) -> Option<usize> {
+    if !picked {
+        tracks.truncate(listed);
+    }
     let rows: Vec<usize> = found.into_iter().map(|t| row_of(tracks, t)).collect();
     rows.first().copied().filter(|_| !picked)
 }
@@ -6439,16 +6468,19 @@ mod tests {
         let song = |id: &str| rymplayer::api::Track { video_id: id.into(), title: String::new(), artist: String::new(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None };
         let ids = |list: &[rymplayer::api::Track]| list.iter().map(|t| t.video_id.clone()).collect::<Vec<_>>();
         let mut list = vec![song("now"), song("file:a")];
-        let shown = LocalShown { search: 1, title: "t".into(), ids: ids(&list), ticket: 7, queue: Vec::new() };
+        let shown = LocalShown { search: 1, title: "t".into(), ids: ids(&list), rows: 2, ticket: 7, queue: Vec::new() };
         assert!(shown.listed(&list, Some("t")));
         assert!(!shown.listed(&list, None), "another view");
         assert!(!shown.listed(&list[..1], Some("t")), "another list");
         assert!(!shown.picked(7, None, &[]));
         assert!(shown.picked(8, None, &[]) && shown.picked(7, Some(1), &[]) && shown.picked(7, None, &[1]));
         // The first online song plays, never a local one; no row moves and none is listed twice.
-        assert_eq!(add_online(&mut list, vec![song("x"), song("now")], false), Some(2));
+        // The queue's rows go with the queue.
+        list.push(song("queued"));
+        assert_eq!(add_online(&mut list, 2, vec![song("x"), song("now")], false), Some(2));
         assert_eq!(ids(&list), ["now", "file:a", "x"]);
-        assert_eq!(add_online(&mut list, vec![song("y")], true), None);
+        // Picked something meanwhile: nothing plays and nothing is taken out.
+        assert_eq!(add_online(&mut list, 2, vec![song("y")], true), None);
         assert_eq!(ids(&list), ["now", "file:a", "x", "y"]);
     }
 

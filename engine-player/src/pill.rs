@@ -499,7 +499,7 @@ impl App {
                 y += row_h;
             }
             if let Some((text, token)) = forget {
-                self.search_history.retain(|s| !s.eq_ignore_ascii_case(&text));
+                drop_search(&mut self.search_history, &text);
                 self.search_suggestions.retain(|s| !s.text.eq_ignore_ascii_case(&text));
                 if let Some(tok) = token.filter(|t| !t.is_empty()) {
                     self.rt.spawn(async move {
@@ -921,6 +921,12 @@ fn confirm_forget(armed: &mut Option<String>, text: &str, in_account: bool) -> b
     false
 }
 
+/// Takes `text` out of the past searches, in any spelling of it.
+pub(super) fn drop_search(list: &mut Vec<String>, text: &str) {
+    let gone = rymplayer::api::folded(text.trim());
+    list.retain(|s| rymplayer::api::folded(s.trim()) != gone);
+}
+
 /// Combines YouTube Music suggestions/history with local recent searches, deduped case-insensitively.
 /// Returns `(text, is_history, forget_token)` with history entries first.
 fn merge_search_items(suggestions: &[rymplayer::api::Suggestion], local: &[String], query: &str) -> Vec<(String, bool, Option<String>)> {
@@ -950,7 +956,7 @@ fn merge_search_items(suggestions: &[rymplayer::api::Suggestion], local: &[Strin
 
 #[cfg(test)]
 mod tests {
-    use super::{confirm_forget, expanded_layout, merge_search_items};
+    use super::{confirm_forget, drop_search, expanded_layout, merge_search_items};
 
     #[test]
     fn the_lyrics_size_setting_scales_both_lines() {
@@ -960,6 +966,13 @@ mod tests {
         assert_eq!(fit_size(200.0, 1000.0, 1.5), 102.0);
         // A bigger setting never pushes the sung line past the room, nor under the resting one.
         assert_eq!(fit_size(1360.0, 1000.0, 1.5), 50.0);
+    }
+
+    #[test]
+    fn deleting_a_search_takes_both_its_spellings() {
+        let mut past = vec!["اغاني".to_string(), "Adele".to_string(), "أغاني".to_string()];
+        drop_search(&mut past, "اغاني ");
+        assert_eq!(past, ["Adele"]);
     }
 
     #[test]
