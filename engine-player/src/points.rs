@@ -3,9 +3,8 @@ use super::*;
 use rymplayer::api::Track;
 use std::time::Duration;
 
-/// `ranked`, or the raw radio when ranking left nothing; `seed` first unless it just ended.
-fn radio_list(seed: Track, raw: Vec<Track>, ranked: Vec<Track>, ended: bool) -> Vec<Track> {
-    let mut list = if ranked.is_empty() { raw } else { ranked };
+/// `ranked`, `seed` first unless it just ended.
+fn radio_list(seed: Track, mut list: Vec<Track>, ended: bool) -> Vec<Track> {
     list.retain(|t| t.video_id != seed.video_id);
     if !ended {
         list.insert(0, seed);
@@ -16,8 +15,14 @@ fn radio_list(seed: Track, raw: Vec<Track>, ranked: Vec<Track>, ended: bool) -> 
 /// The radio in RyM's order (its RaM points), for the list `q`. Reads and writes RyM's files.
 pub(super) fn ranked_radio(q: rymplayer::queue::Queue, seed: Track, radio: Vec<Track>, ended: bool) -> Vec<Track> {
     let liked = rymplayer::likes::load().0;
-    let ranked = rymplayer::player_core::fresh_up_next(&q, &Default::default(), &liked, radio.clone(), &seed, true);
-    radio_list(seed, radio, ranked, ended)
+    let rank = |q: &rymplayer::queue::Queue| rymplayer::player_core::fresh_up_next(q, &Default::default(), &liked, radio.clone(), &seed, true);
+    let mut ranked = rank(&q);
+    // All queued already: the list is replaced anyway, so those may come again. Never the raw
+    // radio: it mixes kinds and brings back "Don't recommend" songs.
+    if ranked.is_empty() {
+        ranked = rank(&Default::default());
+    }
+    radio_list(seed, ranked, ended)
 }
 
 /// Whether this press is the second on `what` within five seconds (for what can't be undone).
@@ -173,12 +178,11 @@ mod tests {
 
     #[test]
     fn a_radio_starts_with_its_song_unless_that_song_just_ended() {
-        let raw = vec![song("seed"), song("b"), song("c")];
-        let ranked = vec![song("c"), song("b")];
-        assert_eq!(ids(&radio_list(song("seed"), raw.clone(), ranked.clone(), false)), ["seed", "c", "b"]);
-        assert_eq!(ids(&radio_list(song("seed"), raw.clone(), ranked, true)), ["c", "b"]);
-        // Ranking left nothing: the music goes on with the radio as it came.
-        assert_eq!(ids(&radio_list(song("seed"), raw, Vec::new(), true)), ["b", "c"]);
+        let ranked = vec![song("seed"), song("c"), song("b")];
+        assert_eq!(ids(&radio_list(song("seed"), ranked.clone(), false)), ["seed", "c", "b"]);
+        assert_eq!(ids(&radio_list(song("seed"), ranked, true)), ["c", "b"]);
+        // Nothing fits: no unranked songs come in.
+        assert!(radio_list(song("seed"), Vec::new(), true).is_empty());
     }
 
     #[test]
