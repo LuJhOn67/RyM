@@ -145,7 +145,9 @@ impl App {
     fn road_radio(&mut self) {
         let top = rymplayer::ram_points::top_tracks(10);
         if top.is_empty() {
-            self.ask(async { Got::Found(async { rymplayer::api::Api::guest().await?.search("road trip songs".to_string()).await }.await) });
+            self.searches += 1;
+            let n = self.searches;
+            self.ask(async move { Got::Found(n, async { rymplayer::api::Api::guest().await?.search("road trip songs".to_string()).await }.await) });
         } else {
             let t = top[rymplayer::updates::now() as usize % top.len()].clone();
             self.start_radio(t, false);

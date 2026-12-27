@@ -317,6 +317,8 @@ struct App {
     query: String,
     /// Bumped on every song change, so a late answer for an earlier song is dropped.
     ticket: u64,
+    /// Bumped on every search, so a slow earlier one can't replace a later one's songs.
+    searches: u64,
     /// The glass's look (see STYLES), and the cover's average colour for the last one.
     style: usize,
     tint: [u8; 3],
@@ -947,7 +949,8 @@ enum Got {
     Lyrics(u64, Vec<(f32, String)>, Vec<String>),
     /// SponsorBlock non-music segments for the current song.
     Segments(u64, rymplayer::sponsorblock::Segments),
-    Found(anyhow::Result<Vec<Track>>),
+    /// A search's songs, and which search it was (see `searches`).
+    Found(u64, anyhow::Result<Vec<Track>>),
     /// Smart radio tracks generated from a seed song.
     Radio(String, bool, anyhow::Result<Vec<Track>>),
     Downloaded(String, anyhow::Result<std::path::PathBuf>),
@@ -1951,6 +1954,8 @@ impl App {
         self.search_history.insert(0, q.clone());
         self.search_history.truncate(12);
         self.search_open = false;
+        self.searches += 1;
+        let n = self.searches;
         if let Some(target) = rymplayer::links::parse(&q) {
             use rymplayer::links::Target;
             match target {
@@ -1994,26 +1999,26 @@ impl App {
                             rymplayer::spotify::import(api, link).await
                         }
                         .await;
-                        Got::Found(res)
+                        Got::Found(n, res)
                     });
                     return;
                 }
                 Target::SoundCloud { link, .. } => {
                     self.toast(if self.config.arabic { "جاي يفتح رابط ساوندكلاود…" } else { "Opening SoundCloud link…" });
-                    self.ask(async move { Got::Found(rymplayer::soundcloud::open_link(link).await) });
+                    self.ask(async move { Got::Found(n, rymplayer::soundcloud::open_link(link).await) });
                     return;
                 }
                 Target::Song(vid) => {
                     self.toast(if self.config.arabic { "جاي يفتح رابط الأغنية…" } else { "Opening song link…" });
                     self.ask(async move {
-                        Got::Found(async { rymplayer::api::Api::guest().await?.search(vid).await }.await)
+                        Got::Found(n, async { rymplayer::api::Api::guest().await?.search(vid).await }.await)
                     });
                     return;
                 }
             }
         }
         self.show(&format!("…\n{q}"));
-        self.ask(async move { Got::Found(async { rymplayer::api::Api::guest().await?.search(q).await }.await) });
+        self.ask(async move { Got::Found(n, async { rymplayer::api::Api::guest().await?.search(q).await }.await) });
     }
 
     /// Runs `job` in the background; its answer comes back as a `Got` and wakes the window.
@@ -5040,7 +5045,8 @@ impl App {
                     self.title();
                 }
                 // The first result plays, its name on the bar.
-                Got::Found(Ok(found)) if !found.is_empty() => self.play_from(found, 0),
+                Got::Found(n, _) if n != self.searches => {}
+                Got::Found(_, Ok(found)) if !found.is_empty() => self.play_from(found, 0),
                 Got::List(shelf, _) | Got::Playlists(shelf, _) if shelf != self.shelf => {}
                 Got::List(shelf, Ok(list)) if !list.is_empty() => {
                     if shelf == Shelf::Home {
@@ -5122,7 +5128,7 @@ impl App {
                 }
                 Got::List(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "فاضية" } else { "Empty" }).to_string(), |e| e.to_string()))),
                 Got::Playlists(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "ماكو قوائم" } else { "No playlists" }).to_string(), |e| e.to_string()))),
-                Got::Found(r) => {
+                Got::Found(_, r) => {
                     let fallback = if self.config.arabic { "ماكو نتائج" } else { "No results" };
                     let why = r.err().map_or(fallback.to_string(), |e| e.to_string());
                     self.show(&format!("{why}\n{PANEL}"));
@@ -5695,6 +5701,7 @@ fn main() {
         line: None,
         query: String::new(),
         ticket: 0,
+        searches: 0,
         style: 0,
         disp: DISP0,
         saved: String::new(),
