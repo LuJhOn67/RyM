@@ -3,10 +3,11 @@ use super::*;
 use rymplayer::api::Track;
 use std::time::Duration;
 
-/// `ranked`, `seed` first unless it just ended.
+/// `ranked`, `seed` first unless it just ended. Empty when nothing fits: a "radio" of the seed
+/// alone would replace the list with it.
 fn radio_list(seed: Track, mut list: Vec<Track>, ended: bool) -> Vec<Track> {
     list.retain(|t| t.video_id != seed.video_id);
-    if !ended {
+    if !ended && !list.is_empty() {
         list.insert(0, seed);
     }
     list
@@ -183,8 +184,9 @@ mod tests {
         let ranked = vec![song("seed"), song("c"), song("b")];
         assert_eq!(ids(&radio_list(song("seed"), ranked.clone(), false)), ["seed", "c", "b"]);
         assert_eq!(ids(&radio_list(song("seed"), ranked, true)), ["c", "b"]);
-        // Nothing fits: no unranked songs come in.
+        // Nothing fits: no unranked songs come in, and the list stays as it is.
         assert!(radio_list(song("seed"), Vec::new(), true).is_empty());
+        assert!(radio_list(song("seed"), vec![song("seed")], false).is_empty());
     }
 
     #[test]
