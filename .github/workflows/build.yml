@@ -108,12 +108,17 @@ jobs:
           cargo build --release --bin RyM-Slint --features slint-ui
           cargo build --release --bin RyM
 
+      # The experimental player, a workspace of its own; --target-dir puts its .exe beside the others.
+      - name: RyM Engine
+        run: cargo build --release --manifest-path engine-player/Cargo.toml --target-dir target
+
       - uses: actions/upload-artifact@v7
         with:
           name: RyM-windows
           path: |
             target/release/RyM-Slint.exe
             target/release/RyM.exe
+            target/release/rym-engine.exe
 
   android:
     runs-on: ubuntu-24.04
@@ -165,6 +170,8 @@ jobs:
           mkdir out
           v="${GITHUB_REF_NAME#v}"
           cp art/RyM-windows/RyM-Slint.exe art/RyM-windows/RyM.exe out/
+          # The engine player's updater takes the release's "RyM-Engine*.exe".
+          cp art/RyM-windows/rym-engine.exe "out/RyM-Engine-$v.exe"
           cp art/RyM-linux-x86_64/RyM-x86_64.AppImage art/RyM-linux-x86_64/RyM-Slint-x86_64.AppImage art/RyM-linux-x86_64/RyM-linux-x86_64.tar.gz out/
           cp art/RyM-linux-x86_64/RyM-x86_64.deb art/RyM-linux-x86_64/RyM-x86_64.rpm art/RyM-linux-x86_64/RyM-x86_64.pkg.tar.zst out/
           # Only one APK: the phone's updater takes the first one it finds.

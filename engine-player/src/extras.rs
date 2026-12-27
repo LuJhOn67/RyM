@@ -4,9 +4,9 @@ use super::*;
 
 /// RyM's own icons: the id RyM's settings keep, the name, the picture.
 const APP_ICONS: [(&str, &str, &[u8]); 3] = [
-    ("freak", "Freak", include_bytes!("../../RyM/assets/icons/rym-slint.png")),
-    ("pear", "Pear", include_bytes!("../../RyM/assets/icons/rym-pear.png")),
-    ("logo", "RyM logo", include_bytes!("../../RyM/assets/icons/rym-logo.png")),
+    ("freak", "Freak", include_bytes!("../../assets/icons/rym-slint.png")),
+    ("pear", "Pear", include_bytes!("../../assets/icons/rym-pear.png")),
+    ("logo", "RyM logo", include_bytes!("../../assets/icons/rym-logo.png")),
 ];
 
 /// The icon RyM's settings name: one of [`APP_ICONS`], or a picture's path.

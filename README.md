@@ -30,9 +30,9 @@ settings and plugins.
 
 ### The new interface: RyM Engine (in development)
 
-RyM's next interface, drawn by its own renderer. It is not in the releases' main apps yet. Its code is open: [rym-engine](https://github.com/LuJhOn67/rym-engine).
+RyM's next interface, drawn by its own renderer. It is not in the releases' main apps yet. The player is in [engine-player/](engine-player), the renderer in [rym-engine](https://github.com/LuJhOn67/rym-engine).
 
-واجهة ريم الجاية، ترسمها محرك خاص بيها. بعدها قيد التطوير. الكود مفتوح: [rym-engine](https://github.com/LuJhOn67/rym-engine).
+واجهة ريم الجاية، ترسمها محرك خاص بيها. بعدها قيد التطوير. المشغّل بمجلد [engine-player/](engine-player)، ومحرك الرسم بريبو [rym-engine](https://github.com/LuJhOn67/rym-engine).
 
 | Home | Lyrics |
 |---|---|

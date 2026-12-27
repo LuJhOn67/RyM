@@ -776,7 +776,7 @@ const STYLES: [&str; 2] = ["liquid glass", "expressive"];
 mod icons {
     macro_rules! icon {
         ($name:ident, $file:literal) => {
-            pub const $name: &str = include_str!(concat!("../../RyM/ui/icons/", $file));
+            pub const $name: &str = include_str!(concat!("../../ui/icons/", $file));
         };
     }
     icon!(PLAY, "play-bold.svg");
