@@ -1,5 +1,8 @@
 package com.rymplayer.ui
 
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.ui.text.TextLayoutResult
@@ -895,11 +898,16 @@ private fun ArtistCard(vm: AppViewModel, ink: Color) {
         artist = runCatching { (t.artistId ?: vm.api.artistIdFor(name))?.let { vm.api.artistCard(it) } }.getOrNull()
     }
     val a = artist ?: return
+    // A wide window (tablet, desktop) would stretch it into a strip that cuts the face off.
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(18.dp))
+        Modifier.fillMaxWidth().wrapContentWidth().widthIn(max = 560.dp).fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(18.dp))
             .background(ink.copy(alpha = 0.08f)).clickable { vm.goArtist(t) },
     ) {
-        coil.compose.AsyncImage(a.photo, a.name, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxWidth().height(200.dp))
+        coil.compose.AsyncImage(
+            a.photo, a.name, contentScale = androidx.compose.ui.layout.ContentScale.Crop, alignment = Alignment.TopCenter,
+            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+        )
         Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
             Text(tr("About the artist"), color = ink.copy(alpha = 0.6f), fontSize = 12.sp)
             Text(a.name, color = ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
