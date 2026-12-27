@@ -1592,7 +1592,8 @@ impl App {
             self.show(PANEL);
         }
         let now = self.now_parts();
-        let (Some(g), Some(fonts)) = (&self.gpu, &mut self.fonts) else { return };
+        let (Some(g), Some(fonts)) = (&mut self.gpu, &mut self.fonts) else { return };
+        g.glass.invalidate_layers();
         let (px, w, h) = now_playing(fonts, &now, g.now.width() as f32 / 420.0);
         // shortcut: the classic bar's name keeps the size the window started with, until restart
         // (its picture can't grow; more would be a validation panic, as after moving to a sharper screen).
@@ -1608,7 +1609,8 @@ impl App {
     /// `text` on the panel, written into its texture (always the same size).
     fn show(&mut self, text: &str) {
         self.line = None;
-        let (Some(g), Some(fonts)) = (&self.gpu, &mut self.fonts) else { return };
+        let (Some(g), Some(fonts)) = (&mut self.gpu, &mut self.fonts) else { return };
+        g.glass.invalidate_layers();
         let t = g.glass.views[1].texture();
         let (px, w, h) = text_picture(fonts, text, t.width() as f32, 26.0 * look::scale(&g.window, &self.config), 38.0 * look::scale(&g.window, &self.config), Some(t.height()), true);
         g.queue.write_texture(
@@ -4898,7 +4900,8 @@ impl App {
                 }
                 Got::Cover(t, img, square) if t == self.ticket => {
                     self.tint = average(&img);
-                    if let Some(g) = &self.gpu {
+                    if let Some(g) = &mut self.gpu {
+                        g.glass.invalidate_layers();
                         for (view, img) in [(&g.glass.views[0], &img), (&g.glass.views[2], &square)] {
                             let (w, h) = img.dimensions();
                             g.queue.write_texture(
@@ -5345,7 +5348,7 @@ impl App {
         if let Some(g) = &mut self.gpu {
             g.glass.write(&g.queue, &u, &drops);
         }
-        let (Some(g), Some(ui)) = (&self.gpu, &mut self.ui) else { return };
+        let (Some(g), Some(ui)) = (&mut self.gpu, &mut self.ui) else { return };
 
         let frame = match g.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -5366,7 +5369,11 @@ impl App {
         let flat = self.style == EXPRESSIVE || self.mini_mode;
         let areas = if flat { glass::Areas::default() } else { glass::Areas { glass0, bar: on_bar, glass1, text: on_panel } };
         // The pages' content goes into the scene, so the glass bends it.
-        g.glass.behind(&g.device, &g.queue, &mut enc, ui, &areas);
+        #[cfg(windows)]
+        let serial = self.capture.as_ref().map_or(0, |c| c.total());
+        #[cfg(not(windows))]
+        let serial = 0;
+        g.glass.behind_cached(&g.device, &g.queue, &mut enc, ui, &areas, serial);
         let shot_readback = if self.take_screenshot {
             self.take_screenshot = false;
             let is_8bit = matches!(
@@ -5464,9 +5471,9 @@ impl App {
             g.window.request_redraw();
         }
         // Keep drawing while any spring is still moving.
-        let exp_target = if self.pill_mode() && self.now_expanded { 1.0 } else { 0.0 };
-        let search_target = if self.pill_mode() && self.search_open { 1.0 } else { 0.0 };
-        let pill_springs = self.pill_mode()
+        let exp_target = if pills && self.now_expanded { 1.0 } else { 0.0 };
+        let search_target = if pills && self.search_open { 1.0 } else { 0.0 };
+        let pill_springs = pills
             && (self.like_pop.moving(0.0)
                 || self.play_pop.moving(0.0)
                 || self.expand_anim.moving(exp_target)
