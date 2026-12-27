@@ -86,23 +86,31 @@ object WordTimes {
         }.getOrNull()
     }
 
-    /** The sung line split at [pos]: whole words sung, then the letters of the word being sung by its time; and what's left. */
-    fun sungSplit(words: List<Pair<Float, String>>, lineEnd: Float, pos: Float): Pair<String, String> {
-        val sung = StringBuilder()
-        val left = StringBuilder()
+    /** How many characters of the line are sung at [pos] seconds, with the part of the one being sung. */
+    fun sungChars(words: List<Pair<Float, String>>, lineEnd: Float, pos: Float): Float {
+        var sung = 0f
         for ((i, w) in words.withIndex()) {
             val (start, text) = w
-            val end = maxOf(words.getOrNull(i + 1)?.first ?: lineEnd, start + 0.05f)
-            when {
-                pos >= end -> sung.append(text)
-                pos <= start -> left.append(text)
-                else -> {
-                    val lit = kotlin.math.round(((pos - start) / (end - start)) * text.length).toInt().coerceIn(0, text.length)
-                    sung.append(text, 0, lit)
-                    left.append(text, lit, text.length)
-                }
-            }
+            // The last word doesn't crawl through a long break before the next line.
+            val next = words.getOrNull(i + 1)?.first ?: minOf(lineEnd, start + LAST_WORD_SECS)
+            val end = maxOf(next, start + 0.05f)
+            sung += text.length * ((pos - start) / (end - start)).coerceIn(0f, 1f)
         }
-        return sung.toString() to left.toString()
+        return sung
     }
+
+    const val LAST_WORD_SECS = 2.5f
 }
+
+/** Lines away from the sung one; those already sung count one farther, so the eye reads ahead. */
+private fun lyricDistance(i: Int, cur: Int) = if (i < cur) cur - i + 1 else i - cur
+
+/** How bright a lyric line is: the sung one full, the rest fading with distance. */
+fun lyricAlpha(i: Int, cur: Int?): Float = when {
+    cur == null -> 0.5f
+    i == cur -> 1f
+    else -> (0.75f - 0.15f * lyricDistance(i, cur)).coerceAtLeast(0.2f)
+}
+
+/** How soft (blur, in dp) it is. */
+fun lyricBlur(i: Int, cur: Int?): Float = if (cur == null) 0f else (lyricDistance(i, cur) * 2.6f).coerceAtMost(12f)

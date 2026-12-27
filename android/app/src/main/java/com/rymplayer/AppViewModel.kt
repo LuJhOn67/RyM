@@ -492,16 +492,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .onFailure { player.message = "${tr("Import colors")}: ${it.message}" }
     }
 
-    /** RyM Flow: RyM Material with a player of its own: the cover's color running down into black,
-     *  the cover large, the controls bare. On only with RyM Material on. */
-    var flowTheme by mutableStateOf(getApplication<Application>().getSharedPreferences("rym", Context.MODE_PRIVATE).let { it.getBoolean("theme_flow", false) && it.getBoolean("theme_material", false) })
-        private set
+    /** RyM Flow is the plain look (no other theme on): a player in the cover's color, the cover large, the controls bare. */
+    val flowTheme get() = !ytmTheme && !noirTheme && !materialTheme
 
-    /** Classic, then RyM YTM, RyM Noir, RyM Material, RyM Expressive (Material's colors, its own layout), then RyM Flow. */
+    /** RyM Flow, then RyM YTM, RyM Noir, RyM Material and RyM Expressive (Material's colors, its own layout). */
     fun toggleTheme() {
         when {
-            flowTheme -> { flowTheme = false; materialTheme = false; ytmTheme = false; noirTheme = false }
-            expressiveTheme -> { expressiveTheme = false; flowTheme = true }
+            expressiveTheme -> { expressiveTheme = false; materialTheme = false; ytmTheme = false; noirTheme = false }
             materialTheme -> expressiveTheme = true
             !ytmTheme -> { ytmTheme = true; noirTheme = false }
             !noirTheme -> noirTheme = true
@@ -509,11 +506,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         getApplication<Application>().getSharedPreferences("rym", Context.MODE_PRIVATE).edit()
             .putBoolean("theme_ytm", ytmTheme).putBoolean("theme_noir", noirTheme).putBoolean("theme_material", materialTheme)
-            .putBoolean("theme_expressive", expressiveTheme).putBoolean("theme_flow", flowTheme).apply()
+            .putBoolean("theme_expressive", expressiveTheme).remove("theme_flow").apply()
         com.rymplayer.ui.expressiveUi = expressiveTheme
     }
 
-    val themeName: String get() = if (flowTheme) "RyM Flow" else if (expressiveTheme) "RyM Expressive" else if (materialTheme) "RyM Material" else if (noirTheme) "RyM Noir" else if (ytmTheme) "RyM YTM" else tr("Classic")
+    val themeName: String get() = if (expressiveTheme) "RyM Expressive" else if (materialTheme) "RyM Material" else if (noirTheme) "RyM Noir" else if (ytmTheme) "RyM YTM" else "RyM Flow"
 
     // ---------------------------------------------------------------- RyM AI
 
@@ -663,8 +660,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val m3Prefs get() = getApplication<Application>().getSharedPreferences("rym", Context.MODE_PRIVATE)
 
-    /** RyM Material: Material 3's look (the Classic layout), its colors all made from one color. */
-    var materialTheme by mutableStateOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getBoolean("theme_material", false))
+    /** RyM Material: Material 3's look (the plain layout), its colors all made from one color. */
+    var materialTheme by mutableStateOf(app.getSharedPreferences("rym", Context.MODE_PRIVATE).getBoolean("theme_material", false) && !app.getSharedPreferences("rym", Context.MODE_PRIVATE).getBoolean("theme_flow", false))
         private set
 
     /**

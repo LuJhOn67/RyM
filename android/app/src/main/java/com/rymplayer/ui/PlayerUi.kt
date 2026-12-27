@@ -1,5 +1,14 @@
 package com.rymplayer.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.runtime.derivedStateOf
+import com.rymplayer.data.lyricAlpha
+import com.rymplayer.data.lyricBlur
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -781,7 +790,26 @@ private fun FullLyrics(vm: AppViewModel, tint: Color, onClose: () -> Unit, onQue
     val context = LocalContext.current
     val base = lerp(Color.Black, tint, 0.35f)
     val sung = lerp(base, Color.White, 0.72f)
-    Box(Modifier.fillMaxSize().background(base)) {
+    var controls by remember { mutableStateOf(true) }
+    var touched by remember { mutableIntStateOf(0) }
+    var info by remember { mutableStateOf(false) }
+    if (info) SongInfoDialog(vm) { info = false }
+    LaunchedEffect(touched, vm.player.playing) {
+        controls = true
+        kotlinx.coroutines.delay(8_000)
+        // Not while a screen reader is on: the buttons have to stay where they were found.
+        val reader = context.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+        if (vm.player.playing && vm.lyrics?.synced?.isNotEmpty() == true && reader?.isTouchExplorationEnabled != true) controls = false
+    }
+    Box(
+        Modifier.fillMaxSize().background(base).pointerInput(Unit) {
+            // Only watching: the touch still reaches the lines and buttons.
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                touched++
+            }
+        },
+    ) {
         // Android 12 and newer blur it; older ones stretch a tiny copy, which is soft enough.
         val px = if (android.os.Build.VERSION.SDK_INT >= 31) 480 else 32
         coil.compose.AsyncImage(
@@ -807,17 +835,21 @@ private fun FullLyrics(vm: AppViewModel, tint: Color, onClose: () -> Unit, onQue
             }
             LyricsPills(vm, sung)
             Box(Modifier.weight(1f).fillMaxWidth()) { LyricsLines(vm, sung, top = 40.dp) }
+            androidx.compose.animation.AnimatedVisibility(
+                controls,
+                enter = androidx.compose.animation.expandVertically() + fadeIn(),
+                exit = androidx.compose.animation.shrinkVertically() + fadeOut(),
+            ) {
             Column(Modifier.padding(horizontal = 24.dp)) {
                 SeekBar(vm, tint, false, wavy = false)
                 Transport(vm)
-                var info by remember { mutableStateOf(false) }
-                if (info) SongInfoDialog(vm) { info = false }
                 Ltr {
                     Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                         IconButton({ info = true }) { Icon(Icons.Default.Info, tr("Song info"), tint = Color.White) }
                         IconButton(onQueue) { Icon(Icons.AutoMirrored.Filled.QueueMusic, tr("Up next"), tint = Color.White) }
                     }
                 }
+            }
             }
         }
     }
@@ -906,24 +938,34 @@ private fun BoxScope.LyricsLines(vm: AppViewModel, sung: Color, top: androidx.co
         picked = if (i in picked) picked - i else if (picked.size < 3) (picked + i).sorted() else picked
     }
     var viewport by remember { mutableFloatStateOf(0f) }
-    // As Apple Music does it: the sung line near the top, the others fading and blurring with
-    // their distance from it; while the finger scrolls, they're all clear.
+    // As Apple Music does it: one size for every line, the sung one white and sharp near the top,
+    // the rest dimmer and softer the farther they are; while the finger scrolls, they're all clear.
     val dragged by state.interactionSource.collectIsDraggedAsState()
+    val density = androidx.compose.ui.platform.LocalDensity.current
     LaunchedEffect(cur) {
-        if (cur != null) state.animateScrollToItem(cur, -(viewport / 6).toInt())
+        if (cur == null) return@LaunchedEffect
+        // One row of the line before stays in sight above the sung one.
+        val at = with(density) { (lyricStyle.lineHeight.toPx() + 26.dp.toPx() - top.toPx()).coerceAtLeast(0f) }
+        val item = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == cur }
+        if (item != null) state.animateScrollBy(item.offset - at, tween(600, easing = FastOutSlowInEasing))
+        else state.animateScrollToItem(cur, -at.toInt())
     }
+    // Room under the last lines, so they reach the same place near the top.
+    val tail = with(density) { (viewport * 0.72f).toDp() }.coerceAtLeast(90.dp)
     LazyColumn(
         state = state,
-        modifier = Modifier.fillMaxSize().onSizeChanged { viewport = it.height.toFloat() },
-        contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = top, bottom = 90.dp),
+        modifier = Modifier.fillMaxSize().onSizeChanged { viewport = it.height.toFloat() }.fadeEdges(28.dp, 40.dp),
+        contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = top, bottom = tail),
         verticalArrangement = Arrangement.spacedBy(26.dp),
     ) {
         itemsIndexed(l.synced) { i, (time, line) ->
-            val color by animateColorAsState(Color.White.copy(alpha = if (i == cur) 1f else 0.34f), tween(350), label = "line")
+            // In the colour, not a layer: a faded layer would clip the blur at the line's edges.
+            val bright by animateFloatAsState(lyricAlpha(i, cur), tween(400), label = "line")
+            val color = Color.White.copy(alpha = bright)
             // Android 12 and newer can blur; older ones only fade.
             val soft by animateDpAsState(
-                if (cur == null || dragged || picked.isNotEmpty()) 0.dp else (kotlin.math.abs(i - cur) * 1.6f).coerceAtMost(7f).dp,
-                tween(350), label = "soft",
+                if (dragged || picked.isNotEmpty()) 0.dp else lyricBlur(i, cur).dp,
+                tween(400), label = "soft",
             )
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
@@ -934,23 +976,8 @@ private fun BoxScope.LyricsLines(vm: AppViewModel, sung: Color, top: androidx.co
                 // Word by word (sources with word times): the sung line fills as it's sung.
                 val words = l.words.getOrNull(i)?.takeIf { it.isNotEmpty() && i == cur }
                 if (words != null) {
-                    val end = l.synced.getOrNull(i + 1)?.first ?: (words.last().first + 3f)
-                    var split by remember(i, l) { mutableStateOf("" to line) }
-                    LaunchedEffect(i, l, vm.player.playing, vm.player.visible) {
-                        // The exact place, a dozen times a second, only for this line.
-                        while (true) {
-                            split = com.rymplayer.data.WordTimes.sungSplit(words, end, vm.player.exactPosition())
-                            if (!vm.player.playing || !vm.player.visible) break
-                            kotlinx.coroutines.delay(80)
-                        }
-                    }
-                    Text(
-                        androidx.compose.ui.text.buildAnnotatedString {
-                            withStyle(androidx.compose.ui.text.SpanStyle(color = Color.White)) { append(split.first) }
-                            withStyle(androidx.compose.ui.text.SpanStyle(color = Color.White.copy(alpha = 0.35f))) { append(split.second) }
-                        },
-                        modifier = Modifier.fillMaxWidth(), style = lyricStyle,
-                    )
+                    val next = l.synced.getOrNull(i + 1)?.first
+                    SungLine(vm, words, next)
                 } else if (line.isBlank() && i == cur) InstrumentalDots()
                 else Text(line.ifEmpty { "♪" }, color = color, modifier = Modifier.fillMaxWidth(), style = lyricStyle)
                 // A Japanese song's romaji and English, small under the line.
@@ -982,6 +1009,72 @@ private fun BoxScope.LyricsLines(vm: AppViewModel, sung: Color, top: androidx.co
         }
     }
 }
+
+/** The line being sung, filling letter by letter; the whole line is one text, so Arabic stays joined. */
+@Composable
+private fun SungLine(vm: AppViewModel, words: List<Pair<Float, String>>, next: Float?) {
+    val joined = words.joinToString("") { it.second }
+    val text = joined.trim()
+    val lead = joined.length - joined.trimStart().length
+    var layout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    var sung by remember(words) { mutableFloatStateOf(0f) }
+    LaunchedEffect(words, next, vm.player.playing, vm.player.visible, vm.player.seeks) {
+        // Every frame, so the fill glides; it's read only while drawing.
+        while (true) {
+            sung = com.rymplayer.data.WordTimes.sungChars(words, next ?: Float.MAX_VALUE, vm.player.exactPosition()) - lead
+            if (!vm.player.playing || !vm.player.visible) break
+            androidx.compose.runtime.withFrameNanos { }
+        }
+    }
+    Box {
+        Text(text, color = Color.White.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth(), style = lyricStyle, onTextLayout = { layout = it })
+        Text(
+            text, color = Color.White, style = lyricStyle,
+            modifier = Modifier.fillMaxWidth().clearAndSetSemantics {}.drawWithContent {
+                val l = layout ?: return@drawWithContent
+                if (sung >= text.length) drawContent() else clipPath(sungPath(l, sung)) { this@drawWithContent.drawContent() }
+            },
+        )
+    }
+    // A long break after the line's last word: the dots wait it out.
+    if (next != null && next - words.last().first > com.rymplayer.data.WordTimes.LAST_WORD_SECS + 4f) {
+        val done by remember(words) { derivedStateOf { sung >= text.length } }
+        if (done) InstrumentalDots()
+    }
+}
+
+/** The shape of the first [sung] characters: whole ones, and part of the next from its own side. */
+private fun sungPath(l: TextLayoutResult, sung: Float): androidx.compose.ui.graphics.Path {
+    val length = l.layoutInput.text.length
+    val n = sung.coerceIn(0f, length.toFloat())
+    val whole = n.toInt()
+    val path = l.getPathForRange(0, whole)
+    if (whole < length) {
+        val box = l.getBoundingBox(whole)
+        val w = box.width * (n - whole)
+        val rtl = l.getBidiRunDirection(whole) == androidx.compose.ui.text.style.ResolvedTextDirection.Rtl
+        path.addRect(
+            if (rtl) androidx.compose.ui.geometry.Rect(box.right - w, box.top, box.right, box.bottom)
+            else androidx.compose.ui.geometry.Rect(box.left, box.top, box.left + w, box.bottom),
+        )
+    }
+    return path
+}
+
+/** Lines dissolve at the top and bottom instead of being cut. */
+private fun Modifier.fadeEdges(top: androidx.compose.ui.unit.Dp, bottom: androidx.compose.ui.unit.Dp) =
+    graphicsLayer(compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen).drawWithContent {
+        drawContent()
+        val t = top.toPx()
+        val b = bottom.toPx()
+        val clear = listOf(Color.Transparent, Color.Black)
+        drawRect(Brush.verticalGradient(clear, startY = 0f, endY = t), size = size.copy(height = t), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+        drawRect(
+            Brush.verticalGradient(clear.reversed(), startY = size.height - b, endY = size.height),
+            topLeft = androidx.compose.ui.geometry.Offset(0f, size.height - b), size = size.copy(height = b),
+            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+        )
+    }
 
 /** A sung line: big and heavy, and an Arabic one starts from the right. */
 private val lyricStyle = androidx.compose.ui.text.TextStyle(

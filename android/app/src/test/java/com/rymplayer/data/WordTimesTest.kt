@@ -28,10 +28,12 @@ class WordTimesTest {
     @Test
     fun theSungPartGrowsLetterByLetter() {
         val words = listOf(1f to "Hello ", 2f to "world")
-        assertEquals("" to "Hello world", WordTimes.sungSplit(words, 3f, 0.5f))
-        assertEquals("Hello " to "world", WordTimes.sungSplit(words, 3f, 2f))
-        assertEquals("Hello wor" to "ld", WordTimes.sungSplit(words, 3f, 2.6f))
-        assertEquals("Hello world" to "", WordTimes.sungSplit(words, 3f, 9f))
+        assertEquals(0f, WordTimes.sungChars(words, 3f, 0.5f), 0.01f)
+        assertEquals(6f, WordTimes.sungChars(words, 3f, 2f), 0.01f)
+        assertEquals(8.5f, WordTimes.sungChars(words, 3f, 2.5f), 0.01f)
+        assertEquals(11f, WordTimes.sungChars(words, 3f, 9f), 0.01f)
+        // The last word doesn't crawl through a long break before the next line.
+        assertEquals(11f, WordTimes.sungChars(words, 30f, 4.6f), 0.01f)
     }
 
     @Test
@@ -45,5 +47,19 @@ class WordTimesTest {
         val raw = "krc1".toByteArray() + ByteArray(n) { i -> (buf[i].toInt() xor key[i % key.size]).toByte() }
         assertEquals("[1000,2000]<0,500,0>hi", WordTimes.decodeKrc(raw))
         assertNull(WordTimes.decodeKrc("nope".toByteArray()))
+    }
+
+    @Test
+    fun lyricLinesFadeAndSoftenWithDistance() {
+        assertEquals(1f, lyricAlpha(5, 5), 0.01f)
+        assertEquals(0f, lyricBlur(5, 5), 0.01f)
+        // The line just sung is already farther than the one coming.
+        assertTrue(lyricAlpha(4, 5) < lyricAlpha(6, 5))
+        assertTrue(lyricBlur(4, 5) > lyricBlur(6, 5))
+        assertEquals(0.2f, lyricAlpha(40, 5), 0.01f)
+        assertEquals(12f, lyricBlur(40, 5), 0.01f)
+        // Before the first line: even and clear.
+        assertEquals(0.5f, lyricAlpha(3, null), 0.01f)
+        assertEquals(0f, lyricBlur(3, null), 0.01f)
     }
 }
