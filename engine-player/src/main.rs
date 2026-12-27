@@ -58,6 +58,8 @@ mod wayland_glass;
 struct Gpu {
     #[cfg(target_os = "linux")]
     kwin_glass: Option<wayland_glass::KwinGlass>,
+    #[cfg(target_os = "linux")]
+    hyprland_refraction: bool,
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -3460,7 +3462,7 @@ impl App {
 
     fn desktop_glass_supported(&self) -> bool {
         #[cfg(target_os = "linux")]
-        return self.gpu.as_ref().is_some_and(|g| g.kwin_glass.as_ref().is_some_and(wayland_glass::KwinGlass::supported));
+        return self.gpu.as_ref().is_some_and(|g| g.hyprland_refraction || g.kwin_glass.as_ref().is_some_and(wayland_glass::KwinGlass::supported));
         #[cfg(not(target_os = "linux"))]
         cfg!(windows)
     }
@@ -4420,13 +4422,23 @@ impl ApplicationHandler<UserEvent> for App {
         let glass = glass::Glass::new(&device, &queue, config.format, [config.width, config.height], pictures);
         let now_tex = glass.views[4].texture().clone();
         #[cfg(target_os = "linux")]
-        let kwin_glass = (config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied)
+        let hyprland_refraction = {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied
+                && std::env::var_os("RYM_HYPRLAND_REFRACTION").as_deref() == Some(std::ffi::OsStr::new("1"))
+                && std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+                && window.window_handle().is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)))
+        };
+        #[cfg(target_os = "linux")]
+        let kwin_glass = (!hyprland_refraction && config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied)
             .then(|| wayland_glass::KwinGlass::new(window.clone())).flatten();
         #[cfg(target_os = "linux")]
-        trace(format_args!("KWin blur available: {}", kwin_glass.is_some()));
+        trace(format_args!("Wayland glass: compositor blur available={}, Hyprland refraction enabled={}", kwin_glass.is_some(), hyprland_refraction));
         let mut g = Gpu {
             #[cfg(target_os = "linux")]
             kwin_glass,
+            #[cfg(target_os = "linux")]
+            hyprland_refraction,
             desired: [config.width, config.height],
             force_fit: true,
             window,
