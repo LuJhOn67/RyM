@@ -52,7 +52,12 @@ const SONG_SECS: f32 = 200.0;
 /// Back, play/pause, next.
 const BUTTONS: usize = 3;
 
+#[cfg(target_os = "linux")]
+mod wayland_glass;
+
 struct Gpu {
+    #[cfg(target_os = "linux")]
+    kwin_glass: Option<wayland_glass::KwinGlass>,
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -1856,7 +1861,7 @@ impl App {
                 let back = if self.pill_mode() { Page::Home } else { Page::Songs };
                 self.set_page(if self.page == Page::Queue { back } else { Page::Queue });
             }
-            Key::Character(c) if cfg!(windows) && c.eq_ignore_ascii_case("g") && !ctrl => {
+            Key::Character(c) if self.desktop_glass_supported() && c.eq_ignore_ascii_case("g") && !ctrl => {
                 self.desktop_glass = !self.desktop_glass;
                 if let Some(tb) = &self.taskbar {
                     tb.set_backdrop(self.desktop_glass);
@@ -3453,8 +3458,15 @@ impl App {
         self.config.volume_max.clamp(1.0, 3.0)
     }
 
+    fn desktop_glass_supported(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.gpu.as_ref().is_some_and(|g| g.kwin_glass.as_ref().is_some_and(wayland_glass::KwinGlass::supported));
+        #[cfg(not(target_os = "linux"))]
+        cfg!(windows)
+    }
+
     fn see_through(&self) -> bool {
-        sees_desktop(self.desktop_glass, self.style, look::theme(&self.config, self.light_mode).is_some())
+        sees_desktop(self.desktop_glass && self.desktop_glass_supported(), self.style, look::theme(&self.config, self.light_mode).is_some())
     }
 
     /// How solid Expressive's panels are: over the desktop it shows a little through them.
@@ -3509,7 +3521,7 @@ impl App {
                 ("window_height", Some(v)) => self.window_size[1] = v.clamp(300.0, 8000.0),
                 ("desktop_glass", _) => {
                     // A file saved elsewhere or by an older build may say true.
-                    self.desktop_glass = cfg!(windows) && value == "true";
+                    self.desktop_glass = cfg!(any(windows, target_os = "linux")) && value == "true";
                     if let Some(tb) = &self.taskbar {
                         tb.set_backdrop(self.desktop_glass);
                     }
@@ -4407,7 +4419,14 @@ impl ApplicationHandler<UserEvent> for App {
         self.fonts = Some(fonts);
         let glass = glass::Glass::new(&device, &queue, config.format, [config.width, config.height], pictures);
         let now_tex = glass.views[4].texture().clone();
+        #[cfg(target_os = "linux")]
+        let kwin_glass = (config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied)
+            .then(|| wayland_glass::KwinGlass::new(window.clone())).flatten();
+        #[cfg(target_os = "linux")]
+        trace(format_args!("KWin blur available: {}", kwin_glass.is_some()));
         let mut g = Gpu {
+            #[cfg(target_os = "linux")]
+            kwin_glass,
             desired: [config.width, config.height],
             force_fit: true,
             window,
@@ -4834,7 +4853,18 @@ impl App {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    fn sync_capture(&mut self) {
+        if let Some(glass) = self.gpu.as_mut().and_then(|g| g.kwin_glass.as_mut()) {
+            glass.refresh();
+        }
+        let enabled = self.see_through();
+        if let Some(glass) = self.gpu.as_mut().and_then(|g| g.kwin_glass.as_mut()) {
+            glass.set_enabled(enabled);
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     fn sync_capture(&mut self) {}
 
     /// Answers from the background, the playing song and what follows it: everything that must
@@ -5328,7 +5358,9 @@ impl App {
             }
             _ => [0.0, 0.0, 0.0, flags],
         };
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        let cap = [0.0, 0.0, 0.0, flags + if self.see_through() { 32.0 } else { 0.0 }];
+        #[cfg(not(any(windows, target_os = "linux")))]
         let cap = [0.0, 0.0, 0.0, flags];
         // The drops fall on the glass shapes and on what the UI drew this frame (covers, buttons).
         if rains(self.rain_on, self.style, self.rain_amount, self.drops.wet()) {
@@ -5727,7 +5759,7 @@ fn main() {
         accesskit: None,
         taskbar: None,
         // Only Windows can blur what is behind a window: elsewhere the desktop would show raw.
-        desktop_glass: cfg!(windows),
+        desktop_glass: cfg!(any(windows, target_os = "linux")),
         // `RYM_ENGINE_CAPTURE=1` turns it on for a run without touching the theme file (for testing).
         desktop_capture: std::env::var_os("RYM_ENGINE_CAPTURE").is_some(),
         song_color: true,

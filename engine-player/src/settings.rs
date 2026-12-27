@@ -261,8 +261,7 @@ impl App {
                 a.save_theme();
             }),
         ];
-        // Only Windows blurs or pictures the desktop behind a window.
-        if cfg!(windows) {
+        if self.desktop_glass_supported() {
             rows.insert(0, self.switch("زجاج يطلع سطح المكتب من وراه", "See the desktop through the glass", self.desktop_glass, |a| {
                 a.desktop_glass ^= true;
                 if let Some(tb) = &a.taskbar {
@@ -271,6 +270,8 @@ impl App {
                 a.save_theme();
                 a.say_glass();
             }));
+        }
+        if cfg!(windows) {
             rows.insert(1, self.switch("انكسار سطح المكتب", "Bend the desktop behind", self.desktop_capture, |a| {
                 a.desktop_capture ^= true;
                 if a.desktop_capture {
