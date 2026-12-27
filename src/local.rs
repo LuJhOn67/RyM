@@ -47,8 +47,41 @@ type Stamp = (u64, Option<SystemTime>);
 /// Every song in `folders` (and their subfolders), sorted by artist, album and track number.
 /// Reads new and changed files' tags, so the first time is slow: call it off the UI thread.
 pub fn scan(folders: &[PathBuf]) -> Vec<Track> {
-    // The number goes up when `read` changes what it takes from a file.
-    scan_with(folders, &crate::data_dir().join("library-v1.json"))
+    scan_with(folders, &index_path())
+}
+
+/// What [`scan`] keeps. The number goes up when `read` changes what it takes from a file.
+fn index_path() -> PathBuf {
+    crate::data_dir().join("library-v1.json")
+}
+
+/// Songs in `folders` holding every word typed (title, artist or album), for showing while the
+/// network answers. Read from the last scan's index: no folder is walked, no file is opened.
+/// shortcut: a file added since the last scan isn't found until the Downloads list is opened.
+pub fn matches(query: &str, folders: &[PathBuf], limit: usize) -> Vec<Track> {
+    matches_in(query, folders, limit, &index_path())
+}
+
+fn matches_in(query: &str, folders: &[PathBuf], limit: usize, index: &Path) -> Vec<Track> {
+    let query = crate::api::folded(query);
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let known: HashMap<String, (Stamp, u32, Track)> = std::fs::read(index).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut hits: Vec<Track> = known
+        .into_iter()
+        // A folder taken out of the settings stays in the index until the next scan.
+        .filter(|(path, _)| folders.iter().any(|f| Path::new(path).starts_with(f)))
+        .map(|(_, (_, _, t))| t)
+        .filter(|t| {
+            let text = crate::api::folded(&format!("{} {} {}", t.title, t.artist, t.album));
+            words.iter().all(|w| text.contains(w))
+        })
+        .collect();
+    // The index is a map: the order must not change from one search to the next.
+    hits.sort_by_cached_key(|t| (!crate::api::folded(&t.title).starts_with(&query), crate::api::folded(&t.artist), crate::api::folded(&t.title), t.video_id.clone()));
+    hits.into_iter().filter(|t| path_of(&t.video_id).is_some_and(|p| p.is_file())).take(limit).collect()
 }
 
 /// [`scan`], keeping what the tags said in `index`.
@@ -194,6 +227,30 @@ mod tests {
         assert_eq!(titles(), ["name"]);
         drop(held);
         assert_eq!(titles(), ["Tagged"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn matches_come_from_the_index_and_only_from_the_folders_asked() {
+        let dir = std::env::temp_dir().join(format!("rym-match-{}", std::process::id()));
+        let (music, other) = (dir.join("music"), dir.join("other"));
+        std::fs::create_dir_all(&music).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let index = dir.join("index.json");
+        song_file(&music.join("فيروز - أغنية الحياة.wav"), "أغنية الحياة");
+        song_file(&music.join("Band - Life Song.wav"), "Life Song");
+        song_file(&music.join("Band - A Life.wav"), "A Life");
+        song_file(&other.join("Band - Life Elsewhere.wav"), "Life Elsewhere");
+        let find = |q: &str, limit| matches_in(q, std::slice::from_ref(&music), limit, &index).into_iter().map(|t| t.title).collect::<Vec<_>>();
+        assert!(find("life", 5).is_empty(), "nothing scanned yet");
+        scan_with(&[music.clone(), other.clone()], &index);
+        // Titles that start with what was typed come first; the other folder isn't asked.
+        assert_eq!(find("LIFE", 5), ["Life Song", "A Life"]);
+        assert_eq!(find("life band", 1), ["A Life"]);
+        assert_eq!(find("اغنيه فيروز", 5), ["أغنية الحياة"]);
+        assert!(find("  ", 5).is_empty());
+        std::fs::remove_file(music.join("Band - Life Song.wav")).unwrap();
+        assert_eq!(find("life", 5), ["A Life"], "a file that's gone isn't offered");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -319,6 +319,8 @@ struct App {
     ticket: u64,
     /// Bumped on every search, so a slow earlier one can't replace a later one's songs.
     searches: u64,
+    /// This device's matches, on screen while their search's network answer is on its way.
+    local_shown: Option<LocalShown>,
     /// The glass's look (see STYLES), and the cover's average colour for the last one.
     style: usize,
     tint: [u8; 3],
@@ -951,6 +953,8 @@ enum Got {
     Segments(u64, rymplayer::sponsorblock::Segments),
     /// A search's songs, and which search it was (see `searches`).
     Found(u64, anyhow::Result<Vec<Track>>),
+    /// The library's matches for a search, sent before its `Found`.
+    Local(u64, Vec<Track>),
     /// Smart radio tracks generated from a seed song.
     Radio(String, bool, anyhow::Result<Vec<Track>>),
     Downloaded(String, anyhow::Result<std::path::PathBuf>),
@@ -2020,7 +2024,59 @@ impl App {
             }
         }
         self.show(&format!("…\n{q}"));
-        self.ask(async move { Got::Found(n, async { rymplayer::api::Api::guest().await?.search(q).await }.await) });
+        let (tx, wake, dirs) = (self.tx.clone(), self.wake.clone(), self.local_dirs());
+        self.ask(async move {
+            let words = q.clone();
+            let online = tokio::spawn(async move { rymplayer::api::Api::guest().await?.search(words).await });
+            let hits = tokio::task::spawn_blocking(move || rymplayer::local::matches(&q, &dirs, LOCAL_HITS)).await.unwrap_or_default();
+            // Sent from this same job, so it can't arrive after the network's answer.
+            if !hits.is_empty() {
+                let _ = tx.send(Got::Local(n, hits));
+                if let Some(w) = &wake {
+                    let _ = w.send_event(UserEvent::Wake);
+                }
+            }
+            Got::Found(n, online.await.unwrap_or_else(|e| Err(e.into())))
+        });
+    }
+
+    /// RyM's folders: Music, the ones from the settings, and where RyM saves.
+    fn local_dirs(&self) -> Vec<std::path::PathBuf> {
+        let mut dirs = rymplayer::local::folders(&self.config.local_folders);
+        let saved = rymplayer::stream::music_dir();
+        if !dirs.contains(&saved) {
+            dirs.push(saved);
+        }
+        dirs
+    }
+
+    /// Lists this device's matches without playing any: the playing song and the queue stay.
+    fn show_local(&mut self, search: u64, hits: Vec<Track>) {
+        let title = self.tr("البحث (الي على جهازك أولاً)", "Search (on this device first)").to_string();
+        let queued: Vec<Track> = self.queue.iter().filter_map(|&i| self.tracks.get(i).cloned()).collect();
+        self.song = keep_playing(&mut self.tracks, self.song, hits);
+        self.queue = keep_queue(&mut self.tracks, queued);
+        self.playlists.clear();
+        self.reset_scroll();
+        self.kb_row = None;
+        self.list_in = 0.0;
+        self.view_title = Some(title.clone());
+        let ids = self.tracks.iter().map(|t| t.video_id.clone()).collect();
+        self.local_shown = Some(LocalShown { search, title, ids, ticket: self.ticket, queue: self.queue.clone() });
+    }
+
+    /// The network's answer to a search whose local matches are on screen.
+    fn add_to_local(&mut self, shown: LocalShown, found: Vec<Track>) {
+        // Another list was opened meanwhile: it isn't touched.
+        if !self.playlists.is_empty() || !shown.listed(&self.tracks, self.view_title.as_deref()) {
+            return;
+        }
+        let picked = shown.picked(self.ticket, self.kb_row, &self.queue);
+        if let Some(row) = add_online(&mut self.tracks, found, picked) {
+            self.queue.clear();
+            self.playing = true;
+            self.skip(row as isize - self.song as isize);
+        }
     }
 
     /// Runs `job` in the background; its answer comes back as a `Got` and wakes the window.
@@ -2120,12 +2176,7 @@ impl App {
             Shelf::Home => self.ask_account(async move { Got::List(shelf, async { signed().await?.home().await }.await) }),
             Shelf::Mine => self.ask_account(async move { Got::Playlists(shelf, async { signed().await?.library_playlists().await }.await) }),
             Shelf::Downloads => {
-                // RyM's folders: Music, the ones from the settings, and where RyM saves.
-                let mut dirs = rymplayer::local::folders(&self.config.local_folders);
-                let saved = rymplayer::stream::music_dir();
-                if !dirs.contains(&saved) {
-                    dirs.push(saved);
-                }
+                let dirs = self.local_dirs();
                 self.ask(async move {
                     let list = tokio::task::spawn_blocking(move || rymplayer::local::scan(&dirs)).await.unwrap_or_default();
                     Got::List(shelf, Ok(list))
@@ -5049,7 +5100,11 @@ impl App {
                 }
                 // The first result plays, its name on the bar.
                 Got::Found(n, _) if n != self.searches => {}
-                Got::Found(_, Ok(found)) if !found.is_empty() => self.play_from(found, 0),
+                Got::Local(n, hits) if n == self.searches => self.show_local(n, hits),
+                Got::Found(n, Ok(found)) if !found.is_empty() => match self.local_shown.take_if(|s| s.search == n) {
+                    Some(shown) => self.add_to_local(shown, found),
+                    None => self.play_from(found, 0),
+                },
                 Got::List(shelf, _) | Got::Playlists(shelf, _) if shelf != self.shelf => {}
                 Got::List(shelf, Ok(list)) if !list.is_empty() => {
                     if shelf == Shelf::Home {
@@ -5131,10 +5186,15 @@ impl App {
                 }
                 Got::List(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "فاضية" } else { "Empty" }).to_string(), |e| e.to_string()))),
                 Got::Playlists(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "ماكو قوائم" } else { "No playlists" }).to_string(), |e| e.to_string()))),
-                Got::Found(_, r) => {
+                Got::Found(n, r) => {
                     let fallback = if self.config.arabic { "ماكو نتائج" } else { "No results" };
                     let why = r.err().map_or(fallback.to_string(), |e| e.to_string());
-                    self.show(&format!("{why}\n{PANEL}"));
+                    // The library's matches stay listed, and the song's panel with them.
+                    if self.local_shown.take_if(|s| s.search == n).is_some() {
+                        self.toast(why);
+                    } else {
+                        self.show(&format!("{why}\n{PANEL}"));
+                    }
                 }
                 _ => {}
             }
@@ -5576,6 +5636,37 @@ fn row_of(tracks: &mut Vec<Track>, t: Track) -> usize {
     })
 }
 
+/// Library matches listed for a search, at most: the network's own stay in sight under them.
+const LOCAL_HITS: usize = 5;
+
+/// The list as a search's library matches left it, to check the network's answer against.
+struct LocalShown {
+    search: u64,
+    title: String,
+    ids: Vec<String>,
+    ticket: u64,
+    queue: Vec<usize>,
+}
+
+impl LocalShown {
+    /// The list on screen is still this one.
+    fn listed(&self, tracks: &[Track], title: Option<&str>) -> bool {
+        title == Some(self.title.as_str()) && tracks.iter().map(|t| &t.video_id).eq(&self.ids)
+    }
+
+    /// The user chose something since: a song, a highlighted row, or the queue.
+    fn picked(&self, ticket: u64, kb_row: Option<usize>, queue: &[usize]) -> bool {
+        ticket != self.ticket || kb_row.is_some() || queue != self.queue.as_slice()
+    }
+}
+
+/// Puts the network's songs under the listed ones, so no row moves. Returns the row to play: the
+/// first of them, unless the user has picked something meanwhile.
+fn add_online(tracks: &mut Vec<Track>, found: Vec<Track>, picked: bool) -> Option<usize> {
+    let rows: Vec<usize> = found.into_iter().map(|t| row_of(tracks, t)).collect();
+    rows.first().copied().filter(|_| !picked)
+}
+
 fn keep_playing(tracks: &mut Vec<Track>, song: usize, list: Vec<Track>) -> usize {
     let now = tracks.get(song).cloned();
     *tracks = list;
@@ -5709,6 +5800,7 @@ fn main() {
         query: String::new(),
         ticket: 0,
         searches: 0,
+        local_shown: None,
         style: 0,
         disp: DISP0,
         saved: String::new(),
@@ -6295,6 +6387,25 @@ mod tests {
         let song = |id: &str| rymplayer::api::Track { video_id: id.into(), title: String::new(), artist: String::new(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None };
         assert!(!super::has_video(&song("file:C:\\Music\\x&calc&.mp3")));
         assert!(super::has_video(&song("lYBUbBu4W08")));
+    }
+
+    #[test]
+    fn the_networks_answer_goes_under_the_local_matches_and_plays_only_untouched() {
+        use super::{LocalShown, add_online};
+        let song = |id: &str| rymplayer::api::Track { video_id: id.into(), title: String::new(), artist: String::new(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None };
+        let ids = |list: &[rymplayer::api::Track]| list.iter().map(|t| t.video_id.clone()).collect::<Vec<_>>();
+        let mut list = vec![song("now"), song("file:a")];
+        let shown = LocalShown { search: 1, title: "t".into(), ids: ids(&list), ticket: 7, queue: Vec::new() };
+        assert!(shown.listed(&list, Some("t")));
+        assert!(!shown.listed(&list, None), "another view");
+        assert!(!shown.listed(&list[..1], Some("t")), "another list");
+        assert!(!shown.picked(7, None, &[]));
+        assert!(shown.picked(8, None, &[]) && shown.picked(7, Some(1), &[]) && shown.picked(7, None, &[1]));
+        // The first online song plays, never a local one; no row moves and none is listed twice.
+        assert_eq!(add_online(&mut list, vec![song("x"), song("now")], false), Some(2));
+        assert_eq!(ids(&list), ["now", "file:a", "x"]);
+        assert_eq!(add_online(&mut list, vec![song("y")], true), None);
+        assert_eq!(ids(&list), ["now", "file:a", "x", "y"]);
     }
 
     #[test]
