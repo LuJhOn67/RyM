@@ -928,7 +928,7 @@ fn merge_search_items(suggestions: &[rymplayer::api::Suggestion], local: &[Strin
     let mut out: Vec<(String, bool, Option<String>)> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     let mut push = |text: String, hist: bool, tok: Option<String>| {
-        let key = text.trim().to_lowercase();
+        let key = rymplayer::api::folded(text.trim());
         if key.is_empty() || seen.iter().any(|s| s == &key) {
             return;
         }
@@ -937,7 +937,8 @@ fn merge_search_items(suggestions: &[rymplayer::api::Suggestion], local: &[Strin
     };
     for s in local {
         if q.is_empty() || rymplayer::api::folded(s).contains(&q) {
-            let tok = suggestions.iter().find(|r| r.text.eq_ignore_ascii_case(s)).and_then(|r| r.forget.clone());
+            let same = rymplayer::api::folded(s.trim());
+            let tok = suggestions.iter().find(|r| rymplayer::api::folded(r.text.trim()) == same).and_then(|r| r.forget.clone());
             push(s.clone(), true, tok);
         }
     }
@@ -964,6 +965,8 @@ mod tests {
     #[test]
     fn a_past_search_is_found_without_its_hamza() {
         assert_eq!(merge_search_items(&[], &["أغاني".to_string()], "اغا").len(), 1);
+        // The two spellings are one search.
+        assert_eq!(merge_search_items(&[], &["أغاني".to_string(), "اغاني".to_string()], "").len(), 1);
     }
 
     #[test]
