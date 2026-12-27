@@ -85,12 +85,13 @@ async fn kept<T: Clone>(slot: &Mutex<Option<(Instant, T)>>, ttl: Duration, make:
     Ok(value)
 }
 
+static GUEST: Mutex<Option<(Instant, Api)>> = Mutex::new(None);
+
 impl Api {
     /// The signed-out client, kept for an hour: a new one first loads music.youtube.com for a
     /// visitor id and opens its own connection, which every search then paid for.
     pub async fn guest() -> Result<Api> {
-        static KEPT: Mutex<Option<(Instant, Api)>> = Mutex::new(None);
-        kept(&KEPT, Duration::from_secs(3600), Api::new_guest()).await
+        kept(&GUEST, Duration::from_secs(3600), Api::new_guest()).await
     }
 
     async fn new_guest() -> Result<Api> {
@@ -150,8 +151,14 @@ impl Api {
     }
 
     pub async fn search(self, query: String) -> Result<Vec<Track>> {
+        let guest = !self.logged_in();
         let cookie = self.cookie();
-        crate::ytmusicapi::hybrid("search", crate::ytmusicapi::search(query.clone(), "songs", cookie), || self.builtin_search(query)).await
+        let found = crate::ytmusicapi::hybrid("search", crate::ytmusicapi::search(query.clone(), "songs", cookie), || self.builtin_search(query)).await;
+        // A kept visitor YouTube turns away would fail every search for the hour.
+        if guest && found.is_err() {
+            *GUEST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        found
     }
 
     /// The built-in engine's search (ytmapi-rs over InnerTube).
