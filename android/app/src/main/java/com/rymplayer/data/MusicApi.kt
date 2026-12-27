@@ -278,6 +278,9 @@ class MusicApi(private val cookie: String?) {
         return out.values.take(limit)
     }
 
+    /** The artist page's header, for the player's card. */
+    suspend fun artistCard(id: String): ArtistHeader? = artistHeader(browse(id))
+
     /**
      * An artist's whole catalogue: every song (the page's "See all" list, not just the top five),
      * then their albums and singles (each shelf's "See all" grid) to open.
@@ -576,6 +579,17 @@ class ApiException(message: String) : Exception(message)
 class SignedOutException : Exception("YouTube Music says you're signed out")
 
 /** Every object stored under `key`, anywhere in the tree (depth-first). */
+/** What the player shows about an artist. */
+data class ArtistHeader(val name: String, val photo: String?, val followers: String)
+
+fun artistHeader(page: JsonElement): ArtistHeader? {
+    val h = page.at("header/musicImmersiveHeaderRenderer") ?: page.at("header/musicVisualHeaderRenderer") ?: return null
+    val photo = h.at("thumbnail/musicThumbnailRenderer/thumbnail/thumbnails").arr.lastOrNull()?.at("url").str
+    val button = h.at("subscriptionButton/subscribeButtonRenderer")
+    val followers = button.at("longSubscriberCountText").runsText().ifEmpty { button.at("subscriberCountText").runsText() }
+    return ArtistHeader(h.at("title").runsText(), photo, followers)
+}
+
 fun JsonElement.findAll(key: String): List<JsonElement> {
     val out = mutableListOf<JsonElement>()
     fun walk(e: JsonElement) {

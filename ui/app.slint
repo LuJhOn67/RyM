@@ -1595,7 +1595,7 @@ component Lyrics inherits Rectangle {
             // The stage: the lines start a third of the way down, and the last can come up there.
             padding-top: root.bare ? root.height * 0.32 : 20px * Ui.k;
             padding-bottom: root.bare ? root.height * 0.5 : 20px * Ui.k;
-            spacing: (root.bare ? 18px : 10px) * Ui.k;
+            spacing: (root.bare ? 30px : 20px) * Ui.k;
             if App.lyrics-note != "": Text {
                 text: App.lyrics-note;
                 font-size: 18px * Ui.t;
@@ -1605,15 +1605,19 @@ component Lyrics inherits Rectangle {
             }
             for l[i] in App.lyrics: row := VerticalLayout {
                 spacing: 2px * Ui.k;
-                // The sung line comes to about a third of the way down (by where it really is).
+                // As Apple Music does it: the sung line near the top, the others fading with their
+                // distance from it.
+                property <int> away: App.lyric-line < 0 ? 1 : abs(i - App.lyric-line);
+                property <float> faded: l.state == 1 ? 1 : max(0.12, 0.42 - self.away * 0.07);
+                property <bool> dots: l.state == 1 && l.text == "♪";
                 property <bool> sung-now: l.state == 1;
                 changed sung-now => {
                     if (self.sung-now) {
-                        root.glide-to = round(max(flick.height - flick.content-height, min(0px, -self.y + flick.height / 3)) / 1px) * 1px;
+                        root.glide-to = round(max(flick.height - flick.content-height, min(0px, -self.y + flick.height / 5)) / 1px) * 1px;
                     }
                 }
                 lbox := Rectangle {
-                    height: line.preferred-height;
+                    height: row.dots ? 34px * Ui.k : line.preferred-height;
                     border-radius: (6px * Ui.k) * Theme.round;
                     background: l.picked ? Theme.accent.with-alpha(0.22) : transparent;
                     // The sung line filling word by word, letter by letter, when its source has word times.
@@ -1621,13 +1625,13 @@ component Lyrics inherits Rectangle {
                     line := Text {
                         width: parent.width;
                         text: l.text;
-                        font-size: App.lyrics-size * root.grow * (l.state == 1 ? 1.14 : 1.0) * 1px * Ui.k;
+                        visible: !row.dots;
+                        font-size: App.lyrics-size * root.grow * (l.state == 1 ? 1.3 : 1.24) * 1px * Ui.k;
                         animate font-size { duration: 320ms * Ui.motion; easing: ease-out; }
-                        font-weight: 700;
+                        font-weight: 800;
                         wrap: word-wrap;
                         horizontal-alignment: l.rtl ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
-                        // To come: see-through; sung now: white; sung: a little white left.
-                        color: lbox.by-word ? transparent : root.ink.with-alpha(l.state == 1 ? 1 : (l.state == 2 ? 0.55 : 0.3));
+                        color: lbox.by-word ? transparent : root.ink.with-alpha(row.faded);
                         animate color { duration: 350ms * Ui.motion; easing: ease-out; }
                     }
                     if lbox.by-word: StyledText {
@@ -1635,6 +1639,21 @@ component Lyrics inherits Rectangle {
                         text: @markdown("<font color='\{root.ink}'>\{l.sung}</font><font color='\{root.ink.with-alpha(0.32)}'>\{l.left}</font>");
                         default-font-size: line.font-size;
                         horizontal-alignment: line.horizontal-alignment;
+                    }
+                    // Three breathing dots while a part with no words plays.
+                    if row.dots: HorizontalLayout {
+                        alignment: l.rtl ? end : start;
+                        spacing: 12px * Ui.k;
+                        for n in 3: VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 13px * Ui.k;
+                                height: self.width;
+                                border-radius: self.width / 2;
+                                background: root.ink;
+                                opacity: 0.3 + 0.7 * abs(sin(animation-tick() / 1.4s * 180deg - n * 35deg));
+                            }
+                        }
                     }
                     TouchArea {
                         mouse-cursor: pointer;

@@ -58,6 +58,8 @@ object I18n {
         "Up next" to "التالي",
         "Now playing" to "يُشغَّل الآن",
         "Lyrics" to "الكلمات",
+        "Show" to "عرض",
+        "About the artist" to "عن الفنان",
         "New for you" to "جديد لك",
         "Playlist" to "قائمة تشغيل",
         "Auto playlist" to "قائمة تلقائية",
