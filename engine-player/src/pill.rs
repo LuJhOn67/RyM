@@ -924,7 +924,7 @@ fn confirm_forget(armed: &mut Option<String>, text: &str, in_account: bool) -> b
 /// Combines YouTube Music suggestions/history with local recent searches, deduped case-insensitively.
 /// Returns `(text, is_history, forget_token)` with history entries first.
 fn merge_search_items(suggestions: &[rymplayer::api::Suggestion], local: &[String], query: &str) -> Vec<(String, bool, Option<String>)> {
-    let q = query.trim().to_lowercase();
+    let q = rymplayer::api::folded(query.trim());
     let mut out: Vec<(String, bool, Option<String>)> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     let mut push = |text: String, hist: bool, tok: Option<String>| {
@@ -936,7 +936,7 @@ fn merge_search_items(suggestions: &[rymplayer::api::Suggestion], local: &[Strin
         out.push((text, hist, tok));
     };
     for s in local {
-        if q.is_empty() || s.to_lowercase().contains(&q) {
+        if q.is_empty() || rymplayer::api::folded(s).contains(&q) {
             let tok = suggestions.iter().find(|r| r.text.eq_ignore_ascii_case(s)).and_then(|r| r.forget.clone());
             push(s.clone(), true, tok);
         }
@@ -959,6 +959,11 @@ mod tests {
         assert_eq!(fit_size(200.0, 1000.0, 1.5), 102.0);
         // A bigger setting never pushes the sung line past the room, nor under the resting one.
         assert_eq!(fit_size(1360.0, 1000.0, 1.5), 50.0);
+    }
+
+    #[test]
+    fn a_past_search_is_found_without_its_hamza() {
+        assert_eq!(merge_search_items(&[], &["أغاني".to_string()], "اغا").len(), 1);
     }
 
     #[test]

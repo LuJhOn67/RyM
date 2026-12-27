@@ -731,17 +731,27 @@ impl Api {
 /// A name for comparing: lower case, letters and digits only, Arabic letters in one form (أ إ آ
 /// as ا, ة as ه, ى as ي, no tashkeel or tatweel).
 fn plain_name(s: &str) -> String {
-    s.to_lowercase()
-        .chars()
-        .filter_map(|c| match c {
-            'أ' | 'إ' | 'آ' => Some('ا'),
-            'ة' => Some('ه'),
-            'ى' => Some('ي'),
-            '\u{064B}'..='\u{065F}' | 'ـ' => None,
-            c if c.is_alphanumeric() => Some(c),
-            _ => None,
-        })
-        .collect()
+    folded(s).chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// Lower case, Arabic written one way (see [`fold`]): for matching typed text.
+pub fn folded(text: &str) -> String {
+    text.to_lowercase().chars().filter_map(fold).collect()
+}
+
+/// One Arabic letter or digit written one way (the Persian yeh and keheh too); None for tashkeel
+/// and tatweel (Rust counts them as letters).
+pub(crate) fn fold(c: char) -> Option<char> {
+    match c {
+        'أ' | 'إ' | 'آ' | 'ٱ' => Some('ا'),
+        'ة' => Some('ه'),
+        'ى' | 'ی' => Some('ي'),
+        'ک' => Some('ك'),
+        '٠'..='٩' => char::from_digit(c as u32 - '٠' as u32, 10),
+        '۰'..='۹' => char::from_digit(c as u32 - '۰' as u32, 10),
+        '\u{064B}'..='\u{065F}' | '\u{0670}' | 'ـ' => None,
+        c => Some(c),
+    }
 }
 
 /// The words typed name this artist: the same name, or its start ("linkin" for Linkin Park), not
@@ -1027,20 +1037,9 @@ fn is_searched(words: &[String], t: &Track) -> bool {
     words.iter().all(|w| have.contains(w))
 }
 
-/// Lowercase words, with Arabic letters that are written several ways made one (أ إ آ → ا, ة → ه, ى → ي).
+/// Lowercase words, folded as [`fold`] does.
 fn search_words(text: &str) -> Vec<String> {
-    let folded: String = text
-        .to_lowercase()
-        .chars()
-        .map(|c| match c {
-            'أ' | 'إ' | 'آ' => 'ا',
-            'ة' => 'ه',
-            'ى' => 'ي',
-            c if c.is_alphanumeric() => c,
-            _ => ' ',
-        })
-        .collect();
-    folded.split_whitespace().map(String::from).collect()
+    folded(text).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
 }
 
 fn video_row(mut t: Track) -> Track {
@@ -1580,5 +1579,12 @@ mod lead_tests {
         let mut t = vec![row("s1", "غيرها", "س"), row("v1", "أغنية الحياة", "ف")];
         lead_with_video("اغنيه الحياه", &mut t, 1);
         assert_eq!(t[0].video_id, "v1");
+        // Tashkeel, tatweel and alif wasla don't hide a row, on either side.
+        let t = [row("s1", "ٱلرَّحْمَـٰن", "القارئ")];
+        assert!(!needs_youtube("الرحمن القارئ", &t));
+        assert!(!needs_youtube("اَلرَّحْمَن", &t));
+        // Persian yeh and keheh, and Arabic digits, as they're often typed and titled.
+        let t = [row("s1", "أغنیة کربلاء 1", "x")];
+        assert!(!needs_youtube("اغنية كربلاء ١", &t));
     }
 }

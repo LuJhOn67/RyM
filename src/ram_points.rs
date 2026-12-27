@@ -85,21 +85,9 @@ const QURAN_WEAK: &[&str] = &["الشيخ", "القارئ", "قارئ", "sheikh"
 /// Arabic word beginnings ("and", "the", "with the"...) a word may carry.
 const PREFIXES: [&str; 8] = ["وال", "بال", "فال", "لل", "ال", "و", "ب", "ف"];
 
-/// Letters only, lower case; Arabic without its vowel marks and with one form of alif, taa
-/// marbuta and yaa.
+/// Letters only, lower case, Arabic written one way (the search's [`folded`](crate::api::folded)).
 fn normalize(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '\u{064B}'..='\u{065F}' | '\u{0670}' | '\u{0640}' => {}
-            'أ' | 'إ' | 'آ' | 'ٱ' => out.push('ا'),
-            'ة' => out.push('ه'),
-            'ى' => out.push('ي'),
-            c if c.is_alphanumeric() => out.extend(c.to_lowercase()),
-            _ => out.push(' '),
-        }
-    }
-    out
+    crate::api::folded(s).chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect()
 }
 
 /// Each kind's words and phrases, normalized once.
@@ -1021,9 +1009,6 @@ pub fn unknown_for_ai(tracks: &[Track], max: usize) -> Vec<(String, Vec<String>)
 /// The AI's kinds for the artists in `asked` (as sent: [`unknown_for_ai`]'s names), kept; each
 /// artist asked is marked, told or not.
 pub fn learn_ai_kinds(asked: &[String], found: &HashMap<String, Kind>) {
-    if let Ok(mut m) = WHOLE.lock() {
-        m.clear();
-    }
     let _one = FILE.lock();
     let mut notes = Notes::load();
     for a in asked {
@@ -1037,6 +1022,7 @@ pub fn learn_ai_kinds(asked: &[String], found: &HashMap<String, Kind>) {
         notes.ai_asked.insert(key);
     }
     notes.save();
+    forget_whole();
 }
 
 /// How many artists the AI has put in a kind (for the settings).
@@ -1052,6 +1038,13 @@ pub fn kind_of_track(t: &Track) -> Kind {
 /// Songs already looked at by [`plays_whole`] (the answer kept, so the player's tick doesn't read
 /// the notes again and again).
 static WHOLE: std::sync::LazyLock<std::sync::Mutex<HashMap<String, bool>>> = std::sync::LazyLock::new(Default::default);
+
+/// After the new kinds are saved: cleared earlier, the player's tick could keep the old answer.
+fn forget_whole() {
+    if let Ok(mut m) = WHOLE.lock() {
+        m.clear();
+    }
+}
 
 /// Quran and talks play whole (backlog 47): no Smart Automix or crossfade into or out of them, so
 /// a verse or a sentence isn't cut or mixed with music.
@@ -1076,9 +1069,6 @@ pub fn blends(now: Option<&Track>, next: Option<&Track>) -> bool {
 
 /// The user says the song's artist is of `kind`: kept, and it wins over words and radios.
 pub fn correct(t: &Track, kind: Kind) {
-    if let Ok(mut m) = WHOLE.lock() {
-        m.clear();
-    }
     let _one = FILE.lock();
     let mut notes = Notes::load();
     let artist = first_artist(&t.artist);
@@ -1090,6 +1080,7 @@ pub fn correct(t: &Track, kind: Kind) {
     seen[kind as usize] = 12;
     notes.artists.insert(artist, seen);
     notes.save();
+    forget_whole();
 }
 
 /// How much of each kind is in `tracks` (the songs played lately, for the stats page).
@@ -1963,6 +1954,9 @@ mod tests {
         assert_eq!(word_kind(&t("a", "الحلقة الاولى", "الشيخ احمد")), Some(Kind::Quran), "the sheikh alone leans to Quran");
         assert_eq!(word_kind(&t("a", "محاضرة عن الصبر", "الشيخ احمد")), Some(Kind::Talk), "a stronger word wins over the sheikh");
         assert_eq!(word_kind(&t("a", "Episode 12", "My Podcast")), Some(Kind::Talk));
+        // Written with the Persian yeh or keheh, still a latmiya.
+        assert_eq!(word_kind(&t("a", "لطمیة", "x")), Some(Kind::Husseini));
+        assert_eq!(word_kind(&t("a", "کربلاء", "x")), Some(Kind::Husseini));
         // A singer named Hussein, a child (الطفل), a love song: songs.
         assert_eq!(word_kind(&t("a", "بشرة خير", "حسين الجسمي")), None);
         assert_eq!(word_kind(&t("a", "الطفل", "Someone")), None);
