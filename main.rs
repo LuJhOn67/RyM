@@ -3238,34 +3238,17 @@ impl App {
         }
         let pos = self.at + self.lyrics_offset;
         let now = self.lyrics.iter().rposition(|(t, _)| *t <= pos);
-        let has_rom = self.romaji.len() == self.lyrics.len() && self.config.romaji;
-        let f = pill::lyric_factor(self.config.lyrics_font);
-        let line = f * if has_rom { 62.0 * k } else { 48.0 * k };
+        let size = 28.0 * pill::lyric_factor(self.config.lyrics_font);
         // The lyrics start under the controls and seek bar.
         let first = seek_y + 38.0 * k;
-        let middle = (sh * 0.62).max(first + 2.0 * line);
-        for (i, (_, text)) in self.lyrics.iter().enumerate() {
-            let off = i as f32 - now.map_or(-1.0, |n| n as f32);
-            let y = middle + off * line;
-            if y < first || y > sh - if top > 0.0 { 40.0 } else { 140.0 } * k {
-                continue;
-            }
-            let lit = Some(i) == now;
-            if lit {
-                let start_t = self.lyrics[i].0;
-                let end_t = self.lyrics.get(i + 1).map_or(self.length(), |(t, _)| *t);
-                let fill = ((pos - start_t) / (end_t - start_t).max(0.2)).clamp(0.0, 1.0);
-                let [tw, th] = ui.measure(fonts, text, 30.0 * f);
-                let bw = (tw + 28.0 * k).min(sw - 32.0 * k);
-                let bx = (sw - bw) / 2.0;
-                let bh = th + 8.0 * k;
-                ui.rect([bx, y - 4.0 * k, bw, bh], bh / 2.0, [1.0, 1.0, 1.0, 0.08]);
-                ui.chosen([bx, y - 4.0 * k, bw * fill, bh], bh / 2.0, self.picked(0.22));
-            }
-            centred(ui, fonts, text, y, f * if lit { 30.0 } else { 24.0 }, if lit { 1.0 } else { 0.4 });
-            if has_rom && let Some(rom) = self.romaji.get(i) && !rom.is_empty() {
-                centred(ui, fonts, rom, y + f * if lit { 34.0 } else { 28.0 } * k, 15.0, if lit { 0.72 } else { 0.28 });
-            }
+        let bottom = sh - if top > 0.0 { 40.0 } else { 140.0 } * k;
+        let width = (sw - 64.0 * k).min(720.0 * k);
+        let area = [(sw - width) / 2.0, first, width, (bottom - first).max(0.0)];
+        let blocks = self.lyric_blocks(ui, fonts, width, size, k);
+        let p = now.map_or(-1.0, |n| n as f32);
+        if let Some(j) = self.draw_lyrics(ui, fonts, area, &blocks, blocks.top(p) - area[3] * 0.24, p, size, k) {
+            let f = lyric_frac(self.lyrics[j].0, self.lyrics_offset, self.length());
+            self.seek_to(f);
         }
     }
 

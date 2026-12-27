@@ -33,17 +33,60 @@ pub(super) fn fit_size(width_at_68: f32, max_w: f32, f: f32) -> f32 {
     (68.0 * f).min(68.0 * max_w / width_at_68.max(1.0)).max(34.0 * f.min(1.0))
 }
 
-/// The size a line is cut at and how much it is drawn scaled, `w` being how much it is the line
-/// sung now (0 to 1). On its way it is cut at the big size and scaled: cutting a new size for each
-/// step made the line jump and shake.
-fn lyric_size(w: f32, big: f32, rest: f32) -> (f32, f32) {
-    let rest = rest.min(big);
-    if w <= 0.001 {
-        (rest, 1.0)
-    } else if w >= 0.999 {
-        (big, 1.0)
-    } else {
-        (big, (rest + (big - rest) * w) / big)
+/// Right-to-left text (Arabic, Hebrew): its first letter says.
+fn rtl(s: &str) -> bool {
+    s.chars().find(|c| c.is_alphabetic()).is_some_and(|c| matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}'))
+}
+
+/// `text` cut into rows no wider than `max_w`, between words; a run with no spaces to cut at
+/// (Japanese, Chinese) is cut between letters.
+fn wrap(text: &str, max_w: f32, space: f32, mut width: impl FnMut(&str) -> f32) -> Vec<String> {
+    let mut rows = Vec::<String>::new();
+    let mut used = 0.0;
+    for word in text.split_whitespace() {
+        let w = width(word);
+        if let Some(row) = rows.last_mut() && used + space + w <= max_w {
+            row.push(' ');
+            row.push_str(word);
+            used += space + w;
+        } else if w <= max_w {
+            rows.push(word.to_string());
+            used = w;
+        } else {
+            rows.push(String::new());
+            used = 0.0;
+            for c in word.chars() {
+                let w = width(c.encode_utf8(&mut [0; 4]));
+                if used + w > max_w && used > 0.0 {
+                    rows.push(String::new());
+                    used = 0.0;
+                }
+                if let Some(row) = rows.last_mut() {
+                    row.push(c);
+                }
+                used += w;
+            }
+        }
+    }
+    rows
+}
+
+/// Where each line of the lyrics sits, for one text size and width.
+pub(super) struct LyricBlocks {
+    rows: Vec<Vec<String>>,
+    tops: Vec<f32>,
+    heights: Vec<f32>,
+    row_h: f32,
+    pub(super) total: f32,
+}
+
+impl LyricBlocks {
+    /// The top of line `pos`, between two lines while it glides (below 0: above the first one).
+    pub(super) fn top(&self, pos: f32) -> f32 {
+        let (Some(last), true) = (self.tops.len().checked_sub(1), pos >= 0.0) else { return pos * self.row_h };
+        let i = (pos as usize).min(last);
+        let next = self.tops[(i + 1).min(last)];
+        self.tops[i] + (next - self.tops[i]) * (pos - i as f32).min(1.0)
     }
 }
 
@@ -688,53 +731,110 @@ impl App {
             ui.text(fonts, msg, area[0] + 8.0 * k, area[1] + 8.0 * k, 15.0, [1.0, 1.0, 1.0, 0.45], area[2] - 16.0 * k);
             return;
         }
-        let f = lyric_factor(self.config.lyrics_font);
-        let row = 40.0 * k * f.max(1.0);
+        let size = 20.0 * lyric_factor(self.config.lyrics_font);
+        let inner = [area[0] + 12.0 * k, area[1], area[2] - 24.0 * k, area[3]];
         let now = self.lyrics.iter().rposition(|(t, _)| *t <= self.at + self.lyrics_offset);
-        let max_scroll = (self.lyrics.len() as f32 * row - area[3]).max(0.0);
+        let blocks = self.lyric_blocks(ui, fonts, inner[2], size, k);
+        let max_scroll = (blocks.total - area[3]).max(0.0);
         if self.panel_lyric_hand.is_some_and(|t| t.elapsed().as_secs_f32() > 3.0) {
             self.panel_lyric_hand = None;
         }
         if self.panel_lyric_hand.is_none() {
-            // Following the song: the line being sung sits a third of the way down.
-            self.panel_lyric_target = now.map_or(0.0, |i| i as f32 * row - area[3] / 3.0);
+            // Following the song: the line being sung sits near the top.
+            self.panel_lyric_target = now.map_or(0.0, |i| blocks.top(i as f32) - area[3] / 5.0);
         }
         self.panel_lyric_target = self.panel_lyric_target.clamp(0.0, max_scroll);
         let speed = if self.panel_lyric_hand.is_some() { 18.0 } else { 10.0 };
         super::smooth_approach(&mut self.panel_lyric_scroll, self.panel_lyric_target, speed, dt);
         self.panel_lyric_scroll = self.panel_lyric_scroll.clamp(0.0, max_scroll);
-        let first = (self.panel_lyric_scroll / row).floor() as usize;
-        let length = self.length();
-        let mut seek = None;
-        // The clip is in window pixels (not shifted like the drawing), and the page's own clip comes back after.
-        let page_clip = ui.clip.replace([area[0] + ui.shift[0], area[1] + ui.shift[1], area[2], area[3]]);
-        for j in first..self.lyrics.len().min(first + (area[3] / row).ceil() as usize + 2) {
-            let ry = area[1] + j as f32 * row - self.panel_lyric_scroll;
-            let rr = [area[0], ry, area[2], row];
-            ui.claim(rr);
-            let hot = ui.hovered(rr);
-            if hot {
-                ui.rect(rr, 10.0 * k, [1.0, 1.0, 1.0, 0.10]);
-            }
-            let sung = now == Some(j);
-            let a = if sung { 1.0 } else if hot { 0.8 } else { 0.5 };
-            let text = self.lyrics[j].1.clone();
-            let size = f * if sung { 18.0 } else { 15.0 };
-            let [_, th] = ui.measure(fonts, &text, size);
-            ui.text(fonts, &text, area[0] + 12.0 * k, ry + (row - th) / 2.0, size, [1.0, 1.0, 1.0, a], area[2] - 24.0 * k);
-            if hot && ui.pressed {
-                seek = Some(lyric_frac(self.lyrics[j].0, self.lyrics_offset, length));
-            }
-        }
-        ui.clip = page_clip;
-        if let Some(f) = seek {
+        let pos = now.map_or(-1.0, |i| i as f32);
+        if let Some(j) = self.draw_lyrics(ui, fonts, inner, &blocks, self.panel_lyric_scroll, pos, size, k) {
+            let f = lyric_frac(self.lyrics[j].0, self.lyrics_offset, self.length());
             self.seek_to(f);
             self.panel_lyric_hand = None;
         }
     }
 
-    /// The lyrics page: the lines scroll on a spring, so the next one glides to the middle while
-    /// the one before it shrinks and fades. The line in the middle is big and glows; with no
+    /// The lyrics laid out for `width` at `size`: each line's rows and where it sits.
+    pub(super) fn lyric_blocks(&self, ui: &mut ui::Ui, fonts: &mut FontSystem, width: f32, size: f32, k: f32) -> LyricBlocks {
+        let roman = self.config.romaji && self.romaji.len() == self.lyrics.len();
+        ui.bold = true;
+        let space = ui.measure(fonts, "a a", size)[0] - ui.measure(fonts, "aa", size)[0];
+        let row_h = ui.measure(fonts, "Ag", size)[1];
+        let mut blocks = LyricBlocks { rows: Vec::new(), tops: Vec::new(), heights: Vec::new(), row_h, total: 0.0 };
+        for (j, (_, text)) in self.lyrics.iter().enumerate() {
+            let text = if text.trim() == "♪" { "" } else { text.as_str() };
+            let rows = wrap(text, width, space, |w| ui.measure(fonts, w, size)[0]);
+            let mut h = rows.len().max(1) as f32 * row_h;
+            if roman && !self.romaji[j].is_empty() {
+                h += row_h * 0.6;
+            }
+            blocks.tops.push(blocks.total);
+            blocks.heights.push(h);
+            blocks.total += h + 18.0 * k;
+            blocks.rows.push(rows);
+        }
+        ui.bold = false;
+        blocks
+    }
+
+    /// The lyrics as Apple Music draws them: big bold lines from the start side; the one at `pos`
+    /// (between two while gliding) is white, the others fade with their distance. A part with no
+    /// words shows three dots. Returns the line clicked.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_lyrics(&self, ui: &mut ui::Ui, fonts: &mut FontSystem, area: [f32; 4], blocks: &LyricBlocks, scroll: f32, pos: f32, size: f32, k: f32) -> Option<usize> {
+        let roman = self.config.romaji && self.romaji.len() == self.lyrics.len();
+        let right = self.lyrics.iter().any(|(_, t)| rtl(t));
+        let [ax, ay, aw, ah] = area;
+        let mut clicked = None;
+        // The clip is in window pixels (not shifted like the drawing), and the page's own comes back after.
+        let page_clip = ui.clip.replace([ax + ui.shift[0], ay + ui.shift[1], aw, ah]);
+        ui.bold = true;
+        for (j, rows) in blocks.rows.iter().enumerate() {
+            let (y, h) = (ay + blocks.tops[j] - scroll, blocks.heights[j]);
+            if y + h < ay || y > ay + ah {
+                continue;
+            }
+            let top = y.max(ay);
+            let hit = [ax, top, aw, (y + h).min(ay + ah) - top];
+            ui.claim(hit);
+            let hot = ui.hovered(hit);
+            if hot {
+                ui.rect([ax - 10.0 * k, y - 6.0 * k, aw + 20.0 * k, h + 12.0 * k], 12.0 * k, [1.0, 1.0, 1.0, 0.08]);
+                if ui.pressed {
+                    clicked = Some(j);
+                }
+            }
+            let d = (j as f32 - pos).abs();
+            let lit = (1.0 - d).clamp(0.0, 1.0);
+            let faded = (0.42 - d * 0.07).max(0.14);
+            let a = (faded + (1.0 - faded) * lit).max(if hot { 0.8 } else { 0.0 });
+            if rows.is_empty() {
+                let r = blocks.row_h * 0.13;
+                for n in 0..3 {
+                    // They breathe one after the other while the song is in this part.
+                    let breath = if lit > 0.5 { 0.3 + 0.7 * (self.at * 2.2 - n as f32 * 0.6).sin().abs() } else { 1.0 };
+                    let dx = n as f32 * r * 3.5;
+                    let x = if right { ax + aw - 2.0 * r - dx } else { ax + dx };
+                    ui.rect([x, y + blocks.row_h / 2.0 - r, 2.0 * r, 2.0 * r], r, [1.0, 1.0, 1.0, a * breath]);
+                }
+            }
+            for (n, row) in rows.iter().enumerate() {
+                let x = if rtl(row) { ax + aw - ui.measure(fonts, row, size)[0] } else { ax };
+                ui.text(fonts, row, x, y + n as f32 * blocks.row_h, size, [1.0, 1.0, 1.0, a], aw);
+            }
+            if roman && !self.romaji[j].is_empty() {
+                ui.bold = false;
+                ui.text(fonts, &self.romaji[j], ax, y + rows.len().max(1) as f32 * blocks.row_h, size * 0.5, [1.0, 1.0, 1.0, a * 0.65], aw);
+                ui.bold = true;
+            }
+        }
+        ui.bold = false;
+        ui.clip = page_clip;
+        clicked
+    }
+
+    /// The lyrics page: the lines glide up on a spring, the sung one near the top; with no
     /// lyrics, the song's name. A small button below switches the lyrics source.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn pill_lyrics(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, sw: f32, ah: f32, k: f32, dt: f32) {
@@ -753,57 +853,28 @@ impl App {
         self.lyric_pos.step_smooth(target, dt);
         let max_w = sw - 140.0 * k;
         let mid = ah * 0.46;
-        let centred = |ui: &mut ui::Ui, fonts: &mut FontSystem, text: &str, y: f32, size: f32, a: f32| -> f32 {
-            let [w, h] = ui.measure(fonts, text, size);
-            ui.text(fonts, text, ((sw - w) / 2.0).max(16.0 * k), y, size, [1.0, 1.0, 1.0, a], sw - 32.0 * k);
-            h
-        };
-        let mut seek_to_line = None;
-        if let Some(i) = now {
-            let first = i.saturating_sub(2);
-            let last = (i + 2).min(self.lyrics.len() - 1);
-            for j in first..=last {
-                let d = j as f32 - self.lyric_pos.x;
-                if d.abs() > 2.2 {
-                    continue;
-                }
-                // 1 on the line being sung, 0 a line away: size, brightness and glow follow it.
-                let w = (1.0 - d.abs()).clamp(0.0, 1.0);
-                let text = self.lyrics[j].1.clone();
-                let f = lyric_factor(self.config.lyrics_font);
-                let big = fit_size(ui.measure(fonts, &text, 68.0)[0], max_w, f);
-                let (size, scale) = lyric_size(w, big, 26.0 * f);
-                let [tw, th] = ui.measure(fonts, &text, size).map(|v| v * scale);
-                let y = mid + d * 92.0 * k * f - th / 2.0;
-                let x = ((sw - tw) / 2.0).max(16.0 * k);
-                let a = (0.2 + 0.8 * w) * (2.2 - d.abs()).clamp(0.0, 1.0);
-                if w > 0.2 {
-                    glow(ui, fonts, &text, x, y, size, scale, k, a, w * w, max_w);
-                } else {
-                    ui.text_scaled(fonts, &text, x, y, size, scale, [1.0, 1.0, 1.0, a], max_w);
-                }
-                let hit = [x, y, tw.min(max_w), th];
-                ui.claim(hit);
-                if ui.hovered(hit) && ui.pressed {
-                    seek_to_line = Some(lyric_frac(self.lyrics[j].0, self.lyrics_offset, self.length()));
-                }
-                if j == i && w > 0.5 && self.config.romaji && self.romaji.len() == self.lyrics.len() && !self.romaji[i].is_empty() {
-                    let rom = self.romaji[i].clone();
-                    centred(ui, fonts, &rom, y + th + 10.0 * k, 22.0, 0.6 * w);
-                }
+        if !self.lyrics.is_empty() {
+            let size = 36.0 * lyric_factor(self.config.lyrics_font);
+            let width = (sw - 96.0 * k).min(900.0 * k);
+            let area = [(sw - width) / 2.0, 24.0 * k, width, ah - 84.0 * k];
+            let blocks = self.lyric_blocks(ui, fonts, width, size, k);
+            let p = if now.is_some() { self.lyric_pos.x } else { -1.0 };
+            let scroll = blocks.top(p) - area[3] * 0.24;
+            if let Some(j) = self.draw_lyrics(ui, fonts, area, &blocks, scroll, p, size, k) {
+                let f = lyric_frac(self.lyrics[j].0, self.lyrics_offset, self.length());
+                self.seek_to(f);
             }
         } else {
-            // No line yet (or no lyrics): the song's name, big, with the same glow.
+            // No lyrics: the song's name, big, with a soft shadow.
             let size = fit_size(ui.measure(fonts, title, 68.0)[0], max_w, 1.0).min(56.0);
             let [w, h] = ui.measure(fonts, title, size);
             glow(ui, fonts, title, (sw - w) / 2.0, mid - h, size, 1.0, k, 1.0, 1.0, max_w);
-            centred(ui, fonts, artist, mid + 8.0 * k, 22.0, 0.6);
-            if self.lyrics.is_empty() {
-                centred(ui, fonts, if ar { "ماكو كلمات متزامنة لهالأغنية" } else { "No synced lyrics for this song" }, mid + 56.0 * k, 16.0, 0.4);
-            }
-        }
-        if let Some(f) = seek_to_line {
-            self.seek_to(f);
+            let mut centred = |text: &str, y: f32, size: f32, a: f32| {
+                let [w, _] = ui.measure(fonts, text, size);
+                ui.text(fonts, text, ((sw - w) / 2.0).max(16.0 * k), y, size, [1.0, 1.0, 1.0, a], sw - 32.0 * k);
+            };
+            centred(artist, mid + 8.0 * k, 22.0, 0.6);
+            centred(if ar { "ماكو كلمات متزامنة لهالأغنية" } else { "No synced lyrics for this song" }, mid + 56.0 * k, 16.0, 0.4);
         }
         // The source button: asks every source the first time, then shows the next one each press.
         let name = match self.lyric_alts.get(self.lyric_alt) {
@@ -878,36 +949,16 @@ fn merge_search_items(suggestions: &[rymplayer::api::Suggestion], local: &[Strin
 
 #[cfg(test)]
 mod tests {
-    /// A new size for each step made the line jump sideways on its way to the middle: it shook.
-    #[test]
-    fn a_lyric_line_changes_size_without_stepping() {
-        let big = 68.0;
-        let size = |w: f32| {
-            let (cut, scale) = super::lyric_size(w, big, 26.0);
-            assert!(cut == 26.0 || cut == big, "cut at {cut}: another size on the way");
-            cut * scale
-        };
-        for i in 1..=200 {
-            let (a, b) = (size((i - 1) as f32 / 200.0), size(i as f32 / 200.0));
-            assert!((b - a).abs() < 0.5, "jumps from {a} to {b}");
-        }
-        // At rest it is drawn as it was cut, so it stays sharp.
-        assert_eq!((super::lyric_size(0.0, big, 26.0), super::lyric_size(1.0, big, 26.0)), ((26.0, 1.0), (big, 1.0)));
-    }
-
     use super::{confirm_forget, expanded_layout, merge_search_items};
 
     #[test]
     fn the_lyrics_size_setting_scales_both_lines() {
-        use super::{fit_size, lyric_factor, lyric_size};
+        use super::{fit_size, lyric_factor};
         assert_eq!(lyric_factor(25), 1.0, "RyM's default is the size the engine already drew");
         assert_eq!((lyric_factor(5), lyric_factor(255)), (14.0 / 25.0, 48.0 / 25.0), "Slint's limits");
         assert_eq!(fit_size(200.0, 1000.0, 1.5), 102.0);
         // A bigger setting never pushes the sung line past the room, nor under the resting one.
         assert_eq!(fit_size(1360.0, 1000.0, 1.5), 50.0);
-        let big = fit_size(2000.0, 1000.0, lyric_factor(48));
-        let rest = lyric_size(0.0, big, 26.0 * lyric_factor(48)).0;
-        assert!(rest <= big, "resting {rest} above sung {big}");
     }
 
     #[test]
@@ -965,5 +1016,22 @@ mod tests {
         assert!((fit_size(1360.0, 1000.0) - 50.0).abs() < 0.01);
         assert_eq!(fit_size(0.0, 1000.0), 68.0, "an empty line doesn't divide by zero");
         assert_eq!(fit_size(5000.0, 1000.0), 34.0, "never under the floor");
+    }
+
+    #[test]
+    fn lyric_lines_wrap_between_words_and_long_runs_between_letters() {
+        // Every letter 10 wide, the space 5.
+        let wrap = |t: &str| super::wrap(t, 100.0, 5.0, |w| w.chars().count() as f32 * 10.0);
+        assert_eq!(wrap("chew you up and spit"), ["chew you up", "and spit"]);
+        assert_eq!(wrap("あいうえおかきくけこさし"), ["あいうえおかきくけこ", "さし"]);
+        assert!(wrap("  ").is_empty());
+    }
+
+    #[test]
+    fn arabic_lines_start_from_the_right() {
+        assert!(super::rtl("يا حبيبي"));
+        assert!(super::rtl("♪ 2 مرات"));
+        assert!(!super::rtl("Spoken for"));
+        assert!(!super::rtl("..."));
     }
 }
