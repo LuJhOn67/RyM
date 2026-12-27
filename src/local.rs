@@ -41,13 +41,14 @@ pub fn track(path: &Path) -> Track {
 }
 
 /// A file's size and last change: while both stay, its tags aren't read again.
-/// shortcut: an editor that keeps both hides its change until library.json is deleted.
+/// shortcut: an editor that keeps both hides its change until the index is deleted.
 type Stamp = (u64, Option<SystemTime>);
 
 /// Every song in `folders` (and their subfolders), sorted by artist, album and track number.
 /// Reads new and changed files' tags, so the first time is slow: call it off the UI thread.
 pub fn scan(folders: &[PathBuf]) -> Vec<Track> {
-    scan_with(folders, &crate::data_dir().join("library.json"))
+    // The number goes up when `read` changes what it takes from a file.
+    scan_with(folders, &crate::data_dir().join("library-v1.json"))
 }
 
 /// [`scan`], keeping what the tags said in `index`.
@@ -65,12 +66,16 @@ fn scan_with(folders: &[PathBuf], index: &Path) -> Vec<Track> {
     for (path, stamp) in files {
         let name = path.to_str();
         let known = name.and_then(|n| old.remove(n)).filter(|k| k.0 == stamp && stamp.1.is_some());
-        let (stamp, number, track) = known.unwrap_or_else(|| {
-            opened = true;
-            let (number, track) = read(&path);
-            (stamp, number, track)
-        });
-        if let Some(n) = name {
+        let fresh = known.is_none();
+        let (stamp, number, track, readable) = match known {
+            Some((stamp, number, track)) => (stamp, number, track, true),
+            None => {
+                let (number, track, readable) = read(&path);
+                (stamp, number, track, readable)
+            }
+        };
+        if readable && let Some(n) = name {
+            opened |= fresh;
             kept.insert(n.to_string(), (stamp, number, track.clone()));
         }
         songs.push((number, track));
@@ -106,14 +111,18 @@ fn walk(dir: &Path, out: &mut Vec<(PathBuf, Stamp)>, depth: u32) {
     }
 }
 
-/// A song from its tags; files without tags take "Artist - Title" from their name.
-fn read(path: &Path) -> (u32, Track) {
+/// A song from its tags; files without tags take "Artist - Title" from their name. False when the
+/// file couldn't be read just now (held by another program, a share that dropped): ask again.
+fn read(path: &Path) -> (u32, Track, bool) {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
     let (name_artist, name_title) = match stem.split_once(" - ") {
         Some((a, t)) => (a.trim().to_string(), t.trim().to_string()),
         None => (String::new(), stem.clone()),
     };
-    let tagged = lofty::read_from_path(path).ok();
+    let tagged = lofty::read_from_path(path);
+    // A format lofty doesn't know (WebM) is a fact about the file; a disk error isn't.
+    let readable = !tagged.as_ref().is_err_and(|e| std::iter::successors(Some(e as &(dyn std::error::Error + 'static)), |e| e.source()).any(|e| e.is::<std::io::Error>()));
+    let tagged = tagged.ok();
     let tag = tagged.as_ref().and_then(|t| t.primary_tag().or_else(|| t.first_tag()));
     let get = |f: fn(&lofty::tag::Tag) -> Option<std::borrow::Cow<'_, str>>| tag.and_then(f).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let title = get(|t| t.title()).unwrap_or(name_title);
@@ -133,7 +142,7 @@ fn read(path: &Path) -> (u32, Track) {
         artist_id: None,
         link: None,
     };
-    (number, track)
+    (number, track, readable)
 }
 
 #[cfg(test)]
@@ -154,6 +163,40 @@ mod tests {
         assert!(songs.iter().all(|t| is_local(&t.video_id) && path_of(&t.video_id).is_some()));
     }
 
+    /// 0.1 s of silence (8 kHz, 8-bit, mono), with its tags.
+    fn song_file(path: &Path, title: &str) {
+        tagged_wav(path, |tag| tag.set_title(title.to_string()));
+    }
+
+    fn tagged_wav(path: &Path, fill: impl FnOnce(&mut lofty::tag::Tag)) {
+        use lofty::config::WriteOptions;
+        use lofty::tag::{Tag, TagType};
+        let mut wav = b"RIFF\x44\x03\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x20\x03\0\0".to_vec();
+        wav.resize(wav.len() + 800, 128);
+        std::fs::write(path, wav).unwrap();
+        let mut tag = Tag::new(TagType::Id3v2);
+        fill(&mut tag);
+        tag.save_to_path(path, WriteOptions::default()).unwrap();
+    }
+
+    // Windows can hold a file so no one else opens it, as antivirus and tag editors do.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_by_another_program_is_read_again_later() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("rym-held-{}", std::process::id()));
+        let music = dir.join("music");
+        std::fs::create_dir_all(&music).unwrap();
+        let index = dir.join("index.json");
+        song_file(&music.join("A - name.wav"), "Tagged");
+        let titles = || scan_with(std::slice::from_ref(&music), &index).into_iter().map(|t| t.title).collect::<Vec<_>>();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(music.join("A - name.wav")).unwrap();
+        assert_eq!(titles(), ["name"]);
+        drop(held);
+        assert_eq!(titles(), ["Tagged"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn only_new_and_changed_files_are_read_again() {
         let dir = std::env::temp_dir().join(format!("rym-index-{}", std::process::id()));
@@ -161,22 +204,24 @@ mod tests {
         std::fs::create_dir_all(&music).unwrap();
         let index = dir.join("index.json");
         let titles = || scan_with(std::slice::from_ref(&music), &index).into_iter().map(|t| t.title).collect::<Vec<_>>();
-        std::fs::write(music.join("A - one.mp3"), b"x").unwrap();
-        std::fs::write(music.join("B - two.mp3"), b"x").unwrap();
+        song_file(&music.join("A - one.wav"), "one");
+        song_file(&music.join("B - two.wav"), "two");
         assert_eq!(titles(), ["one", "two"]);
         // What the index says stands for a file that didn't change: it isn't opened.
         let json = std::fs::read_to_string(&index).unwrap().replace("\"title\":\"one\"", "\"title\":\"kept\"");
         std::fs::write(&index, json).unwrap();
         assert_eq!(titles(), ["kept", "two"]);
         // Changed, added and gone files.
-        std::fs::write(music.join("A - one.mp3"), b"longer").unwrap();
-        std::fs::write(music.join("C - three.mp3"), b"x").unwrap();
-        std::fs::remove_file(music.join("B - two.mp3")).unwrap();
-        assert_eq!(titles(), ["one", "three"]);
-        assert!(!std::fs::read_to_string(&index).unwrap().contains("two"));
+        song_file(&music.join("A - one.wav"), "one, edited");
+        // A format lofty can't read is kept too, under its file's name.
+        std::fs::write(music.join("C - three.webm"), b"x").unwrap();
+        std::fs::remove_file(music.join("B - two.wav")).unwrap();
+        assert_eq!(titles(), ["one, edited", "three"]);
+        let json = std::fs::read_to_string(&index).unwrap();
+        assert!(!json.contains("two") && json.contains("three.webm"));
         // A broken index is read over.
         std::fs::write(&index, b"{").unwrap();
-        assert_eq!(titles(), ["one", "three"]);
+        assert_eq!(titles(), ["one, edited", "three"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -184,25 +229,19 @@ mod tests {
     #[test]
     #[ignore]
     fn bench_scan() {
-        use lofty::config::WriteOptions;
-        use lofty::tag::{Tag, TagType};
         const SONGS: u32 = 10_000;
         let dir = std::env::temp_dir().join(format!("rym-bench-{}", std::process::id()));
         let music = dir.join("music");
-        // 0.1 s of silence: 8 kHz, 8-bit, mono.
-        let mut wav = b"RIFF\x44\x03\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x20\x03\0\0".to_vec();
-        wav.resize(wav.len() + 800, 128);
         for i in 0..SONGS {
             let album = music.join(format!("artist {}/album {}", i / 100, i / 10));
             std::fs::create_dir_all(&album).unwrap();
             let file = album.join(format!("{i}.wav"));
-            std::fs::write(&file, &wav).unwrap();
-            let mut tag = Tag::new(TagType::Id3v2);
-            tag.set_title(format!("Song {i}"));
-            tag.set_artist(format!("Artist {}", i / 100));
-            tag.set_album(format!("Album {}", i / 10));
-            tag.set_track(i % 10 + 1);
-            tag.save_to_path(&file, WriteOptions::default()).unwrap();
+            tagged_wav(&file, |tag| {
+                tag.set_title(format!("Song {i}"));
+                tag.set_artist(format!("Artist {}", i / 100));
+                tag.set_album(format!("Album {}", i / 10));
+                tag.set_track(i % 10 + 1);
+            });
         }
         let index = dir.join("index.json");
         for name in ["every file read (no index)", "from the index", "from the index again"] {
