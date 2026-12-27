@@ -87,6 +87,40 @@ async fn kept<T: Clone>(slot: &Mutex<Option<(Instant, T)>>, ttl: Duration, make:
 
 static GUEST: Mutex<Option<(Instant, Api)>> = Mutex::new(None);
 
+/// Signed-out searches: (key, when, songs), oldest first. Only in memory.
+type Searches = Mutex<Vec<(String, Instant, Vec<Track>)>>;
+static SEARCHES: Searches = Mutex::new(Vec::new());
+const SEARCH_TTL: Duration = Duration::from_secs(600);
+const SEARCHES_KEPT: usize = 64;
+
+/// One key for the same words typed another way (case, Arabic spelling, spaces). Eleven characters
+/// in one word may be a video's id, where case matters.
+fn search_key(query: &str) -> String {
+    let words = query.split_whitespace().collect::<Vec<_>>().join(" ");
+    let id = words.len() == 11 && words.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if id { words } else { folded(&words) }
+}
+
+/// `key`'s songs while younger than `ttl`; otherwise `make`'s, kept when there are any.
+/// No key (signed in): nothing is read or kept.
+async fn kept_search(slot: &Searches, key: Option<String>, ttl: Duration, make: impl Future<Output = Result<Vec<Track>>>) -> Result<Vec<Track>> {
+    let Some(key) = key else { return make.await };
+    let held = slot.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, at, _)| *k == key && at.elapsed() < ttl).map(|s| s.2.clone());
+    if let Some(songs) = held {
+        return Ok(songs);
+    }
+    let songs = make.await?;
+    if !songs.is_empty() {
+        let mut list = slot.lock().unwrap_or_else(|e| e.into_inner());
+        list.retain(|(k, at, _)| *k != key && at.elapsed() < ttl);
+        if list.len() >= SEARCHES_KEPT {
+            list.remove(0);
+        }
+        list.push((key, Instant::now(), songs.clone()));
+    }
+    Ok(songs)
+}
+
 impl Api {
     /// The signed-out client, kept for an hour: a new one first loads music.youtube.com for a
     /// visitor id and opens its own connection, which every search then paid for.
@@ -150,7 +184,15 @@ impl Api {
         Ok(found.into_iter().map(|(_, t)| t).filter(|t| seen.insert(t.video_id.clone())).collect())
     }
 
+    /// A signed-out search is kept for ten minutes; an account's is asked for every time.
     pub async fn search(self, query: String) -> Result<Vec<Track>> {
+        let key = (!self.logged_in()).then(|| {
+            format!("{}:{}:{}", crate::ytmusicapi::engine().index(), crate::ytmusicapi::language(), search_key(&query))
+        });
+        kept_search(&SEARCHES, key, SEARCH_TTL, self.search_now(query)).await
+    }
+
+    async fn search_now(self, query: String) -> Result<Vec<Track>> {
         let guest = !self.logged_in();
         let cookie = self.cookie();
         let found = crate::ytmusicapi::hybrid("search", crate::ytmusicapi::search(query.clone(), "songs", cookie), || self.builtin_search(query)).await;
@@ -1631,6 +1673,37 @@ mod kept_tests {
         assert_eq!(kept(&slot, Duration::ZERO, async { Ok(3) }).await.unwrap(), 3);
     }
 
+    #[tokio::test]
+    async fn a_search_is_kept_only_signed_out_found_and_young() {
+        let slot = Searches::default();
+        let hour = Duration::from_secs(3600);
+        let song = |id: &str| Track { video_id: id.into(), title: String::new(), artist: String::new(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None };
+        let ask = async |key: Option<&str>, ttl: Duration, answer: &str| {
+            let songs = if answer.is_empty() { Vec::new() } else { vec![song(answer)] };
+            kept_search(&slot, key.map(String::from), ttl, async { Ok(songs) }).await.unwrap().first().map(|t| t.video_id.clone()).unwrap_or_default()
+        };
+        assert!(kept_search(&slot, Some("q".into()), hour, async { Err(anyhow!("offline")) }).await.is_err());
+        assert_eq!(ask(Some("q"), hour, "").await, "");
+        assert_eq!(ask(Some("q"), hour, "a").await, "a", "neither a failure nor nothing is kept");
+        assert_eq!(ask(Some("q"), hour, "b").await, "a");
+        // Signed in: the guest's answer isn't given, and the account's isn't kept.
+        assert_eq!(ask(None, hour, "mine").await, "mine");
+        assert_eq!(ask(Some("q"), hour, "b").await, "a");
+        assert_eq!(ask(Some("q"), Duration::ZERO, "c").await, "c");
+        for i in 0..SEARCHES_KEPT {
+            ask(Some(&i.to_string()), hour, "x").await;
+        }
+        assert_eq!(slot.lock().unwrap().len(), SEARCHES_KEPT);
+        assert_eq!(ask(Some("q"), hour, "d").await, "d", "the oldest went first");
+    }
+
+    #[test]
+    fn a_search_key_takes_one_spelling_but_keeps_an_ids_case() {
+        assert_eq!(search_key("  Adele   Hello "), search_key("adele hello"));
+        assert_eq!(search_key("أغنية الحياة"), search_key("اغنيه الحياه"));
+        assert_ne!(search_key("dQw4w9WgXcQ"), search_key("dqw4w9wgxcq"));
+    }
+
     /// Real requests (search results only, no audio):
     /// `cargo test --release --lib --no-default-features bench_guest_search -- --ignored --nocapture`
     #[tokio::test]
@@ -1640,7 +1713,8 @@ mod kept_tests {
             for _ in 0..4 {
                 let t = Instant::now();
                 let api = if fresh { Api::new_guest().await } else { Api::guest().await }.unwrap();
-                let found = api.search("nocturne".into()).await.unwrap().len();
+                // Not `search`: that keeps the answer.
+                let found = api.builtin_search("nocturne".into()).await.unwrap().len();
                 println!("{name:<26} {:>6.0} ms ({found} results)", t.elapsed().as_secs_f64() * 1000.0);
             }
         }
