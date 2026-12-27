@@ -30,9 +30,9 @@ settings and plugins.
 
 ### The new interface: RyM Engine (in development)
 
-RyM's next interface, drawn by its own renderer. It is not in the releases' main apps yet.
+RyM's next interface, drawn by its own renderer. It is not in the releases' main apps yet. Its code is open: [rym-engine](https://github.com/LuJhOn67/rym-engine).
 
-واجهة ريم الجاية، ترسمها محرك خاص بيها. بعدها قيد التطوير.
+واجهة ريم الجاية، ترسمها محرك خاص بيها. بعدها قيد التطوير. الكود مفتوح: [rym-engine](https://github.com/LuJhOn67/rym-engine).
 
 | Home | Lyrics |
 |---|---|
@@ -185,7 +185,7 @@ Get the files from [Releases](../../releases/latest):
 (`libfuse2`; without it, run it with `--appimage-extract-and-run`), ALSA (with `pipewire-alsa` or
 `pulseaudio-alsa`), and WebKitGTK 4.1 for the Google sign-in window. Media keys work through MPRIS.
 
-**RyM Engine REV2:** `RyM-Engine-REV2.exe` on the [releases page](../../releases/latest) is an experimental Windows player drawn by our new engine (liquid glass, the desktop refracted through the window, rain on the glass). It uses the same data as RyM, so copy `%LOCALAPPDATA%\RymPlayer\data` before you try it and don't run both at once. It has no phone linking and doesn't update itself.
+**RyM Engine REV2:** `RyM-Engine-REV2.exe` on the [releases page](../../releases/latest) is an experimental Windows player drawn by our new engine (liquid glass, the desktop refracted through the window, rain on the glass). It uses the same data as RyM, so copy `%LOCALAPPDATA%\RymPlayer\data` before you try it and don't run both at once. It links with the phone and updates itself. Its code: [rym-engine](https://github.com/LuJhOn67/rym-engine).
 
 **Optional:** [yt-dlp](https://github.com/yt-dlp/yt-dlp) (`pip install -U yt-dlp`, with Node.js) for
 the video plugin, and as a backup when YouTube refuses a stream. [Python](https://www.python.org) on
@@ -363,7 +363,7 @@ cd android && ./gradlew assembleRelease                                         
 `pipewire-alsa` أو `pulseaudio-alsa`)، وإلى WebKitGTK 4.1 لنافذة تسجيل الدخول بحساب Google.
 وتعمل أزرار الوسائط عبر MPRIS.
 
-**RyM Engine REV2:** الملف `RyM-Engine-REV2.exe` في [صفحة الإصدار](../../releases/latest) مشغّل تجريبي لويندوز يرسمه محرّكنا الجديد (زجاج سائل، وانكسار سطح المكتب خلف النافذة، ومطر على الزجاج). وهو يستعمل بيانات RyM نفسها، فانسخ المجلد `%LOCALAPPDATA%\RymPlayer\data` قبل تجربته ولا تشغّلهما معًا. ولا يحتوي على ربط الهاتف، ولا يحدّث نفسه.
+**RyM Engine REV2:** الملف `RyM-Engine-REV2.exe` في [صفحة الإصدار](../../releases/latest) مشغّل تجريبي لويندوز يرسمه محرّكنا الجديد (زجاج سائل، وانكسار سطح المكتب خلف النافذة، ومطر على الزجاج). وهو يستعمل بيانات RyM نفسها، فانسخ المجلد `%LOCALAPPDATA%\RymPlayer\data` قبل تجربته ولا تشغّلهما معًا. وهو يرتبط بالهاتف ويحدّث نفسه. الكود: [rym-engine](https://github.com/LuJhOn67/rym-engine).
 
 **اختياري:** أداة [yt-dlp](https://github.com/yt-dlp/yt-dlp) (`pip install -U yt-dlp` مع Node.js)
 لإضافة الفيديو، وكبديل حين يرفض YouTube إرسال الأغنية. ووجود [Python](https://www.python.org)
