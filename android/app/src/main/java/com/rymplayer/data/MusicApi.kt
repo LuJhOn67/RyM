@@ -278,6 +278,15 @@ class MusicApi(private val cookie: String?) {
         return out.values.take(limit)
     }
 
+    /** Views, the day it came out and the words under the video, for the player's card. */
+    suspend fun details(videoId: String): SongDetails? {
+        lastDetails?.let { if (it.first == videoId) return it.second }
+        return songDetails(post("player", buildJsonObject { put("videoId", videoId) })).also { lastDetails = videoId to it }
+    }
+
+    /** The last answer: scrolling the card back into view doesn't ask again. */
+    private var lastDetails: Pair<String, SongDetails?>? = null
+
     /** The artist page's header, for the player's card. */
     suspend fun artistCard(id: String): ArtistHeader? = artistHeader(browse(id))
 
@@ -588,6 +597,17 @@ fun artistHeader(page: JsonElement): ArtistHeader? {
     val button = h.at("subscriptionButton/subscribeButtonRenderer")
     val followers = button.at("longSubscriberCountText").runsText().ifEmpty { button.at("subscriberCountText").runsText() }
     return ArtistHeader(h.at("title").runsText(), photo, followers)
+}
+
+/** What the player shows about a song. */
+data class SongDetails(val views: Long, val published: String, val description: String)
+
+fun songDetails(player: JsonElement): SongDetails? {
+    val video = player.at("videoDetails")
+    val views = video.at("viewCount").str?.toLongOrNull() ?: 0L
+    val published = player.at("microformat/microformatDataRenderer/publishDate").str?.take(10).orEmpty()
+    val description = video.at("shortDescription").str.orEmpty()
+    return SongDetails(views, published, description).takeIf { views > 0 || published.isNotEmpty() || description.isNotBlank() }
 }
 
 fun JsonElement.findAll(key: String): List<JsonElement> {

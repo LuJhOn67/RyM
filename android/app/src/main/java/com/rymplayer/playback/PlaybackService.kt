@@ -157,6 +157,8 @@ class PlaybackService : androidx.media3.session.MediaLibraryService() {
         var startTimed = false
         /** The tempo nudge given to the incoming song (null: not decided yet). */
         var nudge: Float? = null
+        /** The audio focus handling is on the incoming player now. */
+        var focusMoved = false
     }
 
     private var mix: Mix? = null
@@ -236,6 +238,14 @@ class PlaybackService : androidx.media3.session.MediaLibraryService() {
             // Headphones or Bluetooth went away and the music paused: noted, so it goes on when they come back.
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 pausedByUnplug = if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) SystemClock.elapsedRealtime() else 0L
+                // The focus pauses inside ExoPlayer, past the session's pause(): the mix ends here.
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS && mix?.new === exo) endMix("the focus was lost")
+            }
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                val m = mix ?: return
+                if (m.new === exo && playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) endMix("the focus was lost for a moment")
+                // The outgoing song got the focus back while the next one waited: on with the start.
+                if (m.old === exo && playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) startOnBeat(m.new)
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 val m = mix
@@ -379,7 +389,31 @@ class PlaybackService : androidx.media3.session.MediaLibraryService() {
             ?.let { (at, _) -> ((at - pos) / speed).toLong() - START_LATENCY_MS }
             ?.takeIf { it in 0..1200 } ?: 0L
         android.util.Log.w("RyM", "automix: next song in ${if (wait > 0) "on a beat, $wait ms" else "now"}")
-        handler.postDelayed({ if (mix === m) exo.play() }, wait)
+        handler.postDelayed({ if (mix === m) startIncoming(m) }, wait)
+    }
+
+    /** The incoming player takes the focus as it starts; an outgoing one that lost it isn't woken. */
+    private fun startIncoming(m: Mix) {
+        // A call: moving the focus now would let the outgoing song play over it. Again when it's back.
+        if (m.old.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
+            m.startTimed = false
+            return
+        }
+        // Lost for good while the next song loaded: that one takes over, paused.
+        if (!m.old.playWhenReady) return endMix("the focus was lost while the next song loaded")
+        handFocus(m)
+        m.new.play()
+    }
+
+    /**
+     * Only one of the two handles the audio focus. Once only: setting the attributes again asks for
+     * the focus again, which during a call would leave the music stopped after it.
+     */
+    private fun handFocus(m: Mix) {
+        if (m.focusMoved) return
+        m.focusMoved = true
+        m.old.setAudioAttributes(attributes, false)
+        m.new.setAudioAttributes(attributes, true)
     }
 
     /** The song going out stops, the incoming one plays on alone. */
@@ -391,6 +425,8 @@ class PlaybackService : androidx.media3.session.MediaLibraryService() {
         moveSession(m)
         m.old.stop()
         m.old.clearMediaItems()
+        // Ended before the incoming one started: it still has to get the focus handling.
+        handFocus(m)
         m.oldMeter.highpass = 0f
         val s = Sound.load(this)
         m.new.skipSilenceEnabled = s.skipSilence
@@ -420,8 +456,10 @@ class PlaybackService : androidx.media3.session.MediaLibraryService() {
         m.new.clearMediaItems()
         m.old.volume = 1f
         m.oldMeter.highpass = 0f
-        m.new.setAudioAttributes(attributes, false)
-        m.old.setAudioAttributes(attributes, true)
+        if (m.focusMoved) {
+            m.new.setAudioAttributes(attributes, false)
+            m.old.setAudioAttributes(attributes, true)
+        }
     }
 
     /**
@@ -436,12 +474,11 @@ class PlaybackService : androidx.media3.session.MediaLibraryService() {
         val ask = QueueBridge.mixNext ?: return
         new.stop()
         new.clearMediaItems()
+        // stop() keeps playWhenReady, and prepare() would then ask for the focus before the song is there.
+        new.playWhenReady = false
         new.volume = 0f
         // Cue-in: the next song's silent start is skipped, unless "Skip silence" is off.
         new.skipSilenceEnabled = s.skipSilence
-        // The audio focus goes to the incoming player (the outgoing one would be paused by it).
-        old.setAudioAttributes(attributes, false)
-        new.setAudioAttributes(attributes, true)
         val outBeat = Automix.beat(meters[active].last(12f).first)
         mix = Mix(old, meters[active], new, meters[i], (Automix.mixSecs(s.crossfade) * 1000).toLong(), outBeat?.bpm)
         android.util.Log.w("RyM", "automix: start at ${old.currentPosition} of ${old.duration} ms, tempo ${outBeat?.bpm}")
@@ -453,8 +490,6 @@ class PlaybackService : androidx.media3.session.MediaLibraryService() {
                 // No next song after all: this one plays to its end as usual.
                 mix = null
                 android.util.Log.w("RyM", "automix: no next song")
-                new.setAudioAttributes(attributes, false)
-                old.setAudioAttributes(attributes, true)
                 return@ask
             }
             new.setMediaItem(item)
@@ -490,8 +525,10 @@ class PlaybackService : androidx.media3.session.MediaLibraryService() {
                 }
                 if (left <= 250) {
                     endMix("sleep timer")
-                    p.pause()
-                    p.volume = 1f
+                    // A mix under way just moved the session to the other player.
+                    val on = players[active] ?: return
+                    on.pause()
+                    on.volume = 1f
                     Sound.save(this@PlaybackService, s.copy(sleepAt = 0))
                     return
                 }
@@ -560,9 +597,15 @@ class PlaybackService : androidx.media3.session.MediaLibraryService() {
     private fun mixStep(m: Mix, s: Sound.Settings, sleep: Float) {
         val now = SystemClock.elapsedRealtime()
         if (m.began == 0L) {
-            // Waiting for the next song to load: the old one plays on (up to 20 s, or to its end).
+            // Waiting for the next song to load: the old one plays on to its end. With no link by
+            // then, the app's own "next" takes over (and drops this mix).
             m.old.volume = sleep * QueueBridge.duck
-            if (now - m.asked > 20_000 || m.old.playbackState == Player.STATE_ENDED) endMix("the next song didn't come")
+            if (m.old.playbackState == Player.STATE_ENDED && m.new.mediaItemCount > 0) {
+                val go = m.old.playWhenReady
+                endMix("the old song ended first")
+                // It doesn't start by itself any more (playWhenReady is off until its beat).
+                if (go) m.new.play()
+            }
             return
         }
         val t = ((now - m.began).toFloat() / m.ms).coerceIn(0f, 1f)

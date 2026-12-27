@@ -59,6 +59,10 @@ object I18n {
         "Now playing" to "يُشغَّل الآن",
         "Lyrics" to "الكلمات",
         "Show" to "عرض",
+        "Published" to "نُشرت",
+        "Shuffle up next" to "خلط التالي",
+        "Up next shuffled" to "انخلط التالي",
+        "Song info" to "معلومات الأغنية",
         "About the artist" to "عن الفنان",
         "New for you" to "جديد لك",
         "Playlist" to "قائمة تشغيل",
@@ -420,7 +424,7 @@ object I18n {
         "Talks over 20 minutes go on from where they stopped, at this speed; songs keep theirs" to "تُستأنف المحاضرات الأطول من 20 دقيقة من حيث توقفت وبهذه السرعة، وتبقى الأغاني على سرعتها",
         "Going on from" to "متابعة من",
         "Classic, RyM YTM (pure black, quick picks and big shelves) or RyM Noir (grey tiles, green, a floating player) · tap to switch" to "كلاسيكي، أو RyM YTM (أسود، اختيارات سريعة ورفوف كبيرة)، أو RyM Noir (مربعات رمادية، أخضر، مشغّل عائم) · اضغط للتبديل",
-        "Classic, RyM YTM (pure black, quick picks and big shelves), RyM Noir (grey tiles, green, a floating player), RyM Material (Material You, your own colors) or RyM Expressive (Material's colors, rounder and bolder) · tap to switch" to "كلاسيكي، أو RyM YTM (أسود، اختيارات سريعة ورفوف كبيرة)، أو RyM Noir (مربعات رمادية، أخضر، مشغّل عائم)، أو RyM Material (بألوانك)، أو RyM Expressive (ألوان Material بأشكال أكثر استدارة وجرأة) · اضغط للتبديل",
+        "Classic, RyM YTM (pure black, quick picks and big shelves), RyM Noir (grey tiles, green, a floating player), RyM Material (Material You, your own colors), RyM Expressive (Material's colors, rounder and bolder) or RyM Flow (a player in the cover's color) · tap to switch" to "كلاسيكي، أو RyM YTM (أسود، اختيارات سريعة ورفوف كبيرة)، أو RyM Noir (مربعات رمادية، أخضر، مشغّل عائم)، أو RyM Material (بألوانك)، أو RyM Expressive (ألوان Material بأشكال أكثر استدارة وجرأة)، أو RyM Flow (مشغل بلون الغلاف) · اضغط للتبديل",
         "Material colors from" to "ألوان Material من",
         "Liquid Glass" to "Liquid Glass",
         "Half app" to "نصف التطبيق",
@@ -641,6 +645,7 @@ fun fmt(pattern: String, vararg args: Any?): String = String.format(java.util.Lo
 /** An Arabic noun's forms for [I18n.count]: one (also the 0 and 100+ form), two, 3-10, 11-99. */
 internal val AR_FORMS = mapOf(
     "songs" to arrayOf("أغنية", "أغنيتان", "أغانٍ", "أغنية"),
+    "views" to arrayOf("مشاهدة", "مشاهدتان", "مشاهدات", "مشاهدة"),
     "more songs" to arrayOf("أغنية أخرى", "أغنيتان أخريان", "أغانٍ أخرى", "أغنية أخرى"),
     "artists" to arrayOf("فنان", "فنانان", "فنانين", "فناناً"),
     "minutes" to arrayOf("دقيقة", "دقيقتان", "دقائق", "دقيقة"),
@@ -649,7 +654,6 @@ internal val AR_FORMS = mapOf(
     "days" to arrayOf("يوم", "يومان", "أيام", "يوماً"),
     "plays" to arrayOf("مرة", "مرتان", "مرات", "مرة"),
     "points" to arrayOf("نقطة", "نقطتان", "نقاط", "نقطة"),
-    "views" to arrayOf("مشاهدة", "مشاهدتان", "مشاهدات", "مشاهدة"),
     "playlists" to arrayOf("قائمة", "قائمتان", "قوائم", "قائمة"),
     "downloads" to arrayOf("تنزيل", "تنزيلان", "تنزيلات", "تنزيلاً"),
 )

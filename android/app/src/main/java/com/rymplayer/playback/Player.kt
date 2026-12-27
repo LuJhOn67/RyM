@@ -321,6 +321,19 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
         added = 0
     }
 
+    /** Mixes the songs waiting after the playing one. */
+    fun shuffleUpNext() {
+        if (index + 2 > queue.lastIndex) return
+        val mixed = shuffledAfter(queue.toList(), index)
+        for (i in index + 1 until queue.size) queue[i] = mixed[i]
+        added = 0
+        // RyM AI doesn't put them back in its own order.
+        aiOrderWait?.cancel()
+        aiOrdered += queue.drop(index + 1).map { it.videoId }
+        message = com.rymplayer.tr("Up next shuffled")
+        saveSession()
+    }
+
     /** When a song was asked for, for the timing log. */
     private var tapped = 0L
 
@@ -906,3 +919,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
         MediaController.releaseFuture(future)
     }
 }
+
+/** [list] with everything after [index] in a new order. */
+fun <T> shuffledAfter(list: List<T>, index: Int, random: kotlin.random.Random = kotlin.random.Random): List<T> =
+    if (index + 1 >= list.size) list else list.take(index + 1) + list.drop(index + 1).shuffled(random)

@@ -14,6 +14,7 @@ import com.rymplayer.tr
 import com.rymplayer.Ltr
 import com.rymplayer.countOf
 import com.rymplayer.fmt
+import com.rymplayer.fmt
 import androidx.compose.animation.AnimatedContent
 import kotlin.math.roundToInt
 import androidx.compose.material.icons.filled.Subtitles
@@ -99,6 +100,9 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -378,11 +382,15 @@ private fun PlayerBody(vm: AppViewModel, coverTint: Color, expressive: Boolean) 
     val p = vm.player
     val t = p.current ?: return
     val scroll = rememberScrollState()
+    var info by remember { mutableStateOf(false) }
+    if (info) SongInfoDialog(vm) { info = false }
     // Up next fills the page, so the page goes back to its top for it.
     LaunchedEffect(panel) { if (panel == Panel.Queue) scroll.scrollTo(0) }
     val scrolled by remember { androidx.compose.runtime.derivedStateOf { scroll.value > 0 } }
     val scheme = MaterialTheme.colorScheme
-    val bg = if (expressive) Brush.verticalGradient(listOf(scheme.surfaceContainerHigh, scheme.surface)) else Brush.verticalGradient(listOf(lerp(Color.Black, tint, 0.55f), lerp(Color.Black, tint, 0.18f), Color.Black))
+    val flow = !expressive && vm.flowTheme
+    val bg = if (flow) Brush.verticalGradient(listOf(lerp(Color.Black, tint, 0.8f), lerp(Color.Black, tint, 0.3f), Color(0xFF0B0B0D)))
+    else if (expressive) Brush.verticalGradient(listOf(scheme.surfaceContainerHigh, scheme.surface)) else Brush.verticalGradient(listOf(lerp(Color.Black, tint, 0.55f), lerp(Color.Black, tint, 0.18f), Color.Black))
     // The words and icons: white on the dark player, the scheme's own in RyM Expressive.
     val ink = if (expressive) scheme.onSurface else Color.White
     // The color theme's extras: glass over the cover, Liquid Aurora, the needle meters, dot digits.
@@ -392,7 +400,7 @@ private fun PlayerBody(vm: AppViewModel, coverTint: Color, expressive: Boolean) 
     Box(Modifier.fillMaxSize().background(bg)) {
     // The cover itself, big and soft, across the whole screen (under the bars too), the colors
     // going dark toward the controls.
-    if (!expressive && vm.coverBackground && (colors == null || colors.glass == 0f)) {
+    if (!expressive && !flow && vm.coverBackground && (colors == null || colors.glass == 0f)) {
         coil.compose.AsyncImage(
             com.rymplayer.data.thumbSized(t.thumb, 480), null,
             contentScale = androidx.compose.ui.layout.ContentScale.Crop,
@@ -461,15 +469,15 @@ private fun PlayerBody(vm: AppViewModel, coverTint: Color, expressive: Boolean) 
                                 // A new song: its cover comes in with a soft zoom.
                                 val pop = remember(t.videoId) { Animatable(0.92f) }
                                 LaunchedEffect(t.videoId) { pop.animateTo(1f, spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMediumLow)) }
-                                val side = minOf(maxWidth, maxHeight) - 48.dp
+                                val side = minOf(maxWidth, maxHeight) - if (flow) 32.dp else 48.dp
                                 // A tap on the cover shows the lyrics (it never skips the song).
                                 if (vm.vinyl) {
                                     Vinyl(t.thumb, side, p.playing && !p.loading, vm.sound.speed, if (colors?.glow == true) accent else null, Modifier.clickable { panel = Panel.Lyrics }, muted = colors?.muted == true)
                                 } else {
-                                    val corner = if (expressive) 28.dp else 16.dp * (colors?.round ?: 1f)
+                                    val corner = if (expressive) 28.dp else if (flow) 10.dp else 16.dp * (colors?.round ?: 1f)
                                     val shape = if (colors?.cut == true) androidx.compose.foundation.shape.CutCornerShape(side * 0.12f) else RoundedCornerShape(corner)
                                     Box(
-                                        Modifier.scale(scale * pop.value)
+                                        Modifier.scale(if (flow) pop.value else scale * pop.value)
                                             .shadow(if (colors?.glow == true) 36.dp else if (expressive) 6.dp else 24.dp, shape, ambientColor = if (colors?.glow == true) accent else Color.Black, spotColor = if (colors?.glow == true) accent else Color.Black)
                                             .then(if (colors?.coverBorder == true) Modifier.border(2.dp, tint, shape) else Modifier)
                                             .clickable { panel = Panel.Lyrics },
@@ -510,35 +518,38 @@ private fun PlayerBody(vm: AppViewModel, coverTint: Color, expressive: Boolean) 
                             if (vm.hasVideo && youtube) {
                                 IconButton({ vm.watchVideo(t) }) { Icon(Icons.Default.OndemandVideo, tr("Watch video"), tint = ink) }
                             }
-                            // RyM Expressive: a round button for the lyrics here (the like sits in the pill below).
-                            if (expressive) {
-                                androidx.compose.material3.FilledTonalIconButton({ panel = if (panel == Panel.Lyrics) Panel.Cover else Panel.Lyrics }, Modifier.size(52.dp)) {
-                                    Icon(Icons.Default.Lyrics, tr("Lyrics"))
-                                }
-                            }
-                            if (!expressive && vm.api.signedIn && youtube) {
+                            if (vm.api.signedIn && youtube) {
                                 val liked = t.videoId in vm.liked
-                                IconButton({ vm.toggleLike(t) }) {
-                                    Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, tr("Like"), tint = if (liked) MaterialTheme.colorScheme.primary else Color.White)
-                                }
+                                val heart = if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder
+                                if (expressive) androidx.compose.material3.FilledTonalIconButton({ vm.toggleLike(t) }, Modifier.size(52.dp)) { Icon(heart, tr("Like")) }
+                                else IconButton({ vm.toggleLike(t) }) { Icon(heart, tr("Like"), tint = if (liked) MaterialTheme.colorScheme.primary else Color.White) }
                             }
                         }
                         SeekBar(vm, tint, expressive)
-                        // RyM Expressive: big rounded buttons, then a pill of repeat, like and up next.
-                        if (expressive) ExpressiveControls(vm, panel) { panel = it } else {
-                        // Liquid Glass: the controls sit on a glass dock.
-                        Transport(vm, Modifier.then(if (liquidMode > 0) Modifier.padding(top = 6.dp).liquidGlass(RoundedCornerShape(28.dp), lerp(Color(0xFF14141C), tint, 0.3f)) else Modifier))
-                        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                            PanelButton(Icons.Default.Lyrics, tr("Lyrics"), panel == Panel.Lyrics) { panel = if (panel == Panel.Lyrics) Panel.Cover else Panel.Lyrics }
-                            PanelButton(Icons.AutoMirrored.Filled.QueueMusic, tr("Up next"), panel == Panel.Queue) { panel = if (panel == Panel.Queue) Panel.Cover else Panel.Queue }
-                        }
-                        }
+                        // Big rounded buttons, then the row of small ones.
+                        if (flow) Transport(vm)
+                        else if (expressive) BigTransport(vm, scheme.primary, scheme.onPrimary, scheme.tertiaryContainer, scheme.onTertiaryContainer)
+                        else BigTransport(vm, Color.White.copy(alpha = 0.14f), Color.White, lerp(tint, Color.White, 0.75f), lerp(Color.Black, tint, 0.45f))
+                        ActionRow(
+                            vm,
+                            ink = if (expressive) scheme.onSurfaceVariant else Color.White,
+                            lit = if (expressive) scheme.primary else lerp(tint, Color.White, 0.75f),
+                            queueOpen = panel == Panel.Queue,
+                            // Flow's transport has these two beside play.
+                            modes = !flow,
+                            onInfo = { info = true },
+                            onLyrics = { panel = Panel.Lyrics },
+                            onQueue = { panel = if (panel == Panel.Queue) Panel.Cover else Panel.Queue },
+                        )
                     }
                 }
                 if (panel == Panel.Cover) {
                     LyricsCard(vm, tint) { panel = Panel.Lyrics }
                     // Asked for only once the page is scrolled to it.
-                    if (scrolled) ArtistCard(vm, ink)
+                    if (scrolled) {
+                        ArtistCard(vm, ink)
+                        DetailsCard(vm, ink)
+                    }
                 }
             }
         }
@@ -546,71 +557,135 @@ private fun PlayerBody(vm: AppViewModel, coverTint: Color, expressive: Boolean) 
     }
 }
 
-/**
- * RyM Expressive's controls: previous, play / pause and next as big rounded buttons (play turns
- * rounder when paused), then a pill of repeat, like and up next.
- */
+/** Previous, play / pause (rounder when paused) and next, as big rounded buttons. */
 @Composable
-private fun ExpressiveControls(vm: AppViewModel, panel: Panel, setPanel: (Panel) -> Unit) {
+private fun BigTransport(vm: AppViewModel, side: Color, onSide: Color, play: Color, onPlay: Color) {
+    val p = vm.player
+    Ltr {
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(72.dp).clip(CircleShape).background(side).clickable(onClick = p::prev), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.SkipPrevious, tr("Previous"), tint = onSide, modifier = Modifier.size(34.dp))
+            }
+            val corner by animateDpAsState(if (p.playing) 24.dp else 36.dp, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessLow), label = "play")
+            Box(Modifier.weight(1f).height(72.dp).clip(RoundedCornerShape(corner)).background(play).clickable(onClick = p::toggle), contentAlignment = Alignment.Center) {
+                if (p.loading) {
+                    CircularProgressIndicator(Modifier.size(32.dp), color = onPlay, strokeWidth = 3.dp)
+                } else {
+                    Icon(if (p.playing) Icons.Default.Pause else Icons.Default.PlayArrow, tr(if (p.playing) "Pause" else "Play"), tint = onPlay, modifier = Modifier.size(40.dp))
+                }
+            }
+            Box(Modifier.size(72.dp).clip(CircleShape).background(side).clickable(onClick = p::next), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.SkipNext, tr("Next"), tint = onSide, modifier = Modifier.size(34.dp))
+            }
+        }
+    }
+}
+
+/** The small buttons under the player: info, lyrics, shuffle, repeat, save, up next. */
+@Composable
+private fun ActionRow(vm: AppViewModel, ink: Color, lit: Color, queueOpen: Boolean, modes: Boolean, onInfo: () -> Unit, onLyrics: () -> Unit, onQueue: () -> Unit) {
     val p = vm.player
     val t = p.current ?: return
-    val scheme = MaterialTheme.colorScheme
+    // The song picked, so the dialog stays when the next one starts.
+    var saving by remember { mutableStateOf<com.rymplayer.data.Track?>(null) }
+    saving?.let { SaveToPlaylist(vm, it) { saving = null } }
     Ltr {
-        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f).height(76.dp).clip(RoundedCornerShape(30.dp)).background(scheme.primary).clickable(onClick = p::prev), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.SkipPrevious, tr("Previous"), tint = scheme.onPrimary, modifier = Modifier.size(34.dp))
-            }
-            val corner by androidx.compose.animation.core.animateDpAsState(if (p.playing) 24.dp else 38.dp, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessLow), label = "play")
-            Box(Modifier.weight(1.35f).height(76.dp).clip(RoundedCornerShape(corner)).background(scheme.tertiaryContainer).clickable(onClick = p::toggle), contentAlignment = Alignment.Center) {
-                if (p.loading) {
-                    CircularProgressIndicator(Modifier.size(32.dp), color = scheme.onTertiaryContainer, strokeWidth = 3.dp)
-                } else {
-                    Icon(if (p.playing) Icons.Default.Pause else Icons.Default.PlayArrow, tr(if (p.playing) "Pause" else "Play"), tint = scheme.onTertiaryContainer, modifier = Modifier.size(38.dp))
-                }
-            }
-            Box(Modifier.weight(1f).height(76.dp).clip(RoundedCornerShape(30.dp)).background(scheme.primary).clickable(onClick = p::next), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.SkipNext, tr("Next"), tint = scheme.onPrimary, modifier = Modifier.size(34.dp))
-            }
-        }
-    }
-    Box(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 12.dp), contentAlignment = Alignment.Center) {
-        Row(Modifier.clip(CircleShape).background(scheme.surfaceContainerHighest).padding(5.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            PillButton(
+        Row(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+            ActionCell(Icons.Default.Info, tr("Song info"), ink, onClick = onInfo)
+            ActionCell(Icons.Default.Lyrics, tr("Lyrics"), ink, onClick = onLyrics)
+            if (modes) ActionCell(Icons.Default.Shuffle, tr("Shuffle up next"), ink) { p.shuffleUpNext() }
+            if (modes) ActionCell(
                 if (p.repeatOne) Icons.Default.RepeatOne else Icons.Default.Repeat,
                 tr(when (p.repeatMode) { 2 -> "Repeat this song"; 1 -> "Repeat all"; else -> "Repeat" }),
-                p.repeatMode != 0,
+                if (p.repeatMode != 0) lit else ink,
             ) { p.cycleRepeat() }
             if (vm.api.signedIn && com.rymplayer.data.isYouTube(t.videoId)) {
-                val liked = t.videoId in vm.liked
-                PillButton(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, tr("Like"), liked) { vm.toggleLike(t) }
+                ActionCell(Icons.AutoMirrored.Filled.PlaylistAdd, tr("Save to playlist"), ink) { saving = t }
             }
-            PillButton(Icons.AutoMirrored.Filled.QueueMusic, tr("Up next"), panel == Panel.Queue) { setPanel(if (panel == Panel.Queue) Panel.Cover else Panel.Queue) }
+            ActionCell(Icons.AutoMirrored.Filled.QueueMusic, tr("Up next"), if (queueOpen) lit else ink, onClick = onQueue)
         }
     }
 }
 
 @Composable
-private fun PillButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean, onClick: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    val bg by androidx.compose.animation.animateColorAsState(if (on) scheme.secondaryContainer else Color.Transparent, label = "pill")
-    Box(Modifier.size(width = 76.dp, height = 50.dp).clip(CircleShape).background(bg).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(icon, label, tint = if (on) scheme.onSecondaryContainer else scheme.onSurfaceVariant)
+private fun androidx.compose.foundation.layout.RowScope.ActionCell(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, ink: Color, onClick: () -> Unit) {
+    Box(Modifier.weight(1f).height(46.dp).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(icon, label, tint = ink, modifier = Modifier.size(22.dp))
     }
+}
+
+/** The seek bar's line: what has played ripples while the song plays, the rest is straight. */
+@Composable
+private fun WavyTrack(played: Float, moving: Boolean, active: Color, inactive: Color) {
+    val height by animateDpAsState(if (moving) 3.dp else 0.dp, tween(400), label = "wave")
+    var turn: androidx.compose.runtime.State<Float>? = null
+    if (moving) {
+        turn = rememberInfiniteTransition(label = "wave").animateFloat(0f, 1f, infiniteRepeatable(tween(1400, easing = androidx.compose.animation.core.LinearEasing)), label = "turn")
+    }
+    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(14.dp)) {
+        val mid = size.height / 2
+        val end = size.width * played.coerceIn(0f, 1f)
+        val wave = 30.dp.toPx()
+        val amp = height.toPx()
+        val line = 4.dp.toPx()
+        // Read while drawing, so the wave redraws without recomposing.
+        val phase = turn?.value ?: 0f
+        val path = androidx.compose.ui.graphics.Path()
+        path.moveTo(0f, mid)
+        var x = 0f
+        while (x < end) {
+            x = (x + 3f).coerceAtMost(end)
+            path.lineTo(x, mid + amp * kotlin.math.sin((x / wave - phase) * 2f * kotlin.math.PI.toFloat()))
+        }
+        drawPath(path, active, style = androidx.compose.ui.graphics.drawscope.Stroke(line, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+        drawLine(inactive, Offset(end, mid), Offset(size.width, mid), line, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+    }
+}
+
+/** The song's facts: artist, album, the day it came out, views and the words under the video. */
+@Composable
+private fun SongInfo(vm: AppViewModel, ink: Color) {
+    val t = vm.player.current ?: return
+    var details by remember(t.videoId) { mutableStateOf<com.rymplayer.data.SongDetails?>(null) }
+    LaunchedEffect(t.videoId) {
+        if (com.rymplayer.data.isYouTube(t.videoId)) details = runCatching { vm.api.details(t.videoId) }.getOrNull()
+    }
+    val content = androidx.compose.ui.text.TextStyle(textDirection = androidx.compose.ui.text.style.TextDirection.Content)
+    Text(t.title, color = ink, fontSize = 18.sp, fontWeight = FontWeight.Bold, style = content)
+    Text(listOf(t.artist, t.album).filter { it.isNotBlank() }.joinToString(" · "), color = ink.copy(alpha = 0.7f), fontSize = 14.sp, style = content)
+    val d = details ?: return
+    if (d.views > 0) Text(countOf(d.views, "views").replace("${d.views}", fmt("%,d", d.views)), color = ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
+    if (d.published.isNotEmpty()) Text("${tr("Published")} ${d.published}", color = ink.copy(alpha = 0.7f), fontSize = 13.sp)
+    if (d.description.isNotBlank()) {
+        var open by remember(t.videoId) { mutableStateOf(false) }
+        Text(
+            d.description, Modifier.padding(top = 10.dp).clickable { open = !open },
+            color = ink.copy(alpha = 0.8f), fontSize = 13.sp, maxLines = if (open) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis, style = content,
+        )
+    }
+}
+
+/** The details under the artist card. */
+@Composable
+private fun DetailsCard(vm: AppViewModel, ink: Color) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(18.dp)).background(ink.copy(alpha = 0.08f)).padding(20.dp)) {
+        SongInfo(vm, ink)
+    }
+}
+
+/** The same details, from the info button. */
+@Composable
+private fun SongInfoDialog(vm: AppViewModel, onDismiss: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onDismiss) { Text(tr("Close")) } },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) { SongInfo(vm, MaterialTheme.colorScheme.onSurface) } },
+    )
 }
 
 /** How much of the song has played (0 to 1); 0 until both numbers are real (right after unlocking). */
 private fun played(position: Float, duration: Float): Float =
     if (duration > 0f && duration.isFinite() && position.isFinite()) (position / duration).coerceIn(0f, 1f) else 0f
-
-@Composable
-private fun PanelButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
-    val color by animateColorAsState(if (active) Color.White else Color.White.copy(alpha = 0.55f), label = "panelBtn")
-    Row(Modifier.clip(RoundedCornerShape(20.dp)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = color)
-        Spacer(Modifier.width(8.dp))
-        Text(label, color = color, fontWeight = FontWeight.SemiBold)
-    }
-}
 
 /** The cover's color at the level all the RyM apps use for lyrics: dark enough for white lines. */
 private fun lyricsBackground(tint: Color): Color {
@@ -620,8 +695,9 @@ private fun lyricsBackground(tint: Color): Color {
     return Color(tint.red * k, tint.green * k, tint.blue * k)
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun SeekBar(vm: AppViewModel, tint: Color, expressive: Boolean) {
+private fun SeekBar(vm: AppViewModel, tint: Color, expressive: Boolean, wavy: Boolean = true) {
     val p = vm.player
     val t = p.current ?: return
     val scheme = MaterialTheme.colorScheme
@@ -649,6 +725,14 @@ private fun SeekBar(vm: AppViewModel, tint: Color, expressive: Boolean) {
             // The cover's color on the bar (it eases into the next song's).
             colors = if (expressive) SliderDefaults.colors(thumbColor = scheme.primary, activeTrackColor = scheme.primary, inactiveTrackColor = scheme.secondaryContainer)
             else SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = lerp(tint, Color.White, 0.45f), inactiveTrackColor = Color.White.copy(alpha = 0.2f)),
+        thumb = { Box(Modifier.size(14.dp).clip(CircleShape).background(if (expressive) MaterialTheme.colorScheme.primary else Color.White)) },
+        track = {
+            WavyTrack(
+                shown / dur.coerceAtLeast(1f), wavy && p.playing && p.visible,
+                if (expressive) MaterialTheme.colorScheme.primary else lerp(tint, Color.White, 0.6f),
+                if (expressive) MaterialTheme.colorScheme.secondaryContainer else Color.White.copy(alpha = 0.2f),
+            )
+        },
         )
     }
     Ltr {
@@ -663,11 +747,11 @@ private fun SeekBar(vm: AppViewModel, tint: Color, expressive: Boolean) {
 
 /** Previous, play / pause, next and repeat. */
 @Composable
-private fun Transport(vm: AppViewModel, modifier: Modifier = Modifier) {
+private fun Transport(vm: AppViewModel) {
     val p = vm.player
     Ltr {
-        Row(Modifier.fillMaxWidth().then(modifier).padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            Spacer(Modifier.size(48.dp))
+        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            IconButton({ p.shuffleUpNext() }, Modifier.size(48.dp)) { Icon(Icons.Default.Shuffle, tr("Shuffle up next"), tint = Color.White) }
             IconButton(p::prev, Modifier.size(56.dp)) { Icon(Icons.Default.SkipPrevious, tr("Previous"), tint = Color.White, modifier = Modifier.size(36.dp)) }
             Box(Modifier.size(76.dp).clip(CircleShape).background(Color.White).clickable(onClick = p::toggle), contentAlignment = Alignment.Center) {
                 if (p.loading) {
@@ -724,10 +808,13 @@ private fun FullLyrics(vm: AppViewModel, tint: Color, onClose: () -> Unit, onQue
             LyricsPills(vm, sung)
             Box(Modifier.weight(1f).fillMaxWidth()) { LyricsLines(vm, sung, top = 40.dp) }
             Column(Modifier.padding(horizontal = 24.dp)) {
-                SeekBar(vm, tint, false)
+                SeekBar(vm, tint, false, wavy = false)
                 Transport(vm)
+                var info by remember { mutableStateOf(false) }
+                if (info) SongInfoDialog(vm) { info = false }
                 Ltr {
-                    Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.End) {
+                    Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        IconButton({ info = true }) { Icon(Icons.Default.Info, tr("Song info"), tint = Color.White) }
                         IconButton(onQueue) { Icon(Icons.AutoMirrored.Filled.QueueMusic, tr("Up next"), tint = Color.White) }
                     }
                 }
@@ -761,8 +848,6 @@ private fun LyricsCard(vm: AppViewModel, tint: Color, onShow: () -> Unit) {
         }
         Box(Modifier.fillMaxWidth().height(320.dp)) {
             LyricsLines(vm, lerp(bg, Color.White, 0.72f), top = 16.dp)
-            // The card only shows them: a tap opens them, a drag scrolls the page.
-            Box(Modifier.matchParentSize().clickable(onClick = onShow))
         }
     }
 }

@@ -492,10 +492,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .onFailure { player.message = "${tr("Import colors")}: ${it.message}" }
     }
 
-    /** Classic, then RyM YTM, RyM Noir, RyM Material, then RyM Expressive (Material's colors, its own layout). */
+    /** RyM Flow: RyM Material with a player of its own: the cover's color running down into black,
+     *  the cover large, the controls bare. On only with RyM Material on. */
+    var flowTheme by mutableStateOf(getApplication<Application>().getSharedPreferences("rym", Context.MODE_PRIVATE).let { it.getBoolean("theme_flow", false) && it.getBoolean("theme_material", false) })
+        private set
+
+    /** Classic, then RyM YTM, RyM Noir, RyM Material, RyM Expressive (Material's colors, its own layout), then RyM Flow. */
     fun toggleTheme() {
         when {
-            expressiveTheme -> { expressiveTheme = false; materialTheme = false; ytmTheme = false; noirTheme = false }
+            flowTheme -> { flowTheme = false; materialTheme = false; ytmTheme = false; noirTheme = false }
+            expressiveTheme -> { expressiveTheme = false; flowTheme = true }
             materialTheme -> expressiveTheme = true
             !ytmTheme -> { ytmTheme = true; noirTheme = false }
             !noirTheme -> noirTheme = true
@@ -503,11 +509,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         getApplication<Application>().getSharedPreferences("rym", Context.MODE_PRIVATE).edit()
             .putBoolean("theme_ytm", ytmTheme).putBoolean("theme_noir", noirTheme).putBoolean("theme_material", materialTheme)
-            .putBoolean("theme_expressive", expressiveTheme).apply()
+            .putBoolean("theme_expressive", expressiveTheme).putBoolean("theme_flow", flowTheme).apply()
         com.rymplayer.ui.expressiveUi = expressiveTheme
     }
 
-    val themeName: String get() = if (expressiveTheme) "RyM Expressive" else if (materialTheme) "RyM Material" else if (noirTheme) "RyM Noir" else if (ytmTheme) "RyM YTM" else tr("Classic")
+    val themeName: String get() = if (flowTheme) "RyM Flow" else if (expressiveTheme) "RyM Expressive" else if (materialTheme) "RyM Material" else if (noirTheme) "RyM Noir" else if (ytmTheme) "RyM YTM" else tr("Classic")
 
     // ---------------------------------------------------------------- RyM AI
 
