@@ -53,6 +53,8 @@ const SONG_SECS: f32 = 200.0;
 const BUTTONS: usize = 3;
 
 #[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
 mod wayland_glass;
 
 struct Gpu {
@@ -340,6 +342,10 @@ struct App {
     motion: look::Motion,
     /// How much red and blue bend apart at the glass's edge.
     disp: f32,
+    clear: f32,
+    /// The glass numbers last handed to HyprGlass.
+    #[cfg(target_os = "linux")]
+    hypr_sent: Option<[f32; 3]>,
     /// The theme text this app last wrote: the watcher sends it back, and it isn't applied
     /// again (it could be older than the values by then).
     saved: String,
@@ -632,10 +638,26 @@ const BASE_FIELD: u64 = 45;
 const BLUR0: f32 = 6.0;
 const BEND0: f32 = 34.0;
 const DISP0: f32 = 0.08;
+/// How much of the desktop shows through the window's tint (Linux), 0 to `CLEAR_MAX`.
+const CLEAR0: f32 = 0.38;
+const CLEAR_MAX: f32 = 0.9;
+
+/// HyprGlass's numbers for the app's blur (pixels), bend and dispersion: its blur unit is 12 px,
+/// and the app's usual bend and dispersion land on its usual 0.6 and 0.5.
+#[cfg(target_os = "linux")]
+fn hyprglass_config([blur, bend, disp]: [f32; 3]) -> String {
+    format!(
+        "hl.plugin.hyprglass.config({{ blur_strength = {:.2}, refraction_strength = {:.2}, chromatic_aberration = {:.2} }})",
+        blur / 12.0,
+        bend / 60.0,
+        (disp / 0.16).min(1.0)
+    )
+}
 const SPEED_SLIDER: u64 = 13;
 const RAIN_SLIDER: u64 = 15;
 const RAIN_RATE: f32 = 60.0;
 const REVERB_SLIDER: u64 = 14;
+const CLEAR_SLIDER: u64 = 16;
 const EQ_SLIDER_BASE: u64 = 20;
 
 /// Repeat mode for playback.
@@ -1486,7 +1508,12 @@ impl App {
             return;
         }
         self.signing_in = true;
-        self.toast(if self.config.arabic { "انفتحت نافذة تسجيل الدخول…" } else { "The sign-in window opened…" });
+        let note = if cfg!(target_os = "linux") {
+            ("تسجيل الدخول: بدون Chrome ناخذ جلسة YouTube من Firefox مالتك…", "Signing in: without Chrome, your Firefox's YouTube session is used…")
+        } else {
+            ("انفتحت نافذة تسجيل الدخول…", "The sign-in window opened…")
+        };
+        self.toast(self.tr(note.0, note.1));
         self.ask(async move { Got::SignedIn(rymplayer::login::sign_in().await) });
     }
 
@@ -3613,6 +3640,7 @@ impl App {
                 ("blur", Some(v)) => self.blur = v.clamp(0.0, 40.0),
                 ("bend", Some(v)) => self.bend = v.clamp(0.0, 120.0),
                 ("dispersion", Some(v)) => self.disp = v.clamp(0.0, 0.5),
+                ("transparency", Some(v)) => self.clear = v.clamp(0.0, CLEAR_MAX),
                 ("panel_x", Some(v)) => self.rect[0] = v.clamp(-10000.0, 10000.0),
                 ("panel_y", Some(v)) => self.rect[1] = v.clamp(-10000.0, 10000.0),
                 ("window_width", Some(v)) => self.window_size[0] = v.clamp(400.0, 8000.0),
@@ -3668,12 +3696,13 @@ impl App {
 
     fn save_theme(&mut self) {
         let text = format!(
-            "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\ndesktop_glass = {}\ndesktop_capture = {}\nsong_color = {}\nlight_mode = {}\nrain = {}\nrain_amount = {}\ngrid_view = {}\nfps_limit = {}\nauto_radio = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n# the window's size when it was last closed\nwindow_width = {}\nwindow_height = {}\n",
+            "# RyM Engine theme: edit and save, the window follows.\n# style: {}\nstyle = \"{}\"\nblur = {}\nbend = {}\ndispersion = {}\ntransparency = {}\ndesktop_glass = {}\ndesktop_capture = {}\nsong_color = {}\nlight_mode = {}\nrain = {}\nrain_amount = {}\ngrid_view = {}\nfps_limit = {}\nauto_radio = {}\n# where the panel was left, in pixels\npanel_x = {}\npanel_y = {}\n# the window's size when it was last closed\nwindow_width = {}\nwindow_height = {}\n",
             STYLES.join(", "),
             STYLES[self.style],
             self.blur,
             self.bend,
             self.disp,
+            self.clear,
             self.desktop_glass,
             self.desktop_capture && !self.capture_forced,
             self.song_color,
@@ -3984,7 +4013,7 @@ impl App {
     /// The Settings sliders a screen reader can set: label, value, smallest, biggest.
     fn a11y_sliders(&self) -> Vec<(String, f64, f64, f64)> {
         let l = |ar: &str, en: &str| if self.config.arabic { ar } else { en }.to_string();
-        vec![
+        let mut sliders = vec![
             (l("البلر", "Blur"), self.blur as f64, 0.0, 40.0),
             (l("الانكسار", "Refraction"), self.bend as f64, 0.0, 120.0),
             (l("تشتيت الألوان", "Dispersion"), self.disp as f64, 0.0, 0.5),
@@ -3992,7 +4021,12 @@ impl App {
             (l("الصدى", "Reverb"), self.config.reverb as f64, 0.0, 1.0),
             (l("كمية المطر", "Rain amount"), self.rain_amount as f64, 0.0, 1.0),
             (l("حد الفريمات (0 تلقائي)", "Frame limit (0 is auto)"), self.fps_limit as f64, 0.0, 500.0),
-        ]
+        ];
+        // Last, so the numbers above keep their places.
+        if cfg!(target_os = "linux") {
+            sliders.push((l("الشفافية", "Transparency"), self.clear as f64, 0.0, CLEAR_MAX as f64));
+        }
+        sliders
     }
 
     fn set_slider(&mut self, i: usize, v: f64) {
@@ -4011,10 +4045,11 @@ impl App {
                 self.save_config();
             }
             5 => self.rain_amount = v.clamp(0.0, 1.0),
+            7 => self.clear = v.clamp(0.0, CLEAR_MAX),
             6 => self.fps_limit = fps_step(self.fps_limit, v),
             _ => return,
         }
-        if matches!(i, 0..=2 | 5 | 6) {
+        if matches!(i, 0..=2 | 5..=7) {
             self.save_theme();
         }
         self.title();
@@ -4528,9 +4563,9 @@ impl ApplicationHandler<UserEvent> for App {
         let hyprland_refraction = {
             use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
             config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied
-                && std::env::var_os("RYM_HYPRLAND_REFRACTION").as_deref() == Some(std::ffi::OsStr::new("1"))
                 && std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
                 && window.window_handle().is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)))
+                && linux::hyprglass_ready()
         };
         #[cfg(target_os = "linux")]
         let kwin_glass = (!hyprland_refraction && config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied)
@@ -4586,6 +4621,12 @@ impl ApplicationHandler<UserEvent> for App {
         let Some(g) = &mut self.gpu else { return };
         match event {
             WindowEvent::CloseRequested => self.close_requested(),
+            // Brought back by other means than the icon (its workspace was opened by hand).
+            #[cfg(target_os = "linux")]
+            WindowEvent::Focused(true) if self.tray.hidden => {
+                self.tray.hidden = false;
+                g.window.request_redraw();
+            }
             WindowEvent::Resized(s) => {
                 if s.width == 0 || s.height == 0 {
                     return;
@@ -4977,6 +5018,26 @@ impl App {
         if let Some(glass) = self.gpu.as_mut().and_then(|g| g.kwin_glass.as_mut()) {
             glass.set_enabled(enabled);
         }
+        self.sync_hyprglass();
+    }
+
+    /// The blur, bend and dispersion of the desktop behind are HyprGlass's to draw, so the sliders
+    /// are handed to it (it only dresses this program's windows), as they move.
+    /// shortcut: a Hyprland config reload resets them until a slider moves or RyM restarts.
+    #[cfg(target_os = "linux")]
+    fn sync_hyprglass(&mut self) {
+        if !self.gpu.as_ref().is_some_and(|g| g.hyprland_refraction) {
+            return;
+        }
+        let now = [self.blur, self.bend, self.disp];
+        if self.hypr_sent == Some(now) {
+            return;
+        }
+        self.hypr_sent = Some(now);
+        match linux::hyprland_request(&format!("/eval {}", hyprglass_config(now))) {
+            Ok(reply) => trace(format_args!("HyprGlass: {reply}")),
+            Err(e) => trace(format_args!("HyprGlass not told: {e}")),
+        }
     }
 
     #[cfg(not(any(windows, target_os = "linux")))]
@@ -5360,6 +5421,15 @@ impl App {
             return;
         }
         let t0 = Instant::now();
+        // Wayland names the window's monitor only once the window is on it, so not when it opens.
+        #[cfg(target_os = "linux")]
+        if let Some(mhz) = self.gpu.as_ref().and_then(|g| g.window.current_monitor()?.refresh_rate_millihertz()) {
+            let gap = std::time::Duration::from_secs(1000) / mhz.max(1);
+            if gap != self.gap {
+                trace(format_args!("screen: {} Hz", mhz / 1000));
+                self.gap = gap;
+            }
+        }
         // At most one draw per screen refresh, but never hold back a resize.
         let resizing = self.gpu.as_ref().is_some_and(|g| g.force_fit || [g.config.width, g.config.height] != g.desired);
         let focused = self.gpu.as_ref().is_some_and(|g| g.window.has_focus());
@@ -5490,7 +5560,7 @@ impl App {
             _ => [0.0, 0.0, 0.0, flags],
         };
         #[cfg(target_os = "linux")]
-        let cap = [0.0, 0.0, 0.0, flags + if self.see_through() { 32.0 } else { 0.0 }];
+        let cap = if self.see_through() { [1.0 - self.clear, 0.0, 0.0, flags + 32.0] } else { [0.0, 0.0, 0.0, flags] };
         #[cfg(not(any(windows, target_os = "linux")))]
         let cap = [0.0, 0.0, 0.0, flags];
         // The drops fall on the glass shapes and on what the UI drew this frame (covers, buttons).
@@ -5937,6 +6007,9 @@ fn main() {
         local_shown: None,
         style: 0,
         disp: DISP0,
+        clear: CLEAR0,
+        #[cfg(target_os = "linux")]
+        hypr_sent: None,
         saved: String::new(),
         page: Page::Songs,
         page_in: Spring::default(),
@@ -6391,6 +6464,8 @@ mod tests {
         let songs = vec!["a".to_string(), "b".to_string()];
         let queue = vec!["b".to_string()];
         let sliders = vec![("Blur".to_string(), 6.0, 0.0, 40.0)];
+        #[cfg(target_os = "linux")]
+        assert_eq!(super::hyprglass_config([24.0, 30.0, 0.08]), "hl.plugin.hyprglass.config({ blur_strength = 2.00, refraction_strength = 0.50, chromatic_aberration = 0.50 })");
         let build = |page| super::build_a11y_tree(page, super::Shelf::Recent, false, "", "", &songs, false, None, &queue, &sliders, &[], &[], 1, true);
         let has = |t: &accesskit::TreeUpdate, id: u64| t.nodes.iter().any(|(n, _)| *n == accesskit::NodeId(id));
 

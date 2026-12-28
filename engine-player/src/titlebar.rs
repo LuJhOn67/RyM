@@ -20,6 +20,10 @@ const MAXIMIZE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 
 const RESTORE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9 9V5h10v10h-4M5 9h10v10H5z" fill="none" stroke="#fff" stroke-width="2"/></svg>"##;
 const CLOSE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="#fff" stroke-width="2"/></svg>"##;
 
+fn tiler() -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+}
+
 /// Which side or corner `p` would resize, in a window of `size` pixels.
 pub(super) fn resize_edge(p: [f32; 2], size: [f32; 2], k: f32) -> Option<ResizeDirection> {
     let e = EDGE * k;
@@ -55,10 +59,11 @@ pub(super) fn resize_edge(p: [f32; 2], size: [f32; 2], k: f32) -> Option<ResizeD
 }
 
 impl App {
-    /// How much of the top the bar takes: none in full screen or in the mini player.
+    /// How much of the top the bar takes: none in full screen, in the mini player, or on Hyprland
+    /// (its own keys move and close windows).
     pub(super) fn bar_height(&self, k: f32) -> f32 {
         let full = self.gpu.as_ref().is_some_and(|g| g.window.fullscreen().is_some());
-        if full || self.mini_mode { 0.0 } else { BAR_H * k }
+        if full || self.mini_mode || tiler() { 0.0 } else { BAR_H * k }
     }
 
     fn edge_under_mouse(&self, window: &Window) -> Option<ResizeDirection> {

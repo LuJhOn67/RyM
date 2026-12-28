@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 # The renderer itself, in its own repository.
-rym-engine = { git = "https://github.com/LuJhOn67/rym-engine", rev = "4534e5afc831617f9b93231c90cca51f0d1782a9" }
+rym-engine = { git = "https://github.com/LuJhOn67/rym-engine", rev = "17549a7caf5f8cdef6e5a6494367657b1c0e2c88" }
 wgpu = "30.0.2"
 winit = "0.30.13"
 cosmic-text = "0.19"
@@ -41,6 +41,8 @@ accesskit_winit = { version = "0.34", default-features = false, features = ["rwh
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+# The icon by the clock (StatusNotifierItem, over D-Bus; no GTK).
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 
 # The icon by the clock while the window is hidden (the same crate RyM uses).
 [target.'cfg(windows)'.dependencies]

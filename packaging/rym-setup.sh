@@ -99,7 +99,7 @@ install_player() {
     case $pm in
         pacman)
             local pkgs=(alsa-lib pipewire-alsa vulkan-icd-loader wayland libxkbcommon libxkbcommon-x11 libglvnd dbus
-                noto-fonts curl)
+                noto-fonts curl sqlite)
             local vendor
             for vendor in /sys/class/drm/card*/device/vendor; do
                 [ -r "$vendor" ] || continue
@@ -115,11 +115,11 @@ install_player() {
         apt)
             sudo apt-get update
             sudo apt-get install libasound2t64 pipewire-alsa libvulkan1 mesa-vulkan-drivers libwayland-client0 \
-                libwayland-egl1 libxkbcommon0 libxkbcommon-x11-0 libegl1 libdbus-1-3 fonts-noto-core curl
+                libwayland-egl1 libxkbcommon0 libxkbcommon-x11-0 libegl1 libdbus-1-3 fonts-noto-core curl sqlite3
             ;;
         dnf)
             sudo dnf install alsa-lib pipewire-alsa vulkan-loader mesa-vulkan-drivers libwayland-client \
-                libwayland-egl libxkbcommon libxkbcommon-x11 libglvnd-egl dbus-libs google-noto-sans-arabic-fonts curl
+                libwayland-egl libxkbcommon libxkbcommon-x11 libglvnd-egl dbus-libs google-noto-sans-arabic-fonts curl sqlite
             ;;
     esac
 

@@ -168,7 +168,7 @@ bash rym-setup.sh
 **Sign-in security**
 - **Windows:** your Google sign-in is encrypted with DPAPI, tied to your Windows account. Copied to another PC or opened from another Windows account, it can't be read.
 - **Android:** it's encrypted with a key kept in the Android Keystore, which never leaves the phone.
-- **Linux:** the file is readable only by your user.
+- **Linux:** the file is readable only by your user. In RyM Engine and the other Linux apps, without Chrome or Edge, signing in opens YouTube Music in your own Firefox and reads that site's cookies from your profile (this needs `sqlite3`).
 
 **More**
 - Your listening stats: time this month and in all, and your top songs and artists.

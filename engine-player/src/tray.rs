@@ -30,6 +30,8 @@ fn next_action(action: &str) -> &'static str {
 pub(super) struct Tray {
     #[cfg(windows)]
     icon: Option<tray_icon::TrayIcon>,
+    #[cfg(target_os = "linux")]
+    icon: Option<super::linux::Handle>,
     /// The window is hidden; the music goes on.
     pub(super) hidden: bool,
     /// The close question is up, and whether its answer is kept.
@@ -105,6 +107,7 @@ impl App {
     }
 
     /// Hidden by the clock; without an icon there (it failed), minimized so it can be found.
+    #[cfg(not(target_os = "linux"))]
     fn hide_to_tray(&mut self) {
         #[cfg(windows)]
         if self.tray.icon.is_none()
@@ -131,8 +134,30 @@ impl App {
         self.sync_capture();
     }
 
+    /// Wayland lets no window hide itself: Hyprland is asked to; elsewhere it is minimized (and
+    /// brought back from the taskbar), the icon still playing and quitting.
+    #[cfg(target_os = "linux")]
+    fn hide_to_tray(&mut self) {
+        if self.tray.icon.is_none()
+            && let Some(wake) = self.wake.clone()
+        {
+            match super::linux::tray(wake, &extras::icon_image(self.config.gui_icon.as_deref()), self.config.arabic) {
+                Ok(icon) => self.tray.icon = Some(icon),
+                Err(e) => eprintln!("tray icon: {e}"),
+            }
+        }
+        if self.tray.icon.is_some() && super::linux::hyprland_hide() {
+            self.tray.hidden = true;
+            self.due = None;
+        } else if let Some(g) = &self.gpu {
+            g.window.set_minimized(true);
+        }
+    }
+
     fn show_window(&mut self) {
         self.tray.hidden = false;
+        #[cfg(target_os = "linux")]
+        super::linux::hyprland_show();
         if let Some(g) = &self.gpu {
             super::let_animate(&g.window);
             g.window.set_visible(true);
@@ -163,7 +188,11 @@ impl App {
         {
             eprintln!("tray icon: {e}");
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        if let Some(tray) = &self.tray.icon {
+            super::linux::set_picture(tray, picture);
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         let _ = picture;
     }
 

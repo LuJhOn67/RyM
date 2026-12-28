@@ -40,7 +40,11 @@ fn idle_secs() -> Option<u64> {
         let (ok, now) = unsafe { (GetLastInputInfo(&mut info), GetTickCount()) };
         (ok != 0).then(|| u64::from(now.wrapping_sub(info.time)) / 1000)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        super::linux::idle_secs()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     None
 }
 

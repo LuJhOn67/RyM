@@ -208,18 +208,23 @@ impl App {
             self.set_style(i);
         }
         y = below + 6.0 * k;
-        let sliders = [
+        let mut sliders = vec![
             (self.tr("البلر", "Blur"), 10, self.blur, 40.0),
             (self.tr("الانكسار", "Refraction"), 11, self.bend, 120.0),
             (self.tr("تشتيت الألوان", "Dispersion"), 12, self.disp, 0.5),
         ];
+        // Windows frosts the desktop its own way: the tint is only the app's to set on Linux.
+        if cfg!(target_os = "linux") && self.see_through() {
+            sliders.push((self.tr("الشفافية", "Transparency"), super::CLEAR_SLIDER, self.clear, super::CLEAR_MAX));
+        }
         for (label, id, value, max) in sliders {
-            let shown = if max < 1.0 { format!("{label}  {value:.2}") } else { format!("{label}  {value:.0}") };
+            let shown = if id == super::CLEAR_SLIDER { format!("{label}  {:.0}%", value * 100.0) } else if max < 1.0 { format!("{label}  {value:.2}") } else { format!("{label}  {value:.0}") };
             let mut v = value / max;
             if self.setting_slider(ui, fonts, id, [x, y], k, &shown, &mut v) {
                 match id {
                     10 => self.blur = v * max,
                     11 => self.bend = v * max,
+                    super::CLEAR_SLIDER => self.clear = v * max,
                     _ => self.disp = v * max,
                 }
                 self.theme_moved = true;
@@ -229,7 +234,7 @@ impl App {
         }
         let (reset, below) = self.chips(ui, fonts, at(y), k, &[self.tr("رجّع الزجاج للافتراضي", "Reset glass")], |_| false);
         if reset.is_some() {
-            (self.blur, self.bend, self.disp) = (BLUR0, BEND0, DISP0);
+            (self.blur, self.bend, self.disp, self.clear) = (BLUR0, BEND0, DISP0, super::CLEAR0);
             self.save_theme();
             self.title();
         }

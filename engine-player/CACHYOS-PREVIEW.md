@@ -12,7 +12,7 @@
 
 ## البناء من المصدر
 
-من جذر RyM على لينكس، خلّي CMake مال النظام متوفر واتبع الأوامر:
+من جذر RyM على لينكس، خلّي CMake مال النظام و`fontconfig` متوفرين (`sudo pacman -S --needed cmake fontconfig`) واتبع الأوامر:
 
 ```sh
 CMAKE=cmake cargo test --locked --manifest-path engine-player/Cargo.toml

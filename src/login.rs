@@ -219,14 +219,12 @@ enum Browser {
 }
 
 /// The browser's DevTools over two pipes only it and RyM hold (one JSON message, then a zero byte).
-#[cfg(windows)]
 struct DevTools {
     to: std::io::PipeWriter,
     from: std::sync::mpsc::Receiver<serde_json::Value>,
     id: u64,
 }
 
-#[cfg(windows)]
 impl DevTools {
     fn new(to: std::io::PipeWriter, from: std::io::PipeReader) -> DevTools {
         let (send, got) = std::sync::mpsc::channel();
@@ -252,31 +250,6 @@ impl DevTools {
         loop {
             let v = self.from.recv_timeout(std::time::Duration::from_secs(20)).map_err(|_| "the browser didn't answer".to_string())?;
             if v["id"] == self.id {
-                return Ok(v);
-            }
-        }
-    }
-}
-
-/// The browser's DevTools on a local port.
-/// shortcut: while that browser is open any program on this PC could reach the port too (Windows
-/// uses pipes; here it needs file descriptors 3 and 4 handed to the child).
-#[cfg(not(windows))]
-struct DevTools {
-    ws: tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
-    id: u64,
-}
-
-#[cfg(not(windows))]
-impl DevTools {
-    fn call(&mut self, method: &str) -> Result<serde_json::Value, String> {
-        self.id += 1;
-        self.ws.send(tungstenite::Message::text(serde_json::json!({ "id": self.id, "method": method }).to_string())).map_err(|e| e.to_string())?;
-        loop {
-            if let tungstenite::Message::Text(t) = self.ws.read().map_err(|e| e.to_string())?
-                && let Ok(v) = serde_json::from_str::<serde_json::Value>(&t)
-                && v["id"] == self.id
-            {
                 return Ok(v);
             }
         }
@@ -324,41 +297,149 @@ fn start_browser(exe: &std::path::Path, dir: &std::path::Path, args: &[&str]) ->
     }))
 }
 
-/// Starts the browser; the second value connects to its DevTools.
-#[cfg(not(windows))]
+/// Starts the browser; the second value connects to its DevTools. Chromium takes them on its
+/// descriptors 3 (what it reads) and 4 (what it writes).
+#[cfg(unix)]
 fn start_browser(exe: &std::path::Path, dir: &std::path::Path, args: &[&str]) -> std::io::Result<(std::process::Child, impl FnOnce() -> Result<DevTools, String>)> {
-    // Port 0: the browser picks one and writes it to DevToolsActivePort.
-    let child = browser_command(exe, dir, args).arg("--remote-debugging-port=0").spawn()?;
-    let file = dir.join("DevToolsActivePort");
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let (their_in, our_out) = std::io::pipe()?;
+    let (our_in, their_out) = std::io::pipe()?;
+    let theirs = [their_in.as_raw_fd(), their_out.as_raw_fd()];
+    let mut command = browser_command(exe, dir, args);
+    command.arg("--remote-debugging-pipe");
+    // SAFETY: only fcntl and dup2 run between fork and exec, both safe there.
+    unsafe {
+        command.pre_exec(move || {
+            // Out of the way first: an end may itself sit on 3 or 4.
+            let high = theirs.map(|fd| libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10));
+            // dup2's copies stay open across exec; everything else here closes.
+            if high.contains(&-1) || libc::dup2(high[0], 3) == -1 || libc::dup2(high[1], 4) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = command.spawn()?;
+    // The browser holds its own copies now; ours would keep the pipe open after it closed.
+    drop((their_in, their_out));
     Ok((child, move || {
-        let started = std::time::Instant::now();
-        let url = loop {
-            if let Ok(t) = std::fs::read_to_string(&file)
-                && let [port, path, ..] = t.lines().collect::<Vec<_>>()[..]
-            {
-                break format!("ws://127.0.0.1:{}{}", port.trim(), path.trim());
-            }
-            if started.elapsed() > std::time::Duration::from_secs(20) {
-                return Err("the browser didn't open its DevTools port".to_string());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(250));
-        };
-        let (ws, _) = tungstenite::connect(url.as_str()).map_err(|_| "DevTools didn't answer".to_string())?;
-        Ok(DevTools { ws, id: 0 })
+        let mut tools = DevTools::new(our_out, our_in);
+        tools.call("Browser.getVersion")?;
+        Ok(tools)
     }))
+}
+
+/// Closes the sign-in browser (waiting a moment for it to leave by itself) and removes its
+/// profile, which holds the Google session.
+fn end_browser(mut child: std::process::Child, dir: &std::path::Path) {
+    for _ in 0..20 {
+        if child.try_wait().ok().flatten().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    // The browser's helper processes may hold its files a moment longer.
+    for _ in 0..10 {
+        if std::fs::remove_dir_all(dir).is_ok() || !dir.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+/// The signed-in cookie header from a Firefox profile. Firefox keeps cookies unencrypted in
+/// SQLite; a copy (made in `scratch`) is read, as a running browser holds the file locked.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn firefox_cookies(profile: &std::path::Path, scratch: &std::path::Path) -> Option<String> {
+    let copy = scratch.join("peek.sqlite");
+    // The write-ahead log holds what was set last.
+    let forget = || ["", "-wal", "-shm"].iter().for_each(|end| _ = std::fs::remove_file(scratch.join(format!("peek.sqlite{end}"))));
+    forget();
+    std::fs::copy(profile.join("cookies.sqlite"), &copy).ok()?;
+    let _ = std::fs::copy(profile.join("cookies.sqlite-wal"), scratch.join("peek.sqlite-wal"));
+    // YouTube's only, outside containers and private windows.
+    let query = "select name, value, host as domain from moz_cookies where host like '%youtube.com' and originAttributes = ''";
+    let out = std::process::Command::new("sqlite3").arg("-json").arg(&copy).arg(query).output();
+    // It holds every site's cookies: gone before anything else happens.
+    forget();
+    let out = out.ok()?;
+    music_cookies(&serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout).ok()?)
+}
+
+/// The user's own Firefox profile: the one whose cookies changed last.
+/// shortcut: with several profiles in use this may pick another one; ask then.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn firefox_profile() -> Option<std::path::PathBuf> {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    let changed = |dir: &std::path::Path| {
+        ["cookies.sqlite", "cookies.sqlite-wal"].iter().filter_map(|f| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok()).max()
+    };
+    [".config/mozilla/firefox", ".mozilla/firefox"]
+        .iter()
+        .filter_map(|root| std::fs::read_dir(home.join(root)).ok())
+        .flatten()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|dir| dir.join("cookies.sqlite").is_file())
+        .max_by_key(|dir| changed(dir))
+}
+
+/// Without Chrome or Edge: the sign-in page in the user's own Firefox, with the accounts it has.
+/// Already signed in there, the cookies are taken at once; else once the sign-in is done.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn firefox_sign_in() -> Browser {
+    use std::os::unix::fs::DirBuilderExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    if std::process::Command::new("sqlite3").arg("-version").output().is_err() {
+        return Browser::Unavailable("Firefox sign-in needs sqlite3 installed".into());
+    }
+    let spawned = std::process::Command::new("firefox").arg(SIGN_IN).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    match spawned {
+        // It is the user's browser: left open, only reaped when it ends.
+        Ok(mut child) => _ = std::thread::spawn(move || child.wait()),
+        Err(e) => return Browser::Unavailable(format!("no Chrome, Edge or Firefox: {e}")),
+    }
+    let scratch = crate::data_dir().join("browser-signin");
+    clean_leftovers();
+    if let Err(e) = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&scratch) {
+        return Browser::Unavailable(e.to_string());
+    }
+    let started = Instant::now();
+    // shortcut: closing the page isn't noticed; RyM waits out the time limit then.
+    let result = loop {
+        // Time for the page to load and Google to refresh the session.
+        std::thread::sleep(Duration::from_secs(5));
+        if let Some(header) = firefox_profile().and_then(|profile| firefox_cookies(&profile, &scratch)) {
+            break Browser::Done(header);
+        }
+        // Shorter than a browser of RyM's own: a closed page can't be seen from here.
+        if started.elapsed() > Duration::from_secs(5 * 60) {
+            break Browser::Closed("not signed in to YouTube Music in Firefox after 5 minutes; try again");
+        }
+    };
+    let _ = std::fs::remove_dir_all(&scratch);
+    result
 }
 
 /// Signs in on a Chrome or Edge page of its own: a fresh profile (any account can sign in, nothing
 /// of the user's browser is touched), whose cookies RyM reads through its DevTools.
 fn browser_sign_in() -> Browser {
     use std::time::{Duration, Instant};
-    let Some(exe) = chromium() else { return Browser::Unavailable("no Chrome or Edge".into()) };
+    let Some(exe) = chromium() else {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return firefox_sign_in();
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        return Browser::Unavailable("no Chrome or Edge".into());
+    };
     let dir = crate::data_dir().join("browser-signin");
     clean_leftovers();
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return Browser::Unavailable(e.to_string());
     }
-    let (mut child, connect) = match start_browser(&exe, &dir, &[SIGN_IN]) {
+    let (child, connect) = match start_browser(&exe, &dir, &[SIGN_IN]) {
         Ok(started) => started,
         Err(e) => return Browser::Unavailable(format!("{}: {e}", exe.display())),
     };
@@ -393,29 +474,18 @@ fn browser_sign_in() -> Browser {
             std::thread::sleep(Duration::from_secs(1));
         }
     })();
-    // Closed by DevTools, else ended here; then its profile (it holds the Google session) goes.
-    for _ in 0..20 {
-        if child.try_wait().ok().flatten().is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    // The browser's helper processes may hold its files a moment longer.
-    for _ in 0..10 {
-        if std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    }
+    // Closed by DevTools, else ended here.
+    end_browser(child, &dir);
     result
 }
 
-/// Signs in on a browser page (Chrome or Edge); without one, or when it doesn't start, in RyM's own
+/// Signs in on a browser page (Chrome or Edge, or Firefox on Linux); without one, or when it doesn't start, in RyM's own
 /// sign-in window. Returns the cookie header on success.
 pub async fn sign_in() -> anyhow::Result<String> {
-    match tokio::task::spawn_blocking(browser_sign_in).await? {
+    // A thread of its own: a runtime waits for its blocking tasks when the app quits.
+    let (send, got) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || _ = send.send(browser_sign_in()));
+    match got.await? {
         Browser::Done(header) => {
             crate::secret::write_cookie(&header)?;
             Ok(header)
@@ -448,9 +518,21 @@ async fn sign_in_window() -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::music_cookies;
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn reads_a_firefox_profile_once_signed_in() {
+        let dir = std::env::temp_dir().join(format!("rym-firefox-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sql = |q: &str| assert!(std::process::Command::new("sqlite3").arg(dir.join("cookies.sqlite")).arg(q).status().unwrap().success());
+        sql("create table moz_cookies (name text, value text, host text, originAttributes text); insert into moz_cookies values ('SAPISID', 'a', '.youtube.com', ''), ('other', 'x', '.google.com', '')");
+        assert_eq!(super::firefox_cookies(&dir, &dir), None);
+        sql("insert into moz_cookies values ('LOGIN_INFO', 'b', '.youtube.com', '')");
+        assert_eq!(super::firefox_cookies(&dir, &dir).as_deref(), Some("SAPISID=a; LOGIN_INFO=b"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     use serde_json::json;
 
-    #[cfg(windows)]
     #[test]
     fn devtools_over_pipes_takes_its_own_answer() {
         use std::io::{BufRead, Write};
@@ -471,7 +553,23 @@ mod tests {
         assert!(tools.call("Storage.getCookies").is_err(), "a closed browser is an error, not a wait");
     }
 
-    #[cfg(windows)]
+    #[cfg(unix)]
+    #[test]
+    fn a_browser_is_handed_the_pipes_as_3_and_4() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rym-pipes-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("browser");
+        // Stands in for Chromium: one request read from 3, its answer written to 4.
+        std::fs::write(&exe, "#!/bin/bash\nread -r -d '' _ <&3\nprintf '{\"id\":1}\\0' >&4\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (mut child, connect) = super::start_browser(&exe, &dir, &[]).unwrap();
+        let answered = connect().map(|_| ());
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        answered.unwrap();
+    }
+
     #[test]
     #[ignore = "starts a real browser"]
     fn a_real_browser_answers_over_the_pipes() {
