@@ -34,6 +34,21 @@ RyM's next interface, drawn by its own renderer. It is not in the releases' main
 
 واجهة ريم الجاية، ترسمها محرك خاص بيها. بعدها قيد التطوير. المشغّل بمجلد [engine-player/](engine-player)، ومحرك الرسم بريبو [rym-engine](https://github.com/LuJhOn67/rym-engine).
 
+#### Linux (preview) · لينكس (تجريبي)
+
+One script installs the few libraries RyM Engine needs and the ready-made player (nothing is compiled).
+On KDE and Hyprland (Arch and CachyOS) it can also add the desktop refraction, or only that, for an
+engine you already have. It needs x86_64 and glibc 2.39 or newer. Run it again to update.
+
+سكربت واحد ينزّل المكتبات الأساسية ونسخة RyM Engine الجاهزة (بدون بناء). وعلى KDE و Hyprland
+(Arch و CachyOS) يضيف انكسار سطح المكتب، أو الانكسار وحده إذا المشغّل عندك. يحتاج x86_64 و
+glibc 2.39 أو أحدث. وللتحديث شغّله مرة ثانية.
+
+```sh
+curl -fLO https://raw.githubusercontent.com/LuJhOn67/RyM/main/packaging/rym-setup.sh
+bash rym-setup.sh
+```
+
 | Home | Lyrics |
 |---|---|
 | ![Home](docs/screenshots/engine-home.jpg) | ![Lyrics](docs/screenshots/engine-lyrics.jpg) |
