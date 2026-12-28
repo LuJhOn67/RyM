@@ -326,6 +326,7 @@ struct App {
     ticket: u64,
     /// Bumped on every search, so a slow earlier one can't replace a later one's songs.
     searches: u64,
+    search_origin: Option<SearchOrigin>,
     /// This device's matches, on screen while their search's network answer is on its way.
     local_shown: Option<LocalShown>,
     /// The glass's look (see STYLES), and the cover's average colour for the last one.
@@ -1977,6 +1978,8 @@ impl App {
         self.search_history.truncate(12);
         self.search_open = false;
         self.searches += 1;
+        self.search_origin = None;
+        self.local_shown = None;
         let n = self.searches;
         if let Some(target) = rymplayer::links::parse(&q) {
             use rymplayer::links::Target;
@@ -2039,7 +2042,8 @@ impl App {
                 }
             }
         }
-        self.show(&format!("…\n{q}"));
+        self.search_origin = Some(self.search_position(n));
+        self.toast(format!("… {q}"));
         let (tx, wake, dirs) = (self.tx.clone(), self.wake.clone(), self.local_dirs());
         self.ask(async move {
             let words = q.clone();
@@ -2054,6 +2058,30 @@ impl App {
             }
             Got::Found(n, online.await.unwrap_or_else(|e| Err(e.into())))
         });
+    }
+
+    fn search_position(&self, search: u64) -> SearchOrigin {
+        SearchOrigin {
+            search,
+            page: self.page,
+            shelf: self.shelf,
+            title: self.view_title.clone(),
+            playlists: self.playlists.len(),
+            ticket: self.ticket,
+            kb_row: self.kb_row,
+            queue: self.queue.clone(),
+        }
+    }
+
+    fn accepts_search_reply(&self, n: u64) -> bool {
+        if n != self.searches {
+            return false;
+        }
+        if let Some(shown) = self.local_shown.as_ref().filter(|shown| shown.search == n) {
+            return shown.page == self.page && shown.shelf == self.shelf
+                && self.playlists.is_empty() && shown.listed(&self.tracks, self.view_title.as_deref());
+        }
+        self.search_origin.as_ref().filter(|origin| origin.search == n).is_none_or(|origin| *origin == self.search_position(n))
     }
 
     /// RyM's folders: Music, the ones from the settings, and where RyM saves.
@@ -2083,7 +2111,8 @@ impl App {
         self.list_in = 0.0;
         self.view_title = Some(title.clone());
         let ids = self.tracks.iter().map(|t| t.video_id.clone()).collect();
-        self.local_shown = Some(LocalShown { search, title, ids, rows, ticket: self.ticket, queue: self.queue.clone() });
+        self.search_origin = None;
+        self.local_shown = Some(LocalShown { search, page: self.page, shelf: self.shelf, title, ids, rows, ticket: self.ticket, queue: self.queue.clone() });
         // Over the search's "…".
         self.show(PANEL);
     }
@@ -5164,9 +5193,15 @@ impl App {
                     self.title();
                 }
                 // The first result plays, its name on the bar.
-                Got::Found(n, _) if n != self.searches => {}
-                Got::Local(n, hits) if n == self.searches => self.show_local(n, hits),
+                Got::Local(n, _) | Got::Found(n, _) if !self.accepts_search_reply(n) => {
+                    if cancel_search(&mut self.searches, n) {
+                        self.search_origin = None;
+                        self.local_shown = None;
+                    }
+                }
+                Got::Local(n, hits) => self.show_local(n, hits),
                 Got::Found(n, Ok(found)) if !found.is_empty() => {
+                    self.search_origin = None;
                     // Over the search's "…": the lyrics of what plays redraw it.
                     self.show(PANEL);
                     match self.local_shown.take_if(|s| s.search == n) {
@@ -5252,6 +5287,7 @@ impl App {
                 Got::List(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "فاضية" } else { "Empty" }).to_string(), |e| e.to_string()))),
                 Got::Playlists(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "ماكو قوائم" } else { "No playlists" }).to_string(), |e| e.to_string()))),
                 Got::Found(n, r) => {
+                    self.search_origin = None;
                     let fallback = if self.config.arabic { "ماكو نتائج" } else { "No results" };
                     let why = r.err().map_or(fallback.to_string(), |e| e.to_string());
                     // The library's matches stay listed, and the song's panel with them.
@@ -5706,9 +5742,33 @@ fn row_of(tracks: &mut Vec<Track>, t: Track) -> usize {
 /// Library matches listed for a search, at most: the network's own stay in sight under them.
 const LOCAL_HITS: usize = 5;
 
+/// Reject the network reply too, even if the user returns to the original view.
+fn cancel_search(current: &mut u64, rejected: u64) -> bool {
+    if *current != rejected {
+        return false;
+    }
+    *current += 1;
+    true
+}
+
+/// Before local results arrive, a text search still owns the original view and selection.
+#[derive(PartialEq)]
+struct SearchOrigin {
+    search: u64,
+    page: Page,
+    shelf: Shelf,
+    title: Option<String>,
+    playlists: usize,
+    ticket: u64,
+    kb_row: Option<usize>,
+    queue: Vec<usize>,
+}
+
 /// The list as a search's library matches left it, to check the network's answer against.
 struct LocalShown {
     search: u64,
+    page: Page,
+    shelf: Shelf,
     title: String,
     ids: Vec<String>,
     /// How many of them are matches and the playing song; the queue's own rows come after.
@@ -5720,7 +5780,7 @@ struct LocalShown {
 impl LocalShown {
     /// The list on screen is still this one.
     fn listed(&self, tracks: &[Track], title: Option<&str>) -> bool {
-        title == Some(self.title.as_str()) && tracks.iter().map(|t| &t.video_id).eq(&self.ids)
+        title == Some(self.title.as_str()) && tracks.iter().take(self.ids.len()).map(|t| &t.video_id).eq(&self.ids)
     }
 
     /// The user chose something since: a song, a highlighted row, or the queue.
@@ -5873,6 +5933,7 @@ fn main() {
         query: String::new(),
         ticket: 0,
         searches: 0,
+        search_origin: None,
         local_shown: None,
         style: 0,
         disp: DISP0,
@@ -6468,7 +6529,7 @@ mod tests {
         let song = |id: &str| rymplayer::api::Track { video_id: id.into(), title: String::new(), artist: String::new(), album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None };
         let ids = |list: &[rymplayer::api::Track]| list.iter().map(|t| t.video_id.clone()).collect::<Vec<_>>();
         let mut list = vec![song("now"), song("file:a")];
-        let shown = LocalShown { search: 1, title: "t".into(), ids: ids(&list), rows: 2, ticket: 7, queue: Vec::new() };
+        let shown = LocalShown { search: 1, page: super::Page::Songs, shelf: super::Shelf::Home, title: "t".into(), ids: ids(&list), rows: 2, ticket: 7, queue: Vec::new() };
         assert!(shown.listed(&list, Some("t")));
         assert!(!shown.listed(&list, None), "another view");
         assert!(!shown.listed(&list[..1], Some("t")), "another list");
@@ -6477,11 +6538,36 @@ mod tests {
         // The first online song plays, never a local one; no row moves and none is listed twice.
         // The queue's rows go with the queue.
         list.push(song("queued"));
+        assert!(shown.listed(&list, Some("t")), "adding to the queue doesn't replace the list");
         assert_eq!(add_online(&mut list, 2, vec![song("x"), song("now")], false), Some(2));
         assert_eq!(ids(&list), ["now", "file:a", "x"]);
         // Picked something meanwhile: nothing plays and nothing is taken out.
         assert_eq!(add_online(&mut list, 2, vec![song("y")], true), None);
         assert_eq!(ids(&list), ["now", "file:a", "x", "y"]);
+    }
+
+    #[test]
+    fn rejected_local_hits_invalidate_only_their_own_network_reply() {
+        let mut current = 7;
+        assert!(super::cancel_search(&mut current, 7));
+        assert_ne!(current, 7);
+        let next_search = current + 1;
+        current = next_search;
+        assert!(!super::cancel_search(&mut current, 7));
+        assert_eq!(current, next_search);
+    }
+
+    #[test]
+    fn a_search_keeps_the_view_and_selection_from_before_the_reply() {
+        use super::{Page, SearchOrigin, Shelf};
+        let sheet = || SearchOrigin { search: 1, page: Page::Songs, shelf: Shelf::Home, title: None, playlists: 0, ticket: 7, kb_row: None, queue: Vec::new() };
+        let origin = sheet();
+        assert!(origin == sheet());
+        assert!(origin != SearchOrigin { ticket: 8, ..sheet() });
+        assert!(origin != SearchOrigin { queue: vec![1], ..sheet() });
+        assert!(origin != SearchOrigin { kb_row: Some(1), ..sheet() });
+        assert!(origin != SearchOrigin { page: Page::Queue, ..sheet() });
+        assert!(origin != SearchOrigin { shelf: Shelf::Liked, ..sheet() });
     }
 
     #[test]
