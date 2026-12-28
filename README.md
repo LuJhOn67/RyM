@@ -38,11 +38,11 @@ RyM's next interface, drawn by its own renderer. It is not in the releases' main
 
 One script installs the few libraries RyM Engine needs and the ready-made player (nothing is compiled).
 On KDE and Hyprland (Arch and CachyOS) it can also add the desktop refraction, or only that, for an
-engine you already have. It needs x86_64 and glibc 2.39 or newer. Run it again to update.
+engine you already have. It needs x86_64 and glibc 2.39 or newer. To update, download it again and run it.
 
 سكربت واحد ينزّل المكتبات الأساسية ونسخة RyM Engine الجاهزة (بدون بناء). وعلى KDE و Hyprland
 (Arch و CachyOS) يضيف انكسار سطح المكتب، أو الانكسار وحده إذا المشغّل عندك. يحتاج x86_64 و
-glibc 2.39 أو أحدث. وللتحديث شغّله مرة ثانية.
+glibc 2.39 أو أحدث. وللتحديث نزّل السكربت من جديد وشغّله.
 
 ```sh
 curl -fLO https://raw.githubusercontent.com/LuJhOn67/RyM/main/packaging/rym-setup.sh

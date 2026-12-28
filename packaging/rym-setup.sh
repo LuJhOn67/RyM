@@ -2,7 +2,7 @@
 # RyM Engine for Linux (preview). Run it as your normal user:  bash rym-setup.sh
 #   1) player: the few libraries it needs, and the ready-made RyM Engine
 #   2) glass only: just the refraction add-on, for a RyM Engine you already have
-# Run it again any time to update.
+# To update, download this script again and run it: it names the release it installs.
 set -euo pipefail
 
 BASE=https://github.com/LuJhOn67/RyM/releases/download/cachyos-preview-2026-12-28
@@ -78,7 +78,9 @@ write_start() { # file player
 if [ -n "\${WAYLAND_DISPLAY:-}" ]; then
     if [ -n "\${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ -r $PLUGIN ]; then
         hyprctl plugin load $PLUGIN >/dev/null 2>&1
-        hyprctl -j hyprglass status 2>/dev/null | grep -q '"active": true' && export RYM_HYPRLAND_REFRACTION=1
+        # Our build of the add-on only, and only when it is active.
+        hyprctl -j hyprglass status 2>/dev/null |
+            grep -q '"version": "1\\.3\\.0-rym", "versionCheck": "[^"]*", "active": true' && export RYM_HYPRLAND_REFRACTION=1
     fi
     unset DISPLAY # native Wayland, not XWayland
 fi
@@ -135,6 +137,7 @@ install_player() {
 Type=Application
 Name=RyM Engine
 Comment=RyM liquid glass player (preview)
+Icon=$APP/rym-engine.png
 Exec="$HOME/.local/bin/rym-engine"
 Categories=AudioVideo;Audio;Player;
 Terminal=false
@@ -152,7 +155,7 @@ addon() { # recipe source
     mkdir -p "$dir"
     cp "$tmp/$1" "$dir/PKGBUILD"
     cp "$tmp/$2" "$dir/$2"
-    (cd "$dir" && makepkg -sif)
+    (cd "$dir" && makepkg -sifC) # -C: a kept build folder is not rebuilt after a desktop update
 }
 
 [ "$mode" != 1 ] || install_player
@@ -193,4 +196,5 @@ case $desktop in
     *) say "إذا سطح مكتبك يدعم بلور للتطبيقات يشتغل وحده، وإلا خلفية مرسومة. ما مجرب." \
         "Uses your compositor's background blur if it offers it, otherwise a painted background. Untested." ;;
 esac
-say "للتحديث، أو بعد تحديث KWin أو Hyprland، شغّل السكربت مرة ثانية / run it again to update, or after a desktop update."
+say "للتحديث، أو بعد تحديث KWin أو Hyprland: نزّل السكربت من جديد وشغّله." \
+    "To update, or after a KWin or Hyprland update: download it again and run it."

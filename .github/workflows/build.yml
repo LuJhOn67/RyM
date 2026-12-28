@@ -31,6 +31,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Linux setup script
+        run: bash packaging/test-rym-setup.sh
+
       - name: Libraries
         run: |
           sudo apt-get update
