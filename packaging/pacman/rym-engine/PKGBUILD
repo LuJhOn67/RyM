@@ -1,0 +1,40 @@
+# RyM Engine, built from this checkout (../../..). build.sh sets the version.
+pkgname=rym-engine
+pkgver=${RYM_PKGVER:-0.1.0}
+pkgrel=${RYM_PKGREL:-1}
+pkgdesc='RyM liquid glass music player'
+arch=('x86_64')
+url='https://github.com/LuJhOn67/RyM'
+license=('MIT')
+depends=('alsa-lib' 'vulkan-icd-loader' 'wayland' 'libxkbcommon' 'libxkbcommon-x11' 'libglvnd'
+  'dbus' 'fontconfig' 'noto-fonts' 'curl' 'sqlite')
+makedepends=('rust' 'cmake' 'pkgconf')
+optdepends=('pipewire-alsa: sound through PipeWire' 'rym-hyprglass: glass refraction on Hyprland')
+options=('!lto' '!debug') # the C crypto code does not link with LTO
+
+build() {
+  cd "$startdir/../../.."
+  CMAKE=cmake CARGO_TARGET_DIR="$srcdir/target" cargo build --release --locked --manifest-path engine-player/Cargo.toml
+}
+
+package() {
+  cd "$startdir/../../.."
+  install -Dm755 "$srcdir/target/release/rym-engine" "$pkgdir/usr/lib/rym-engine/rym-engine"
+  install -Dm755 /dev/stdin "$pkgdir/usr/bin/rym-engine" <<'SH'
+#!/bin/sh
+[ -n "$WAYLAND_DISPLAY" ] && unset DISPLAY # native Wayland, not XWayland
+exec /usr/lib/rym-engine/rym-engine "$@"
+SH
+  install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/rym-engine.desktop" <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=RyM Engine
+Comment=RyM liquid glass player
+Icon=rym-engine
+Exec=rym-engine
+Categories=AudioVideo;Audio;Player;
+Terminal=false
+DESKTOP
+  install -Dm644 assets/icons/rym-slint.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/rym-engine.png"
+  install -Dm644 LICENSE THIRD_PARTY_NOTICES.md -t "$pkgdir/usr/share/licenses/$pkgname/"
+}

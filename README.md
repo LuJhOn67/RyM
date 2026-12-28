@@ -49,6 +49,23 @@ curl -fLO https://raw.githubusercontent.com/LuJhOn67/RyM/main/packaging/rym-setu
 bash rym-setup.sh
 ```
 
+##### pacman repository (Arch, CachyOS) · مستودع pacman
+
+RyM Engine and the Hyprland add-on then update with your system. The packages are signed; adding a
+repository lets it install software as root, so check the key's fingerprint is the one below.
+
+بعدها المحرك وإضافة Hyprland يتحدثون ويه تحديث النظام. الحزم موقّعة، وإضافة أي مستودع تنطيه صلاحية
+تنصيب بـ root، فتأكد إن بصمة المفتاح هي المكتوبة هنا.
+
+```sh
+curl -fLO https://github.com/LuJhOn67/RyM/releases/download/pacman/rym.gpg
+gpg --show-keys rym.gpg          # 1B48B77C82E135D604E60CA5C7BF18D1EA69B2CD
+sudo pacman-key --add rym.gpg
+sudo pacman-key --lsign-key 1B48B77C82E135D604E60CA5C7BF18D1EA69B2CD
+printf '\n[rym]\nSigLevel = Required\nServer = https://github.com/LuJhOn67/RyM/releases/download/pacman\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu rym-engine rym-hyprglass   # rym-hyprglass: only on Hyprland
+```
+
 | Home | Lyrics |
 |---|---|
 | ![Home](docs/screenshots/engine-home.jpg) | ![Lyrics](docs/screenshots/engine-lyrics.jpg) |

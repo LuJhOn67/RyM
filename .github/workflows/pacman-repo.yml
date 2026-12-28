@@ -1,0 +1,56 @@
+# The [rym] pacman repository, kept as the files of the "pacman" pre-release. Runs on a push and
+# every six hours, and rebuilds only when our code or Hyprland's libraries changed
+# (packaging/pacman/build.sh).
+name: pacman repository
+on:
+  push:
+    branches: [main]
+    paths: ['engine-player/**', 'src/**', 'assets/**', 'Cargo.*', 'packaging/pacman/**', '.github/workflows/pacman-repo.yml']
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: pacman-repo
+jobs:
+  repo:
+    runs-on: ubuntu-latest
+    container: cachyos/cachyos:latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Tools
+        run: pacman -Syu --noconfirm --needed base-devel git github-cli sudo rust cmake pkgconf wayland-protocols hyprland alsa-lib fontconfig libxkbcommon wayland
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Build and sign
+        env:
+          KEY: ${{ secrets.RYM_REPO_KEY }}
+        run: |
+          [ -n "$KEY" ] || { echo "::error::the RYM_REPO_KEY secret is missing"; exit 1; }
+          useradd -m builder
+          mkdir -p /tmp/out /tmp/old
+          git config --global --add safe.directory "$PWD"
+          gh release download pacman -p state.txt -D /tmp/old || true
+          chown -R builder "$PWD" /tmp/out
+          printf '%s\n' "$KEY" | sudo -H -u builder gpg --batch --import
+          id=$(sudo -H -u builder gpg --list-secret-keys --with-colons | awk -F: '$1 == "fpr" { print $10; exit }')
+          sudo -H -u builder git config --global --add safe.directory "$PWD"
+          sudo -H -u builder env GPGKEY="$id" bash packaging/pacman/build.sh /tmp/out /tmp/old/state.txt
+
+      - name: Publish
+        run: |
+          [ -f /tmp/out/rym.db ] || exit 0
+          gh release view pacman >/dev/null 2>&1 ||
+            gh release create pacman --prerelease --title "pacman repository" --notes "Files pacman downloads. See the README."
+          # Packages first, then the index that names them; old packages go last.
+          gh release upload pacman /tmp/out/*.pkg.tar.zst* --clobber
+          gh release upload pacman /tmp/out/rym.* /tmp/out/state.txt --clobber
+          gh release view pacman --json assets --jq '.assets[].name' | grep '\.pkg\.tar\.zst' | while read -r f; do
+            [ -e "/tmp/out/$f" ] || gh release delete-asset pacman "$f" -y
+          done
