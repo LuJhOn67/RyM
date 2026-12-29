@@ -22,7 +22,7 @@ bytemuck = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # RyM's own library: your songs, the stream and the audio player.
 rymplayer = { path = "..", default-features = false }
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 reqwest = "0.13.5"
 # The file dialogs (the same crate and version RyM uses).
 rfd = "0.18"

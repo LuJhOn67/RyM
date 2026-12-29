@@ -143,6 +143,10 @@ impl App {
 
     /// A radio from one of your top songs (RaM points); a road-trip song without any.
     fn road_radio(&mut self) {
+        self.page_origin = None;
+        self.page_requests += 1;
+        self.shelf_pending = false;
+        self.page_interrupted_shelf = false;
         let top = rymplayer::ram_points::top_tracks(10);
         if top.is_empty() {
             self.searches += 1;

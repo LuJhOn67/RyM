@@ -4,6 +4,13 @@
 
 use super::*;
 
+fn suggestion_key(track: &Track) -> String {
+    match &track.link {
+        Some(link) => format!("link:{link:?}"),
+        None => format!("song:{}", track.video_id),
+    }
+}
+
 /// The inline microphone (karaoke) icon: RyM's icon set has none.
 const MIC: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>"##;
 
@@ -656,31 +663,33 @@ impl App {
             return;
         }
 
-        // Gather suggested tracks from Home algorithm rows (RaM points / AI Picks / Up Next) + current list.
+        let list_y = panel_y + 54.0 * k;
+        let list_h = (panel_h - 66.0 * k).max(40.0 * k);
+        let row_h = 56.0 * k;
+        let max_rows = (list_h / row_h).floor().max(1.0) as usize;
+        // Gather only the rows that can be shown, keeping Home's order first.
         let mut picks: Vec<Track> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         if let Some(cur_t) = &cur {
-            seen.insert(cur_t.video_id.clone());
+            seen.insert(suggestion_key(cur_t));
         }
-        for row in self.home_rows().0 {
+        'home: for row in self.home_rows().0 {
             for c in row.cards {
+                if picks.len() >= max_rows { break 'home; }
                 if let Some(t) = c.track
-                    && seen.insert(t.video_id.clone())
+                    && seen.insert(suggestion_key(&t))
                 {
                     picks.push(t);
                 }
             }
         }
         for t in &self.tracks {
-            if seen.insert(t.video_id.clone()) {
+            if picks.len() >= max_rows { break; }
+            if seen.insert(suggestion_key(t)) {
                 picks.push(t.clone());
             }
         }
 
-        let list_y = panel_y + 54.0 * k;
-        let list_h = (panel_h - 66.0 * k).max(40.0 * k);
-        let row_h = 56.0 * k;
-        let max_rows = (list_h / row_h).floor().max(1.0) as usize;
         let mut picked_track: Option<(Track, [f32; 4])> = None;
         for (i, t) in picks.iter().take(max_rows).enumerate() {
             let ry = list_y + i as f32 * row_h;
@@ -689,16 +698,17 @@ impl App {
             let hot = ui.hovered(rr);
             if hot {
                 ui.rect(rr, 12.0 * k, [1.0, 1.0, 1.0, 0.12]);
-                self.look_ahead(vec![t.video_id.clone()]);
+                if t.link.is_none() { self.look_ahead(vec![t.video_id.clone()]); }
             }
             let art = [rr[0] + 6.0 * k, ry + 6.0 * k, 40.0 * k, 40.0 * k];
-            if ui.has_thumb(&t.video_id) {
-                ui.thumb(art, 8.0 * k, &t.video_id);
+            let key = super::thumb_key(&t);
+            if ui.has_thumb(&key) {
+                ui.thumb(art, 8.0 * k, &key);
             } else {
                 ui.rect(art, 8.0 * k, [1.0, 1.0, 1.0, 0.08]);
-                if t.thumb.is_some() && self.thumbs_asked.insert(t.video_id.clone()) {
+                if t.thumb.is_some() && self.thumbs_asked.insert(key.clone()) {
                     let tc = t.clone();
-                    self.ask(async move { Got::Thumb(tc.video_id.clone(), small_cover(&tc).await) });
+                    self.ask(async move { Got::Thumb(key, small_cover(&tc).await) });
                 }
             }
             let tx = art[0] + 50.0 * k;
@@ -710,12 +720,17 @@ impl App {
             }
         }
         if let Some((t, from)) = picked_track {
-            self.launch_cover_fly(t.video_id.clone(), from, 8.0 * k);
+            if let Some(link) = t.link.clone() {
+                self.now_expanded = false;
+                self.open_link(t.title, link);
+                return;
+            }
+            self.launch_cover_fly(super::thumb_key(&t), from, 8.0 * k);
             if let Some(idx) = self.tracks.iter().position(|x| x.video_id == t.video_id) {
                 self.playing = true;
                 self.skip(idx as isize - self.song as isize);
             } else {
-                self.tracks.insert(0, t);
+                super::insert_first_preserving_selection(&mut self.tracks, &mut self.song, &mut self.queue, &mut self.kb_row, t);
                 self.playing = true;
                 self.skip(-(self.song as isize));
             }
@@ -956,6 +971,16 @@ fn merge_search_items(suggestions: &[rymplayer::api::Suggestion], local: &[Strin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn suggestion_links_keep_distinct_identities() {
+        let item = |id: &str| super::Track {
+            video_id: String::new(), title: String::new(), artist: String::new(),
+            album: String::new(), duration: String::new(), thumb: None,
+            album_id: None, artist_id: None, link: Some(rymplayer::api::Link::Album(id.into())),
+        };
+        assert_ne!(super::suggestion_key(&item("one")), super::suggestion_key(&item("two")));
+        assert_eq!(super::suggestion_key(&item("one")), super::suggestion_key(&item("one")));
+    }
     use super::{confirm_forget, drop_search, expanded_layout, merge_search_items};
 
     #[test]

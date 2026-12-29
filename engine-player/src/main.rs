@@ -326,6 +326,10 @@ struct App {
     ticket: u64,
     /// Bumped on every search, so a slow earlier one can't replace a later one's songs.
     searches: u64,
+    page_requests: u64,
+    page_origin: Option<SearchOrigin>,
+    shelf_pending: bool,
+    page_interrupted_shelf: bool,
     search_origin: Option<SearchOrigin>,
     /// This device's matches, on screen while their search's network answer is on its way.
     local_shown: Option<LocalShown>,
@@ -358,6 +362,9 @@ struct App {
     page_rect: [f32; 4],
     /// Songs whose small cover was asked for (once each).
     thumbs_asked: std::collections::HashSet<String>,
+    thumbs_retry: std::collections::HashMap<String, Instant>,
+    thumbs_failures: std::collections::HashMap<String, u8>,
+    cover_task: Option<tokio::task::AbortHandle>,
     /// The songs whose links were last looked up ahead (a hover asks on every frame).
     looked_ahead: Vec<String>,
     /// The song under the pointer (set while drawing), and how long it has been there.
@@ -949,10 +956,10 @@ enum Got {
     Song(u64, anyhow::Result<rymplayer::stream::Playable>),
     /// A shelf's or a playlist's songs: they replace the list, the song playing stays.
     /// Tagged with the shelf that asked, so a late answer for another shelf is dropped.
-    List(Shelf, anyhow::Result<Vec<Track>>),
+    List(u64, Shelf, anyhow::Result<Vec<Track>>),
     /// An artist, album, playlist, or mix page opened by the user.
-    Page(String, anyhow::Result<Vec<Track>>),
-    Playlists(Shelf, anyhow::Result<Vec<rymplayer::api::Playlist>>),
+    Page(u64, String, anyhow::Result<Vec<Track>>),
+    Playlists(u64, Shelf, anyhow::Result<Vec<rymplayer::api::Playlist>>),
     Cover(u64, image::RgbaImage, image::RgbaImage),
     /// A song's small cover for the list (`None`: it couldn't be had).
     Thumb(String, Option<Vec<u8>>),
@@ -964,7 +971,7 @@ enum Got {
     /// The library's matches for a search, sent before its `Found`.
     Local(u64, Vec<Track>),
     /// Smart radio tracks generated from a seed song.
-    Radio(String, bool, anyhow::Result<Vec<Track>>),
+    Radio(u64, String, bool, anyhow::Result<Vec<Track>>),
     Downloaded(String, anyhow::Result<std::path::PathBuf>),
     SignedIn(anyhow::Result<String>),
     /// The account's liked songs, from YouTube Music.
@@ -1027,11 +1034,35 @@ fn prune_cover_cache(keep: usize) {
 }
 
 /// Loads a cached full cover from disk (if downloaded previously).
-fn load_cached_cover(video_id: &str) -> Option<image::RgbaImage> {
-    let p = cover_cache_dir().join(format!("cover_{}.jpg", cache_key(video_id)));
-    match image::open(&p) {
-        Ok(i) => Some(i.to_rgba8()),
-        Err(_) => {
+fn read_cover_image(path: &std::path::Path) -> Option<image::DynamicImage> {
+    image::load_from_memory(&std::fs::read(path).ok()?).ok()
+}
+
+fn write_cover_cache(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = path.parent().ok_or_else(|| std::io::Error::other("missing cache directory"))?;
+    std::fs::create_dir_all(dir)?;
+    loop {
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!(".cover-{}-{seq}.tmp", std::process::id()));
+        let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let result = file.write_all(bytes).and_then(|_| { drop(file); std::fs::rename(&temp, path) });
+        if result.is_err() { let _ = std::fs::remove_file(&temp); }
+        return result;
+    }
+}
+
+fn load_cached_cover(track: &Track) -> Option<image::RgbaImage> {
+    let p = cover_cache_dir().join(format!("cover_{}.jpg", cache_key(&thumb_key(track))));
+    match read_cover_image(&p) {
+        Some(i) => Some(i.to_rgba8()),
+        None => {
             if p.exists() {
                 let _ = std::fs::remove_file(&p);
             }
@@ -1040,17 +1071,26 @@ fn load_cached_cover(video_id: &str) -> Option<image::RgbaImage> {
     }
 }
 
+/// Share connections between cover requests and reject unsuccessful responses.
+async fn fetch_cover(url: &str) -> Option<Vec<u8>> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = CLIENT.get_or_init(|| reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15)).build().unwrap_or_default());
+    Some(client.get(url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?.to_vec())
+}
+
 /// Song `i`'s cover, cached atomically on disk so reopening the app shows it immediately.
 async fn cover(t: &Track, size: (u32, u32)) -> Option<(image::RgbaImage, image::RgbaImage)> {
-    let cache_p = cover_cache_dir().join(format!("cover_{}.jpg", cache_key(&t.video_id)));
-    let img = if let Ok(i) = image::open(&cache_p) {
+    let cache_p = cover_cache_dir().join(format!("cover_{}.jpg", cache_key(&thumb_key(t))));
+    let img = if let Some(i) = read_cover_image(&cache_p) {
         i
     } else {
         let url = rymplayer::api::thumb_sized(t.thumb.as_deref()?, 544);
-        let bytes = reqwest::get(url).await.ok()?.bytes().await.ok()?;
+        let bytes = fetch_cover(&url).await?;
+        let img = image::load_from_memory(&bytes).ok()?;
         let _ = std::fs::create_dir_all(cover_cache_dir());
-        let _ = rymplayer::write_atomic(&cache_p, &bytes);
-        image::load_from_memory(&bytes).ok()?
+        let _ = write_cover_cache(&cache_p, &bytes);
+        img
     };
     // Cropped to the picture's shape, not squashed into it; and whole, square, for the UI.
     let wide = img.resize_to_fill(size.0, size.1, image::imageops::FilterType::Triangle).to_rgba8();
@@ -1059,7 +1099,36 @@ async fn cover(t: &Track, size: (u32, u32)) -> Option<(image::RgbaImage, image::
 
 /// Song `t`'s small cover for the list: `ui::THUMB` square, RGBA, cached atomically on disk.
 async fn small_cover(t: &Track) -> Option<Vec<u8>> {
-    small_cover_keyed(&t.video_id, t).await
+    small_cover_keyed(&thumb_key(t), t).await
+}
+
+fn thumb_key(t: &Track) -> String {
+    if t.video_id.is_empty() {
+        format!("url:{}", t.thumb.as_deref().unwrap_or_default())
+    } else {
+        t.video_id.clone()
+    }
+}
+
+fn insert_first_preserving_selection(tracks: &mut Vec<Track>, song: &mut usize, queue: &mut [usize], selected: &mut Option<usize>, track: Track) {
+    if !tracks.is_empty() {
+        *song += 1;
+        for index in queue { *index += 1; }
+        if let Some(index) = selected { *index += 1; }
+    }
+    tracks.insert(0, track);
+}
+
+fn expire_thumb_retries(
+    retry: &mut std::collections::HashMap<String, Instant>,
+    asked: &mut std::collections::HashSet<String>,
+    now: Instant,
+) -> bool {
+    let mut expired = false;
+    retry.retain(|id, at| {
+        if *at <= now { asked.remove(id); expired = true; false } else { true }
+    });
+    expired
 }
 
 async fn small_cover_keyed(key: &str, t: &Track) -> Option<Vec<u8>> {
@@ -1068,11 +1137,11 @@ async fn small_cover_keyed(key: &str, t: &Track) -> Option<Vec<u8>> {
     }
     let cache_p = cover_cache_dir().join(format!("thumb_{}.rgba", cache_key(key)));
     let url = rymplayer::api::thumb_sized(t.thumb.as_deref()?, 120);
-    let bytes = reqwest::get(url).await.ok()?.bytes().await.ok()?;
+    let bytes = fetch_cover(&url).await?;
     let img = image::load_from_memory(&bytes).ok()?;
     let raw = img.resize_to_fill(ui::THUMB, ui::THUMB, image::imageops::FilterType::Triangle).to_rgba8().into_raw();
     let _ = std::fs::create_dir_all(cover_cache_dir());
-    let _ = rymplayer::write_atomic(&cache_p, &raw);
+    let _ = write_cover_cache(&cache_p, &raw);
     Some(raw)
 }
 
@@ -1113,6 +1182,29 @@ impl App {
         self.audio.as_ref().filter(|_| !self.loading).and_then(|a| a.duration())
     }
 
+    fn fetch_song_cover(&mut self, track: Track, show_fallback: bool) {
+        if let Some(task) = self.cover_task.take() { task.abort(); }
+        let (ticket, tx, wake) = (self.ticket, self.tx.clone(), self.wake.clone());
+        let size = self.gpu.as_ref().map_or((544, 544), |g| (g.bg_size[0] as u32, g.bg_size[1] as u32));
+        let task = self.rt.spawn(async move {
+            let send = |(wide, square)| {
+                let _ = tx.send(Got::Cover(ticket, wide, square));
+                if let Some(wake) = &wake { let _ = wake.send_event(UserEvent::Wake); }
+            };
+            if let Some(images) = cover(&track, size).await { send(images); return; }
+            if show_fallback {
+                let image = image::DynamicImage::ImageRgba8(plain_picture());
+                send((image.resize_to_fill(size.0, size.1, image::imageops::FilterType::Triangle).to_rgba8(),
+                      image.resize_to_fill(COVER, COVER, image::imageops::FilterType::Triangle).to_rgba8()));
+            }
+            if track.thumb.is_some() {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                if let Some(images) = cover(&track, size).await { send(images); }
+            }
+        });
+        self.cover_task = Some(task.abort_handle());
+    }
+
     /// Opens song `self.song` and its cover on `rt`; `draw` plays them when they come back.
     fn open(&mut self) {
         let Some(t) = self.tracks.get(self.song).cloned() else { return };
@@ -1128,7 +1220,6 @@ impl App {
         }
         self.ticket += 1;
         let (i, tx) = (self.ticket, self.tx.clone());
-        let size = self.gpu.as_ref().map_or((544, 544), |g| (g.bg_size[0] as u32, g.bg_size[1] as u32));
         self.loading = true;
         self.loading_since = Instant::now();
         let in_vlc = self.config.play_in_vlc && self.has_vlc && !rymplayer::local::is_local(&t.video_id);
@@ -1141,13 +1232,7 @@ impl App {
             a.stop();
         }
         // The cover comes in while the song still opens (a stream can take seconds).
-        let cover_tx = tx.clone();
-        let cover_t = t.clone();
-        self.rt.spawn(async move {
-            if let Some((c, square)) = cover(&cover_t, size).await {
-                let _ = cover_tx.send(Got::Cover(i, c, square));
-            }
-        });
+        self.fetch_song_cover(t.clone(), true);
         self.lyrics.clear();
         self.romaji.clear();
         self.lyric_alts.clear();
@@ -1291,9 +1376,9 @@ impl App {
         let ar = self.config.arabic;
         self.now_expanded = false;
         self.page = Page::Songs;
-        self.view_title = Some(if ar { format!("الفنان: {name}…") } else { format!("Artist: {name}…") });
         self.toast(if ar { format!("جاي يفتح صفحة الفنان: {name}…") } else { format!("Opening artist: {name}…") });
         let header = if ar { format!("الفنان: {name}") } else { format!("Artist: {name}") };
+        let request = self.begin_page_request();
         self.ask_account(async move {
             let played = rymplayer::recent::load();
             let (likes, plays) = artist_numbers(&name, &liked, &played);
@@ -1323,7 +1408,7 @@ impl App {
                 Ok(found)
             }
             .await;
-            Got::Page(format!("{header}\n{numbers}"), res)
+            Got::Page(request, format!("{header}\n{numbers}"), res)
         });
     }
 
@@ -1333,6 +1418,7 @@ impl App {
         self.page = Page::Songs;
         self.toast(if ar { format!("جاي يفتح الألبوم: {title}…") } else { format!("Opening album: {title}…") });
         let header = if ar { format!("الألبوم: {title}") } else { format!("Album: {title}") };
+        let request = self.begin_page_request();
         self.ask_account(async move {
             let res = async {
                 let api = match signed().await {
@@ -1342,7 +1428,7 @@ impl App {
                 api.album_tracks(album_id).await
             }
             .await;
-            Got::Page(header, res)
+            Got::Page(request, header, res)
         });
     }
 
@@ -1356,6 +1442,7 @@ impl App {
                 self.page = Page::Songs;
                 self.toast(if ar { format!("جاي يفتح القائمة: {title}…") } else { format!("Opening playlist: {title}…") });
                 let header = if ar { format!("القائمة: {title}") } else { format!("Playlist: {title}") };
+                let request = self.begin_page_request();
                 self.ask_account(async move {
                     let res = async {
                         let api = match signed().await {
@@ -1365,13 +1452,14 @@ impl App {
                         api.playlist_tracks(id).await
                     }
                     .await;
-                    Got::Page(header, res)
+                    Got::Page(request, header, res)
                 });
             }
             Link::Mix(id) => {
                 self.page = Page::Songs;
                 self.toast(if ar { format!("جاي يفتح المكس: {title}…") } else { format!("Opening mix: {title}…") });
                 let header = if ar { format!("مكس: {title}") } else { format!("Mix: {title}") };
+                let request = self.begin_page_request();
                 self.ask_account(async move {
                     let res = async {
                         let api = match signed().await {
@@ -1381,7 +1469,7 @@ impl App {
                         api.mix_tracks(id).await
                     }
                     .await;
-                    Got::Page(header, res)
+                    Got::Page(request, header, res)
                 });
             }
         }
@@ -1463,6 +1551,17 @@ impl App {
     /// Starts a smart radio of related songs seeded from `track`.
     /// `ended`: the song just finished by itself, so it isn't played again.
     fn start_radio(&mut self, track: Track, ended: bool) {
+        if !ended {
+            self.radio_coming = false;
+            self.searches += 1;
+            self.search_origin = None;
+            self.local_shown = None;
+            self.page_origin = None;
+            self.page_interrupted_shelf = false;
+            self.shelf_pending = false;
+            self.page_requests += 1;
+        }
+        let request = self.page_requests;
         let title = track.title.clone();
         self.toast(if self.config.arabic { format!("جاي يجهّز راديو من: {title}…") } else { format!("Starting radio from: {title}…") });
         let q = rymplayer::queue::Queue { songs: self.tracks.clone(), current: Some(self.song), added: 0 };
@@ -1476,7 +1575,7 @@ impl App {
                 Ok(tokio::task::spawn_blocking(move || points::ranked_radio(q, track, radio, ended)).await?)
             }
             .await;
-            Got::Radio(title, ended, res)
+            Got::Radio(request, title, ended, res)
         });
     }
 
@@ -1603,6 +1702,9 @@ impl App {
         if self.playing {
             self.open();
         } else {
+            if let Some(track) = self.tracks.get(self.song).cloned() {
+                self.fetch_song_cover(track, true);
+            }
             if let Some(a) = &mut self.audio {
                 a.stop();
             }
@@ -1928,7 +2030,12 @@ impl App {
                             let id = p.id.clone();
                             self.playlists.clear();
                             self.kb_row = None;
-                            self.ask_account(async move { Got::List(Shelf::Mine, async { signed().await?.playlist_tracks(id).await }.await) });
+                            self.page_requests += 1;
+                            let request = self.page_requests;
+                            self.page_origin = None;
+                            self.shelf_pending = true;
+                            self.page_interrupted_shelf = false;
+                            self.ask_account(async move { Got::List(request, Shelf::Mine, async { signed().await?.playlist_tracks(id).await }.await) });
                         }
                     } else if row < self.list_len() {
                         self.activate_row(row);
@@ -1978,6 +2085,10 @@ impl App {
         self.search_history.truncate(12);
         self.search_open = false;
         self.searches += 1;
+        self.page_origin = None;
+        self.page_requests += 1;
+        self.shelf_pending = false;
+        self.page_interrupted_shelf = false;
         self.search_origin = None;
         self.local_shown = None;
         let n = self.searches;
@@ -2000,6 +2111,7 @@ impl App {
                     let ar = self.config.arabic;
                     self.page = Page::Songs;
                     self.toast(if ar { "جاي يفتح صفحة الفنان…" } else { "Opening artist…" });
+                    let request = self.begin_page_request();
                     self.ask_account(async move {
                         let res = async {
                             let api = match signed().await {
@@ -2009,7 +2121,7 @@ impl App {
                             api.artist_page(cid).await
                         }
                         .await;
-                        Got::Page(if ar { "الفنان".into() } else { "Artist".into() }, res)
+                        Got::Page(request, if ar { "الفنان".into() } else { "Artist".into() }, res)
                     });
                     return;
                 }
@@ -2058,6 +2170,22 @@ impl App {
             }
             Got::Found(n, online.await.unwrap_or_else(|e| Err(e.into())))
         });
+    }
+
+    fn begin_page_request(&mut self) -> u64 {
+        self.page_interrupted_shelf |= self.shelf_pending;
+        self.shelf_pending = false;
+        self.searches += 1;
+        self.search_origin = None;
+        self.local_shown = None;
+        self.page_requests += 1;
+        let request = self.page_requests;
+        self.page_origin = Some(self.search_position(request));
+        request
+    }
+
+    fn accepts_page_reply(&self, request: u64) -> bool {
+        page_reply_matches(self.page_origin.as_ref(), &self.search_position(request))
     }
 
     fn search_position(&self, search: u64) -> SearchOrigin {
@@ -2150,6 +2278,13 @@ impl App {
 
     /// Shows `page`; the Home page's numbers are read again each time it opens.
     fn set_page(&mut self, page: Page) {
+        if page != self.page {
+            if self.page_origin.is_some() && self.page_interrupted_shelf && self.view_title.is_none() {
+                self.open_shelf(self.shelf);
+            }
+            self.page_origin = None;
+            self.page_interrupted_shelf = false;
+        }
         self.page = page;
         self.page_in = Spring { x: 1.0, v: 0.0 };
         // Measured when Settings opens: it reads a folder of thousands of files.
@@ -2209,7 +2344,7 @@ impl App {
         self.request_home();
         self.request_feed();
         // An artist's, a radio's or a playlist's page stays: reading the shelf would leave it.
-        if self.view_title.is_none() {
+        if self.view_title.is_none() && self.page_origin.is_none() {
             self.open_shelf(self.shelf);
             self.refreshing = true;
         }
@@ -2218,20 +2353,25 @@ impl App {
 
     /// Fills the songs list from `shelf`.
     fn open_shelf(&mut self, shelf: Shelf) {
+        self.page_origin = None;
+        self.page_interrupted_shelf = false;
+        self.shelf_pending = true;
+        self.page_requests += 1;
+        let request = self.page_requests;
         self.refreshing = false;
         self.shelf = shelf;
         self.view_title = None;
         self.playlists.clear();
         match shelf {
-            Shelf::Recent => self.ask_account(async move { Got::List(shelf, Ok(rymplayer::recent::tracks())) }),
-            Shelf::Liked => self.ask_account(async move { Got::List(shelf, Ok(rymplayer::likes::load().0)) }),
-            Shelf::Home => self.ask_account(async move { Got::List(shelf, async { signed().await?.home().await }.await) }),
-            Shelf::Mine => self.ask_account(async move { Got::Playlists(shelf, async { signed().await?.library_playlists().await }.await) }),
+            Shelf::Recent => self.ask_account(async move { Got::List(request, shelf, Ok(rymplayer::recent::tracks())) }),
+            Shelf::Liked => self.ask_account(async move { Got::List(request, shelf, Ok(rymplayer::likes::load().0)) }),
+            Shelf::Home => self.ask_account(async move { Got::List(request, shelf, async { signed().await?.home().await }.await) }),
+            Shelf::Mine => self.ask_account(async move { Got::Playlists(request, shelf, async { signed().await?.library_playlists().await }.await) }),
             Shelf::Downloads => {
                 let dirs = self.local_dirs();
                 self.ask(async move {
                     let list = tokio::task::spawn_blocking(move || rymplayer::local::scan(&dirs)).await.unwrap_or_default();
-                    Got::List(shelf, Ok(list))
+                    Got::List(request, shelf, Ok(list))
                 })
             }
             Shelf::AiPicks => {
@@ -2255,7 +2395,7 @@ impl App {
                         Ok(picks)
                     }
                     .await;
-                    Got::List(shelf, res)
+                    Got::List(request, shelf, res)
                 });
             }
         }
@@ -2739,6 +2879,10 @@ impl App {
         if i >= row.len() {
             return;
         }
+        self.page_origin = None;
+        self.page_interrupted_shelf = false;
+        self.shelf_pending = false;
+        self.page_requests += 1;
         let from = self.tracks.get(self.song).cloned();
         let length = self.length();
         self.tracks = row;
@@ -2862,8 +3006,8 @@ impl App {
                 let pic = [x, y + lift, card, card];
                 // A song's own cover or an artist's real photo when loaded; else a tinted tile with initial.
                 let thumb_key = match &c.track {
-                    Some(t) => t.video_id.clone(),
-                    None => format!("artist:{}", c.label),
+                    Some(t) => thumb_key(t),
+                    None => format!("artist2:{}", c.label),
                 };
                 let radius = if c.track.is_some() { 16.0 * k } else { card / 2.0 };
                 if ui.has_thumb(&thumb_key) {
@@ -2881,7 +3025,7 @@ impl App {
                         ui.rect(pic, radius, rgba(bg, 1.0));
                         ui.text(fonts, &letter, x + (card - tw) / 2.0, y + (card - th) / 2.0, 44.0, rgba(fg, 1.0), f32::MAX);
                     });
-                    if self.thumbs_asked.insert(thumb_key.clone()) {
+                    if c.track.as_ref().is_none_or(|t| t.thumb.is_some()) && self.thumbs_asked.insert(thumb_key.clone()) {
                         if let Some(t) = &c.track {
                             if t.thumb.is_some() {
                                 let t = t.clone();
@@ -2893,7 +3037,7 @@ impl App {
                             let known = self
                                 .tracks
                                 .iter()
-                                .find(|t| t.thumb.is_some() && t.artist.to_lowercase().contains(&artist_name.to_lowercase()))
+                                .find(|t| t.thumb.is_some() && first_artist(&t.artist).to_lowercase() == artist_name.to_lowercase())
                                 .cloned();
                             self.ask(async move {
                                 let px = if let Some(raw) = read_cached_thumb(&thumb_key) {
@@ -2903,8 +3047,8 @@ impl App {
                                 } else {
                                     async {
                                         let api = rymplayer::api::Api::guest().await.ok()?;
-                                        let found = api.search(artist_name).await.ok()?;
-                                        let first = found.into_iter().find(|t| t.thumb.is_some())?;
+                                        let found = api.search(artist_name.clone()).await.ok()?;
+                                        let first = found.into_iter().find(|t| t.thumb.is_some() && first_artist(&t.artist).to_lowercase() == artist_name.to_lowercase())?;
                                         small_cover_keyed(&thumb_key, &first).await
                                     }
                                     .await
@@ -2932,7 +3076,7 @@ impl App {
                 }
                 if hot && ui.pressed {
                     let screen_pic = [pic[0] + ui.shift[0], pic[1] + ui.shift[1], pic[2], pic[3]];
-                    hit = Some((ri, ci, c.track.as_ref().map(|t| (t.video_id.clone(), screen_pic, radius))));
+                    hit = Some((ri, ci, c.track.as_ref().map(|t| (self::thumb_key(t), screen_pic, radius))));
                 }
             }
             y += cell_h + 28.0 * k;
@@ -3134,12 +3278,16 @@ impl App {
             }
             if let Some(id) = open {
                 self.playlists.clear();
-                self.ask_account(async move { Got::List(Shelf::Mine, async { signed().await?.playlist_tracks(id).await }.await) });
+                self.page_requests += 1;
+                let request = self.page_requests;
+                self.page_origin = None;
+                self.shelf_pending = true;
+                self.page_interrupted_shelf = false;
+                self.ask_account(async move { Got::List(request, Shelf::Mine, async { signed().await?.playlist_tracks(id).await }.await) });
             }
             return;
         }
-        let names = self.names();
-        if names.is_empty() {
+        if self.tracks.is_empty() {
             let hint = self.tr("ماكو أغاني هنا بعد. اكتب اسم أغنية أو فنان فوك واضغط Enter.", "No songs here yet. Type a song or an artist above and press Enter.");
             ui.text(fonts, hint, base_x + 16.0 * k, LIST_TOP * k + 16.0 * k, 18.0, [1.0, 1.0, 1.0, 0.65], self.page_rect[2] - base_x - 32.0 * k);
             return;
@@ -3156,7 +3304,7 @@ impl App {
             let first_row = (self.scroll / step_y).floor().max(0.0) as usize;
             let first = first_row * cols;
             let draw_bottom = if self.pill_mode() { sh + 120.0 * k } else { sh };
-            for (i, name) in names.iter().enumerate().skip(first) {
+            for i in first..self.tracks.len() {
                 let r_idx = i / cols;
                 let c_idx = i % cols;
                 let top = LIST_TOP * k + r_idx as f32 * step_y - self.scroll;
@@ -3178,15 +3326,16 @@ impl App {
                 let art_s = card_w;
                 let art = [cx, top + lift, art_s, art_s];
                 if let Some(t) = self.tracks.get(i) {
-                    if ui.has_thumb(&t.video_id) {
-                        ui.thumb(art, 14.0 * k, &t.video_id);
+                    let key = thumb_key(t);
+                    if ui.has_thumb(&key) {
+                        ui.thumb(art, 14.0 * k, &key);
                     } else {
                         ui.rect(art, 14.0 * k, [1.0, 1.0, 1.0, 0.08]);
                         let ic = 28.0 * k;
                         ui.icon(icons::SONGS, [art[0] + (art_s - ic) / 2.0, art[1] + (art_s - ic) / 2.0, ic, ic], [1.0, 1.0, 1.0, 0.35]);
-                        if t.thumb.is_some() && self.thumbs_asked.insert(t.video_id.clone()) {
+                        if t.thumb.is_some() && self.thumbs_asked.insert(key.clone()) {
                             let t = t.clone();
-                            self.ask(async move { Got::Thumb(t.video_id.clone(), small_cover(&t).await) });
+                            self.ask(async move { Got::Thumb(key, small_cover(&t).await) });
                         }
                     }
                 } else {
@@ -3197,7 +3346,7 @@ impl App {
                 if playing_here || self.kb_row == Some(i) || is_hot {
                     ui.border(art, 14.0 * k, if playing_here { 2.0 * k } else { 1.5 * k }, [1.0, 1.0, 1.0, if playing_here { 0.85 } else if self.kb_row == Some(i) { 0.5 } else { 0.28 }]);
                 }
-                let (artist, title) = name.split_once(" · ").unwrap_or(("", name.as_str()));
+                let (artist, title) = (self.tracks[i].artist.as_str(), self.tracks[i].title.as_str());
                 let ty = art[1] + art_s + 8.0 * k;
                 ui.text(fonts, title, cx, ty, 14.0, [1.0; 4], art_s);
                 if !artist.is_empty() {
@@ -3216,7 +3365,7 @@ impl App {
         }
         let first = (self.scroll / row).floor().max(0.0) as usize;
         let draw_bottom = if self.pill_mode() { sh + 120.0 * k } else { sh };
-        for (i, name) in names.iter().enumerate().skip(first) {
+        for i in first..self.tracks.len() {
             let top = LIST_TOP * k + i as f32 * row - self.scroll;
             if top + row < LIST_TOP * k {
                 continue;
@@ -3238,16 +3387,18 @@ impl App {
             // The song's small cover at the row's start; asked for the first time it's seen.
             let mut tx = 64.0 * k;
             if let Some(t) = self.tracks.get(i) {
-                if ui.has_thumb(&t.video_id) {
-                    ui.thumb([60.0 * k, top + 6.0 * k, 40.0 * k, 40.0 * k], 8.0 * k, &t.video_id);
-                } else if t.thumb.is_some() && self.thumbs_asked.insert(t.video_id.clone()) {
+                let key = thumb_key(t);
+                if ui.has_thumb(&key) {
+                    ui.thumb([60.0 * k, top + 6.0 * k, 40.0 * k, 40.0 * k], 8.0 * k, &key);
+                } else if t.thumb.is_some() && self.thumbs_asked.insert(key.clone()) {
                     let t = t.clone();
-                    self.ask(async move { Got::Thumb(t.video_id.clone(), small_cover(&t).await) });
+                    self.ask(async move { Got::Thumb(key, small_cover(&t).await) });
                 }
                 tx = 112.0 * k;
             }
-            let th = ui.measure(fonts, name, 22.0)[1];
-            ui.text(fonts, name, tx, top + (row - th) / 2.0, 22.0, [1.0; 4], r[0] + r[2] - 8.0 * k - tx);
+            let name = format!("{} · {}", self.tracks[i].artist, self.tracks[i].title);
+            let th = ui.measure(fonts, &name, 22.0)[1];
+            ui.text(fonts, &name, tx, top + (row - th) / 2.0, 22.0, [1.0; 4], r[0] + r[2] - 8.0 * k - tx);
             if let Some(n) = self.queue.iter().position(|&q| q == i) {
                 let tag = format!("{}", n + 1);
                 ui.rect([r[0] + r[2] - 40.0 * k, top + 14.0 * k, 28.0 * k, 24.0 * k], 12.0 * k, [1.0, 1.0, 1.0, 0.25]);
@@ -3364,7 +3515,6 @@ impl App {
 
     /// The songs queued to play next; each can be taken out.
     fn queue_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, k: f32) {
-        let names = self.names();
         let ar = self.config.arabic;
         if self.queue.is_empty() {
             let msg = if ar { "قائمة الانتظار فاضية: كليك يمين على أغنية يضيفها" } else { "Queue is empty: right-click any song to add it" };
@@ -3374,9 +3524,10 @@ impl App {
         let row = 52.0 * k;
         let mut out = None;
         for (j, &i) in self.queue.iter().enumerate() {
+            let Some(track) = self.tracks.get(i) else { continue };
             let top = LIST_TOP * k + j as f32 * row;
             ui.rect([48.0 * k, top + 2.0 * k, 600.0 * k, row - 4.0 * k], 12.0 * k, [1.0, 1.0, 1.0, 0.07]);
-            let name = format!("{}. {}", j + 1, names[i % names.len()]);
+            let name = format!("{}. {} · {}", j + 1, track.artist, track.title);
             let th = ui.measure(fonts, &name, 20.0)[1];
             ui.text(fonts, &name, 64.0 * k, top + (row - th) / 2.0, 20.0, [1.0; 4], 460.0 * k);
             if ui.button(fonts, [560.0 * k, top + 9.0 * k, 76.0 * k, 34.0 * k], if ar { "شيل" } else { "Remove" }) {
@@ -4559,6 +4710,11 @@ impl ApplicationHandler<UserEvent> for App {
         let window = g.window.clone();
         self.ui = Some(ui::Ui::new(&g.device, g.config.format, &g.glass.views[2]));
         self.gpu = Some(g);
+        if std::env::args_os().nth(1).is_none() && !self.playing
+            && let Some(track) = self.tracks.get(self.song).cloned()
+        {
+            self.fetch_song_cover(track, false);
+        }
         self.pattern_of = None;
         self.start_media(&window);
         self.title();
@@ -4792,7 +4948,10 @@ impl ApplicationHandler<UserEvent> for App {
             self.playing.then(|| Instant::now() + self.next_change())
         };
         let toast_end = self.status.as_ref().filter(|_| !unseen).map(|(_, t)| *t + std::time::Duration::from_millis(3600));
-        self.draw_at = [self.due, tick, toast_end, self.sleep_until, self.capture_retry_at.filter(|t| *t > Instant::now()), #[cfg(windows)] self.capture_starting.as_ref().map(|(s, _)| s.deadline()).filter(|t| *t > Instant::now())].into_iter().flatten().min();
+        let now = Instant::now();
+        let expired = expire_thumb_retries(&mut self.thumbs_retry, &mut self.thumbs_asked, now);
+        if expired && !unseen && let Some(g) = &self.gpu { g.window.request_redraw(); }
+        self.draw_at = [self.due, tick, toast_end, self.sleep_until, self.thumbs_retry.values().copied().min(), self.capture_retry_at.filter(|t| *t > Instant::now()), #[cfg(windows)] self.capture_starting.as_ref().map(|(s, _)| s.deadline()).filter(|t| *t > Instant::now())].into_iter().flatten().min();
         let soonest = [self.draw_at, alarm, background, saver, self.rest.at()].into_iter().flatten().min();
         el.set_control_flow(match soonest {
             Some(t) => ControlFlow::WaitUntil(t),
@@ -5103,11 +5262,19 @@ impl App {
                     }
                 }
                 Got::Thumb(id, Some(px)) => {
+                    self.thumbs_failures.remove(&id);
                     if let (Some(ui), Some(g)) = (&mut self.ui, &self.gpu) {
                         // A cover pushed out can be asked for again when its row shows.
                         if let Some(gone) = ui.put_thumb(&g.queue, id, &px) {
                             self.thumbs_asked.remove(&gone);
                         }
+                    }
+                }
+                Got::Thumb(id, None) => {
+                    let failures = self.thumbs_failures.entry(id.clone()).or_default();
+                    *failures = failures.saturating_add(1);
+                    if *failures < 3 {
+                        self.thumbs_retry.insert(id, Instant::now() + std::time::Duration::from_secs(30));
                     }
                 }
                 Got::Home(data) => {
@@ -5209,8 +5376,10 @@ impl App {
                         None => self.play_from(found, 0),
                     }
                 }
-                Got::List(shelf, _) | Got::Playlists(shelf, _) if shelf != self.shelf => {}
-                Got::List(shelf, Ok(list)) if !list.is_empty() => {
+                Got::List(request, shelf, _) | Got::Playlists(request, shelf, _) if request != self.page_requests || shelf != self.shelf => {}
+                Got::List(_, shelf, Ok(list)) if !list.is_empty() => {
+                    self.shelf_pending = false;
+                    self.view_title = None;
                     if shelf == Shelf::Home {
                         self.learn_kinds(&list);
                     }
@@ -5226,7 +5395,14 @@ impl App {
                     self.queue = keep_queue(&mut self.tracks, queued);
                     self.list_in = 0.0;
                 }
-                Got::Page(title, Ok(list)) if !list.is_empty() => {
+                Got::Page(request, _, _) if !self.accepts_page_reply(request) => {
+                    if request == self.page_requests { self.page_origin = None; self.page_interrupted_shelf = false; }
+                }
+                Got::Page(_, title, Ok(list)) if !list.is_empty() => {
+                    let queued = self.page_origin.as_ref().filter(|origin| origin.queue != self.queue)
+                        .map(|_| self.queue.iter().filter_map(|&i| self.tracks.get(i).cloned()).collect::<Vec<_>>());
+                    self.page_origin = None;
+                    self.page_interrupted_shelf = false;
                     self.view_title = Some(title);
                     self.playlists.clear();
                     self.queue.clear();
@@ -5234,22 +5410,39 @@ impl App {
                     self.kb_row = None;
                     self.look_ahead(list.iter().take(4).map(|t| t.video_id.clone()).collect());
                     self.song = keep_playing(&mut self.tracks, self.song, list);
+                    if let Some(queued) = queued { self.queue = keep_queue(&mut self.tracks, queued); }
                     self.list_in = 0.0;
                 }
-                Got::Page(_, r) => {
+                Got::Page(_, _, r) => {
+                    self.page_origin = None;
                     let why = r.err().map_or((if self.config.arabic { "فاضية" } else { "Empty" }).to_string(), |e| e.to_string());
                     self.toast(why);
+                    if std::mem::take(&mut self.page_interrupted_shelf) && self.page == Page::Songs && self.view_title.is_none() {
+                        self.open_shelf(self.shelf);
+                    }
                 }
                 // Another song was picked while the auto radio was on its way.
-                Got::Radio(_, true, _) if !self.radio_coming => {}
-                Got::Radio(title, _, Ok(list)) if !list.is_empty() => {
+                Got::Radio(request, _, ended, _) if (!ended && request != self.page_requests) || (ended && !self.radio_coming) => {}
+                Got::Radio(_, title, ended, Ok(list)) if !list.is_empty() => {
+                    let pending = if ended { self.page_origin.take() } else { None };
+                    let interrupted = self.page_interrupted_shelf;
+                    let shelf_pending = ended && self.shelf_pending;
+                    let latest_request = self.page_requests;
                     self.kb_row = None;
                     self.play_from(list, 0);
                     self.radio_started();
                     self.view_title = Some(if self.config.arabic { format!("راديو: {title}") } else { format!("Radio: {title}") });
+                    if ended {
+                        self.page_requests = latest_request;
+                        self.shelf_pending = shelf_pending;
+                    }
+                    if let Some(origin) = pending {
+                        self.page_origin = Some(self.search_position(origin.search));
+                        self.page_interrupted_shelf = interrupted;
+                    }
                     self.toast(if self.config.arabic { format!("اشتغل الراديو 📻 ({} أغنية)", self.tracks.len()) } else { format!("Radio started 📻 ({} songs)", self.tracks.len()) });
                 }
-                Got::Radio(_, ended, r) => {
+                Got::Radio(_, _, ended, r) => {
                     let fallback = if self.config.arabic { "ما لقينا أغاني مشابهة" } else { "No similar songs found" };
                     let why = r.err().map_or(fallback.to_string(), |e| e.to_string());
                     self.toast(why);
@@ -5280,12 +5473,14 @@ impl App {
                     self.signing_in = false;
                     self.toast(if self.config.arabic { format!("ما كمل تسجيل الدخول: {e}") } else { format!("Sign-in didn't finish: {e}") });
                 }
-                Got::Playlists(_, Ok(p)) if !p.is_empty() => {
+                Got::Playlists(_, _, Ok(p)) if !p.is_empty() => {
+                    self.shelf_pending = false;
+                    self.view_title = None;
                     self.playlists = p;
                     self.reset_scroll();
                 }
-                Got::List(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "فاضية" } else { "Empty" }).to_string(), |e| e.to_string()))),
-                Got::Playlists(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "ماكو قوائم" } else { "No playlists" }).to_string(), |e| e.to_string()))),
+                Got::List(_, _, r) => { self.shelf_pending = false; self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "فاضية" } else { "Empty" }).to_string(), |e| e.to_string()))); }
+                Got::Playlists(_, _, r) => { self.shelf_pending = false; self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "ماكو قوائم" } else { "No playlists" }).to_string(), |e| e.to_string()))); }
                 Got::Found(n, r) => {
                     self.search_origin = None;
                     let fallback = if self.config.arabic { "ماكو نتائج" } else { "No results" };
@@ -5764,6 +5959,12 @@ struct SearchOrigin {
     queue: Vec<usize>,
 }
 
+fn page_reply_matches(origin: Option<&SearchOrigin>, current: &SearchOrigin) -> bool {
+    origin.is_some_and(|origin| origin.search == current.search && origin.page == current.page
+        && origin.shelf == current.shelf && origin.title == current.title
+        && origin.playlists == current.playlists)
+}
+
 /// The list as a search's library matches left it, to check the network's answer against.
 struct LocalShown {
     search: u64,
@@ -5869,7 +6070,7 @@ fn main() {
             eprintln!("{path}: {e}; RyM's plain background in its place");
             plain_picture()
         })
-    } else if let Some(cached) = tracks.get(song0).and_then(|t| load_cached_cover(&t.video_id)) {
+    } else if let Some(cached) = tracks.get(song0).and_then(load_cached_cover) {
         cached
     } else {
         let path = r"C:\Windows\Web\Wallpaper\ThemeA\img20.jpg";
@@ -5933,6 +6134,10 @@ fn main() {
         query: String::new(),
         ticket: 0,
         searches: 0,
+        page_requests: 0,
+        page_origin: None,
+        shelf_pending: false,
+        page_interrupted_shelf: false,
         search_origin: None,
         local_shown: None,
         style: 0,
@@ -5946,6 +6151,9 @@ fn main() {
         content_off: [0.0, 0.0],
         page_rect: [0.0; 4],
         thumbs_asked: Default::default(),
+        thumbs_retry: Default::default(),
+        thumbs_failures: Default::default(),
+        cover_task: None,
         window_size: [1100.0, 720.0],
         media: None,
         media_told: None,
@@ -6108,6 +6316,129 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stale_page_replies_do_not_match_new_requests_or_contexts() {
+        use super::{Page, SearchOrigin, Shelf};
+        let position = || SearchOrigin { search: 7, page: Page::Songs, shelf: Shelf::Home,
+            title: Some("old".into()), playlists: 0, ticket: 2, kb_row: None, queue: vec![1] };
+        let origin = position();
+        assert!(super::page_reply_matches(Some(&origin), &position()));
+        assert!(!super::page_reply_matches(None, &position()));
+        assert!(!super::page_reply_matches(Some(&origin), &SearchOrigin { search: 8, ..position() }));
+        assert!(!super::page_reply_matches(Some(&origin), &SearchOrigin { page: Page::Queue, ..position() }));
+        assert!(super::page_reply_matches(Some(&origin), &SearchOrigin { ticket: 3, ..position() }));
+        assert!(super::page_reply_matches(Some(&origin), &SearchOrigin { queue: vec![2], ..position() }));
+    }
+    #[test]
+    fn inserting_suggested_song_preserves_current_and_queued_tracks() {
+        let song = |id: &str| super::Track {
+            video_id: id.into(), title: String::new(), artist: String::new(),
+            album: String::new(), duration: String::new(), thumb: None,
+            album_id: None, artist_id: None, link: None,
+        };
+        let mut tracks = vec![song("a"), song("b"), song("c")];
+        let mut current = 1;
+        let mut queue = vec![2, 0];
+        let mut selected = Some(2);
+        super::insert_first_preserving_selection(&mut tracks, &mut current, &mut queue, &mut selected, song("new"));
+        assert_eq!(tracks[current].video_id, "b");
+        assert_eq!(tracks[queue[0]].video_id, "c");
+        assert_eq!(tracks[queue[1]].video_id, "a");
+        assert_eq!(tracks[selected.unwrap()].video_id, "c");
+    }
+    #[test]
+    fn thumb_retries_expire_at_the_deadline() {
+        let now = std::time::Instant::now();
+        let deadline = now + std::time::Duration::from_secs(30);
+        let mut retries = std::collections::HashMap::from([("id".to_string(), deadline)]);
+        let mut asked = std::collections::HashSet::from(["id".to_string()]);
+        assert!(!super::expire_thumb_retries(&mut retries, &mut asked, now));
+        assert!(asked.contains("id"));
+        assert!(super::expire_thumb_retries(&mut retries, &mut asked, deadline));
+        assert!(asked.is_empty());
+        assert!(retries.is_empty());
+    }
+    #[test]
+    fn album_thumbnails_with_empty_ids_have_separate_keys() {
+        let track = |url: &str| super::Track {
+            video_id: String::new(), title: String::new(), artist: String::new(),
+            album: String::new(), duration: String::new(), thumb: Some(url.into()),
+            album_id: None, artist_id: None, link: None,
+        };
+        assert_ne!(super::thumb_key(&track("one")), super::thumb_key(&track("two")));
+    }
+    #[test]
+    fn concurrent_cover_cache_writes_stay_whole() {
+        let dir = std::env::temp_dir().join(format!("rym-cache-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cover.jpg");
+        std::thread::scope(|scope| {
+            for n in 0..8u8 {
+                let path = &path;
+                scope.spawn(move || {
+                    for _ in 0..10 {
+                        super::write_cover_cache(path, &vec![n; 4096]).unwrap();
+                    }
+                });
+            }
+        });
+        let data = std::fs::read(&path).unwrap();
+        assert_eq!(data.len(), 4096);
+        assert!(data.iter().all(|&byte| byte == data[0]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn cover_cache_reads_image_format_from_content() {
+        use std::io::Cursor;
+        let path = std::env::temp_dir().join(format!("rym-cover-test-{}.jpg", std::process::id()));
+        let img = image::DynamicImage::new_rgba8(2, 2);
+        let mut bytes = Cursor::new(Vec::new());
+        img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        std::fs::write(&path, bytes.into_inner()).unwrap();
+        let result = super::read_cover_image(&path);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(result.unwrap().width(), 2);
+    }
+    #[test]
+    fn cover_fetch_reuses_a_connection() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            for _ in 0..2 {
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" { break; }
+                }
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc").unwrap();
+            }
+        });
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let url = format!("http://{address}/cover");
+            assert_eq!(super::fetch_cover(&url).await.as_deref(), Some(&b"abc"[..]));
+            assert_eq!(super::fetch_cover(&url).await.as_deref(), Some(&b"abc"[..]));
+        });
+        server.join().unwrap();
+    }
+    #[test]
+    fn cover_fetch_rejects_http_errors() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            stream.read(&mut request).unwrap();
+            stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 3\r\nConnection: close\r\n\r\nerr").unwrap();
+        });
+        let result = tokio::runtime::Runtime::new().unwrap().block_on(super::fetch_cover(&format!("http://{address}/cover")));
+        server.join().unwrap();
+        assert!(result.is_none());
+    }
     #[test]
     fn less_motion_makes_springs_jump() {
         super::CALM.set(true);
