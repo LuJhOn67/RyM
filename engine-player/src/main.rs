@@ -2760,6 +2760,12 @@ struct SearchOrigin {
     queue: Vec<usize>,
 }
 
+/// What a waiting search saved, after the player went on by itself: brought up to date, unless the
+/// user had changed something before that.
+fn carried(saved: SearchOrigin, before: &SearchOrigin, after: SearchOrigin) -> SearchOrigin {
+    if saved == *before { after } else { saved }
+}
+
 /// The list as a search's library matches left it, to check the network's answer against.
 struct LocalShown {
     search: u64,
@@ -2837,6 +2843,8 @@ fn main() {
     rymplayer::no_python();
     // What the last update put aside.
     rymplayer::updates::clean_old();
+    // A sign-in that never ended (the computer went off meanwhile) leaves its Google session on disk.
+    rymplayer::login::clean_leftovers();
     #[cfg(windows)]
     if std::env::var_os("RYM_ENGINE_CAPTURE_TEST").is_some() {
         capture::selftest();

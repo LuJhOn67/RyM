@@ -450,6 +450,16 @@ fn rejected_local_hits_invalidate_only_their_own_network_reply() {
 }
 
 #[test]
+fn a_song_ending_doesnt_count_as_the_users_choice_for_a_waiting_search() {
+    use super::{carried, Page, SearchOrigin, Shelf};
+    let at = |ticket, queue: Vec<usize>| SearchOrigin { search: 1, page: Page::Songs, shelf: Shelf::Home, title: None, playlists: 0, ticket, kb_row: None, queue };
+    // The song ended and the queue's first one opened: the search is still the user's.
+    assert!(carried(at(7, vec![1]), &at(7, vec![1]), at(8, Vec::new())) == at(8, Vec::new()));
+    // The user had picked another song before it ended: that stays their choice.
+    assert!(carried(at(7, Vec::new()), &at(9, Vec::new()), at(10, Vec::new())) == at(7, Vec::new()));
+}
+
+#[test]
 fn a_search_keeps_the_view_and_selection_from_before_the_reply() {
     use super::{Page, SearchOrigin, Shelf};
     let sheet = || SearchOrigin { search: 1, page: Page::Songs, shelf: Shelf::Home, title: None, playlists: 0, ticket: 7, kb_row: None, queue: Vec::new() };

@@ -294,11 +294,20 @@ impl App {
                 }
                 // Another song was picked while the auto radio was on its way.
                 Got::Radio(_, true, _) if !self.radio_coming => {}
-                Got::Radio(title, _, Ok(list)) if !list.is_empty() => {
-                    self.kb_row = None;
-                    self.play_from(list, 0);
-                    self.radio_started();
-                    self.view_title = Some(if self.config.arabic { format!("راديو: {title}") } else { format!("Radio: {title}") });
+                Got::Radio(title, ended, Ok(list)) if !list.is_empty() => {
+                    let title = if self.config.arabic { format!("راديو: {title}") } else { format!("Radio: {title}") };
+                    let start = |app: &mut Self| {
+                        app.kb_row = None;
+                        app.play_from(list, 0);
+                        app.radio_started();
+                        app.view_title = Some(title);
+                    };
+                    // The radio after the last song is the player's own doing; one asked for isn't.
+                    if ended {
+                        self.by_itself(start);
+                    } else {
+                        start(self);
+                    }
                     self.toast(if self.config.arabic { format!("اشتغل الراديو 📻 ({} أغنية)", self.tracks.len()) } else { format!("Radio started 📻 ({} songs)", self.tracks.len()) });
                 }
                 Got::Radio(_, ended, r) => {
@@ -380,7 +389,7 @@ impl App {
                 let near = duration.is_some_and(|d| self.at >= d - rymplayer::automix::WINDOW_SECS);
                 let faded = self.config.automix && near && a.faded_out();
                 if finished || (self.playing && self.follow_due(duration, faded)) {
-                    self.advance_on_end();
+                    self.by_itself(Self::advance_on_end);
                 } else if self.playing && self.session_at.elapsed().as_secs() >= 20 {
                     self.save_session();
                 }

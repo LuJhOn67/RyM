@@ -119,6 +119,24 @@ impl App {
         }
     }
 
+    /// The player going on by itself (the song ended, the radio after it) isn't the user's choice:
+    /// a search still waiting stays theirs.
+    pub(super) fn by_itself(&mut self, change: impl FnOnce(&mut Self)) {
+        let before = self.search_origin.as_ref().map(|o| self.search_position(o.search));
+        // The same for the library matches on screen: the network's first song still plays.
+        let untouched = self.local_shown.as_ref().is_some_and(|s| !s.picked(self.ticket, self.kb_row, &self.queue));
+        change(self);
+        if let Some(before) = before
+            && let Some(saved) = self.search_origin.take()
+        {
+            let after = self.search_position(saved.search);
+            self.search_origin = Some(carried(saved, &before, after));
+        }
+        if untouched && let Some(s) = &mut self.local_shown {
+            (s.ticket, s.queue) = (self.ticket, self.queue.clone());
+        }
+    }
+
     pub(super) fn accepts_search_reply(&self, n: u64) -> bool {
         if n != self.searches {
             return false;
