@@ -735,6 +735,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
     /** "Play along": the PC's song plays here too, in step (the PC goes on playing). */
     var playAlong by mutableStateOf(false)
         private set
+    private var alongPeer: Pair<String, Int>? = null
 
     /** Added to the PC's second while playing along (headphones and speakers lag differently). */
     var alongOffsetMs by mutableIntStateOf(context.getSharedPreferences("rym", Context.MODE_PRIVATE).getInt("along_offset_ms", 0))
@@ -755,7 +756,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
             runCatching { Link.syncTalks(ctx, n.ip, n.port) }
         }
         if (n.playing && n.videoId.isNotEmpty()) pcNote = PcNote(n.ip, n.port, n.device, n.videoId, n.at)
-        if (playAlong) follow(n)
+        if (playAlong && alongPeer == (n.ip to n.port)) follow(n)
     }
 
     /** The phone's remote for the PC heard last. */
@@ -769,7 +770,8 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
     }
 
     fun startPlayAlong() {
-        val n = pc ?: return
+        val n = pc?.takeIf { it.videoId.isNotEmpty() } ?: return
+        alongPeer = n.ip to n.port
         playAlong = true
         lastFix = 0
         join(n)
@@ -777,6 +779,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
 
     fun stopPlayAlong() {
         playAlong = false
+        alongPeer = null
     }
 
     private var joining = false
@@ -789,7 +792,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
         scope.launch {
             val got = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Link.pcQueue(n.ip, n.port) }
             joining = false
-            if (got == null || !playAlong) return@launch
+            if (got == null || !playAlong || alongPeer != (n.ip to n.port)) return@launch
             val (songs, current, position) = got
             resumeAt = songs[current].videoId to ((position + alongOffsetMs / 1000f + 0.4f) * 1000).toLong().coerceAtLeast(0)
             start(songs, current)
@@ -799,7 +802,16 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
 
     /** Each PC note while playing along: the same song, playing or paused like it, within a third of a second. */
     private fun follow(n: Link.PcState) {
-        if (loading || joining || n.videoId.isEmpty()) return
+        if (n.videoId.isEmpty()) {
+            stopPlayAlong()
+            loadJob?.cancel()
+            loading = false
+            QueueBridge.cancelMix?.invoke()
+            resumeAfterPreview = false
+            controller?.pause()
+            return
+        }
+        if (loading || joining) return
         if (current?.videoId != n.videoId) {
             join(n)
             return

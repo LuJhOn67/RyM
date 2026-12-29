@@ -43,9 +43,19 @@ impl Phone {
 
 /// The queue a phone can play (this computer's files aren't it), and the playing song's place in it.
 fn for_phone(songs: &[Track], current: usize) -> (Vec<&Track>, usize) {
-    let kept: Vec<(usize, &Track)> = songs.iter().enumerate().filter(|(_, t)| !rymplayer::local::is_local(&t.video_id)).collect();
-    let at = kept.iter().position(|(i, _)| *i >= current).unwrap_or(0);
-    (kept.into_iter().map(|(_, t)| t).collect(), at)
+    if songs.get(current).is_some_and(|t| rymplayer::local::is_local(&t.video_id)) {
+        return (Vec::new(), 0);
+    }
+    let (before, after) = songs.split_at(current.min(songs.len()));
+    let online = |t: &&Track| !rymplayer::local::is_local(&t.video_id);
+    let mut kept: Vec<&Track> = before.iter().rev().filter(online).take(100).collect();
+    kept.reverse();
+    let at = kept.len();
+    kept.extend(after.iter().filter(online).take(401));
+    if kept.len() == at {
+        return (songs.iter().filter(online).take(401).collect(), 0);
+    }
+    (kept, at)
 }
 
 /// A phone's note is only a claim: its songs' covers are fetched from the music sites and nowhere else.
@@ -147,6 +157,13 @@ impl App {
 
     /// What `/state` and the notes tell the phones; called each time the loop goes to sleep.
     pub(super) fn tell_phones(&mut self) {
+        if !self.config.link_announce {
+            if let Ok(mut p) = self.phone.link.lock() {
+                p.enabled = false;
+                p.playing = false;
+            }
+            return;
+        }
         let loaded = !self.loading && self.audio.as_ref().is_some_and(|a| a.is_loaded());
         let local = self.tracks.get(self.song).is_some_and(|t| rymplayer::local::is_local(&t.video_id));
         let length = self.length();
@@ -366,8 +383,9 @@ impl App {
             if super::extras::button_row(ui, fonts, x, y, k, &[&label]).is_some() {
                 *field(&mut self.config) = !on;
                 self.save_config();
-                if let Ok(mut p) = self.phone.link.lock() {
-                    p.enabled = self.config.link_announce;
+                if !self.config.link_announce && let Ok(mut p) = self.phone.link.lock() {
+                    p.enabled = false;
+                    p.playing = false;
                 }
                 self.phone_key();
             }
@@ -397,6 +415,63 @@ mod tests {
         assert_eq!(kept.iter().map(|t| t.video_id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
         assert_eq!(current, 1);
         assert_eq!(for_phone(&[], 0).1, 0);
+    }
+
+    #[test]
+    fn bounded_phone_queue_preserves_the_transmitted_window() {
+        let songs: Vec<_> = (0..1500).map(|i| song(&if i % 7 == 0 {
+            format!("file:/music/{i}.mp3")
+        } else { format!("song{i}") })).collect();
+        for current in [0, 1, 6, 7, 100, 750, 1499, 1500, 2000] {
+            if songs.get(current).is_some_and(|t| rymplayer::local::is_local(&t.video_id)) {
+                let (kept, index) = for_phone(&songs, current);
+                assert!(kept.is_empty());
+                assert_eq!(index, 0);
+                continue;
+            }
+            let original: Vec<_> = songs.iter().enumerate().filter(|(_, t)| !rymplayer::local::is_local(&t.video_id)).collect();
+            let at = original.iter().position(|(i, _)| *i >= current).unwrap_or(0);
+            let start = at.saturating_sub(100);
+            let end = (at + 401).min(original.len());
+            let (bounded, index) = for_phone(&songs, current);
+            let expected: Vec<_> = original[start..end].iter().map(|(_, t)| t.video_id.as_str()).collect();
+            assert_eq!(bounded.iter().map(|t| t.video_id.as_str()).collect::<Vec<_>>(), expected, "current={current}");
+            assert_eq!(index, at - start, "current={current}");
+        }
+        let local_only = vec![song("file:/music/a"), song("file:/music/b")];
+        let (empty, index) = for_phone(&local_only, 1);
+        assert!(empty.is_empty());
+        assert_eq!(index, 0);
+        let end_local = vec![song("a"), song("b"), song("file:/music/x")];
+        let (kept, index) = for_phone(&end_local, 3);
+        assert_eq!(kept.iter().map(|t| t.video_id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(index, 0);
+    }
+
+    #[test]
+    fn local_playback_announces_no_other_song() {
+        let songs = [song("online-a"), song("file:/music/x"), song("online-b")];
+        let (kept, current) = for_phone(&songs, 1);
+        let playing = link::Playing { account: Some("key".into()), enabled: true,
+            songs: kept.into_iter().cloned().collect(), current, playing: false, ..Default::default() };
+        let note: serde_json::Value = serde_json::from_str(&playing.note("pc", 1).unwrap()).unwrap();
+        assert!(note.get("video_id").is_none());
+        assert_eq!(note["playing"], false);
+        assert!(playing.state().is_none());
+    }
+
+    #[test]
+    fn bounded_phone_queue_matches_serialized_state() {
+        let songs: Vec<_> = (0..1200).map(|i| song(&format!("song{i}"))).collect();
+        let (kept, current) = for_phone(&songs, 700);
+        let playing = link::Playing { songs: kept.into_iter().cloned().collect(), current, ..Default::default() };
+        let state: serde_json::Value = serde_json::from_str(&playing.state().unwrap()).unwrap();
+        let listed = state["songs"].as_array().unwrap();
+        assert_eq!(listed.len(), 501);
+        assert_eq!(state["current"], 100);
+        assert_eq!(listed[0]["video_id"], "song600");
+        assert_eq!(listed[500]["video_id"], "song1100");
+        assert!(link::Playing::default().state().is_none());
     }
 
     #[test]

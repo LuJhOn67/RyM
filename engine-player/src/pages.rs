@@ -480,6 +480,10 @@ impl App {
         if i >= row.len() {
             return;
         }
+        self.page_origin = None;
+        self.page_interrupted_shelf = false;
+        self.shelf_pending = false;
+        self.page_requests += 1;
         let from = self.tracks.get(self.song).cloned();
         let length = self.length();
         self.tracks = row;
@@ -603,8 +607,8 @@ impl App {
                 let pic = [x, y + lift, card, card];
                 // A song's own cover or an artist's real photo when loaded; else a tinted tile with initial.
                 let thumb_key = match &c.track {
-                    Some(t) => t.video_id.clone(),
-                    None => format!("artist:{}", c.label),
+                    Some(t) => thumb_key(t),
+                    None => format!("artist2:{}", c.label),
                 };
                 let radius = if c.track.is_some() { 16.0 * k } else { card / 2.0 };
                 if ui.has_thumb(&thumb_key) {
@@ -622,7 +626,7 @@ impl App {
                         ui.rect(pic, radius, rgba(bg, 1.0));
                         ui.text(fonts, &letter, x + (card - tw) / 2.0, y + (card - th) / 2.0, 44.0, rgba(fg, 1.0), f32::MAX);
                     });
-                    if self.thumbs_asked.insert(thumb_key.clone()) {
+                    if c.track.as_ref().is_none_or(|t| t.thumb.is_some()) && self.thumbs_asked.insert(thumb_key.clone()) {
                         if let Some(t) = &c.track {
                             if t.thumb.is_some() {
                                 let t = t.clone();
@@ -634,7 +638,7 @@ impl App {
                             let known = self
                                 .tracks
                                 .iter()
-                                .find(|t| t.thumb.is_some() && t.artist.to_lowercase().contains(&artist_name.to_lowercase()))
+                                .find(|t| t.thumb.is_some() && first_artist(&t.artist).to_lowercase() == artist_name.to_lowercase())
                                 .cloned();
                             self.ask(async move {
                                 let px = if let Some(raw) = read_cached_thumb(&thumb_key) {
@@ -644,8 +648,8 @@ impl App {
                                 } else {
                                     async {
                                         let api = rymplayer::api::Api::guest().await.ok()?;
-                                        let found = api.search(artist_name).await.ok()?;
-                                        let first = found.into_iter().find(|t| t.thumb.is_some())?;
+                                        let found = api.search(artist_name.clone()).await.ok()?;
+                                        let first = found.into_iter().find(|t| t.thumb.is_some() && first_artist(&t.artist).to_lowercase() == artist_name.to_lowercase())?;
                                         small_cover_keyed(&thumb_key, &first).await
                                     }
                                     .await
@@ -673,7 +677,7 @@ impl App {
                 }
                 if hot && ui.pressed {
                     let screen_pic = [pic[0] + ui.shift[0], pic[1] + ui.shift[1], pic[2], pic[3]];
-                    hit = Some((ri, ci, c.track.as_ref().map(|t| (t.video_id.clone(), screen_pic, radius))));
+                    hit = Some((ri, ci, c.track.as_ref().map(|t| (self::thumb_key(t), screen_pic, radius))));
                 }
             }
             y += cell_h + 28.0 * k;
@@ -875,12 +879,16 @@ impl App {
             }
             if let Some(id) = open {
                 self.playlists.clear();
-                self.ask_account(async move { Got::List(Shelf::Mine, async { signed().await?.playlist_tracks(id).await }.await) });
+                self.page_requests += 1;
+                let request = self.page_requests;
+                self.page_origin = None;
+                self.shelf_pending = true;
+                self.page_interrupted_shelf = false;
+                self.ask_account(async move { Got::List(request, Shelf::Mine, async { signed().await?.playlist_tracks(id).await }.await) });
             }
             return;
         }
-        let names = self.names();
-        if names.is_empty() {
+        if self.tracks.is_empty() {
             let hint = self.tr("ماكو أغاني هنا بعد. اكتب اسم أغنية أو فنان فوك واضغط Enter.", "No songs here yet. Type a song or an artist above and press Enter.");
             ui.text(fonts, hint, base_x + 16.0 * k, LIST_TOP * k + 16.0 * k, 18.0, [1.0, 1.0, 1.0, 0.65], self.page_rect[2] - base_x - 32.0 * k);
             return;
@@ -897,7 +905,7 @@ impl App {
             let first_row = (self.scroll / step_y).floor().max(0.0) as usize;
             let first = first_row * cols;
             let draw_bottom = if self.pill_mode() { sh + 120.0 * k } else { sh };
-            for (i, name) in names.iter().enumerate().skip(first) {
+            for i in first..self.tracks.len() {
                 let r_idx = i / cols;
                 let c_idx = i % cols;
                 let top = LIST_TOP * k + r_idx as f32 * step_y - self.scroll;
@@ -919,15 +927,16 @@ impl App {
                 let art_s = card_w;
                 let art = [cx, top + lift, art_s, art_s];
                 if let Some(t) = self.tracks.get(i) {
-                    if ui.has_thumb(&t.video_id) {
-                        ui.thumb(art, 14.0 * k, &t.video_id);
+                    let key = thumb_key(t);
+                    if ui.has_thumb(&key) {
+                        ui.thumb(art, 14.0 * k, &key);
                     } else {
                         ui.rect(art, 14.0 * k, [1.0, 1.0, 1.0, 0.08]);
                         let ic = 28.0 * k;
                         ui.icon(icons::SONGS, [art[0] + (art_s - ic) / 2.0, art[1] + (art_s - ic) / 2.0, ic, ic], [1.0, 1.0, 1.0, 0.35]);
-                        if t.thumb.is_some() && self.thumbs_asked.insert(t.video_id.clone()) {
+                        if t.thumb.is_some() && self.thumbs_asked.insert(key.clone()) {
                             let t = t.clone();
-                            self.ask(async move { Got::Thumb(t.video_id.clone(), small_cover(&t).await) });
+                            self.ask(async move { Got::Thumb(key, small_cover(&t).await) });
                         }
                     }
                 } else {
@@ -938,7 +947,7 @@ impl App {
                 if playing_here || self.kb_row == Some(i) || is_hot {
                     ui.border(art, 14.0 * k, if playing_here { 2.0 * k } else { 1.5 * k }, [1.0, 1.0, 1.0, if playing_here { 0.85 } else if self.kb_row == Some(i) { 0.5 } else { 0.28 }]);
                 }
-                let (artist, title) = name.split_once(" · ").unwrap_or(("", name.as_str()));
+                let (artist, title) = (self.tracks[i].artist.as_str(), self.tracks[i].title.as_str());
                 let ty = art[1] + art_s + 8.0 * k;
                 ui.text(fonts, title, cx, ty, 14.0, [1.0; 4], art_s);
                 if !artist.is_empty() {
@@ -957,7 +966,7 @@ impl App {
         }
         let first = (self.scroll / row).floor().max(0.0) as usize;
         let draw_bottom = if self.pill_mode() { sh + 120.0 * k } else { sh };
-        for (i, name) in names.iter().enumerate().skip(first) {
+        for i in first..self.tracks.len() {
             let top = LIST_TOP * k + i as f32 * row - self.scroll;
             if top + row < LIST_TOP * k {
                 continue;
@@ -979,16 +988,18 @@ impl App {
             // The song's small cover at the row's start; asked for the first time it's seen.
             let mut tx = 64.0 * k;
             if let Some(t) = self.tracks.get(i) {
-                if ui.has_thumb(&t.video_id) {
-                    ui.thumb([60.0 * k, top + 6.0 * k, 40.0 * k, 40.0 * k], 8.0 * k, &t.video_id);
-                } else if t.thumb.is_some() && self.thumbs_asked.insert(t.video_id.clone()) {
+                let key = thumb_key(t);
+                if ui.has_thumb(&key) {
+                    ui.thumb([60.0 * k, top + 6.0 * k, 40.0 * k, 40.0 * k], 8.0 * k, &key);
+                } else if t.thumb.is_some() && self.thumbs_asked.insert(key.clone()) {
                     let t = t.clone();
-                    self.ask(async move { Got::Thumb(t.video_id.clone(), small_cover(&t).await) });
+                    self.ask(async move { Got::Thumb(key, small_cover(&t).await) });
                 }
                 tx = 112.0 * k;
             }
-            let th = ui.measure(fonts, name, 22.0)[1];
-            ui.text(fonts, name, tx, top + (row - th) / 2.0, 22.0, [1.0; 4], r[0] + r[2] - 8.0 * k - tx);
+            let name = format!("{} · {}", self.tracks[i].artist, self.tracks[i].title);
+            let th = ui.measure(fonts, &name, 22.0)[1];
+            ui.text(fonts, &name,tx, top + (row - th) / 2.0, 22.0, [1.0; 4], r[0] + r[2] - 8.0 * k - tx);
             if let Some(n) = self.queue.iter().position(|&q| q == i) {
                 let tag = format!("{}", n + 1);
                 ui.rect([r[0] + r[2] - 40.0 * k, top + 14.0 * k, 28.0 * k, 24.0 * k], 12.0 * k, [1.0, 1.0, 1.0, 0.25]);
@@ -1105,7 +1116,6 @@ impl App {
 
     /// The songs queued to play next; each can be taken out.
     pub(super) fn queue_page(&mut self, ui: &mut ui::Ui, fonts: &mut FontSystem, k: f32) {
-        let names = self.names();
         let ar = self.config.arabic;
         if self.queue.is_empty() {
             let msg = if ar { "قائمة الانتظار فاضية: كليك يمين على أغنية يضيفها" } else { "Queue is empty: right-click any song to add it" };
@@ -1115,9 +1125,10 @@ impl App {
         let row = 52.0 * k;
         let mut out = None;
         for (j, &i) in self.queue.iter().enumerate() {
+            let Some(track) = self.tracks.get(i) else { continue };
             let top = LIST_TOP * k + j as f32 * row;
             ui.rect([48.0 * k, top + 2.0 * k, 600.0 * k, row - 4.0 * k], 12.0 * k, [1.0, 1.0, 1.0, 0.07]);
-            let name = format!("{}. {}", j + 1, names[i % names.len()]);
+            let name = format!("{}. {} · {}", j + 1, track.artist, track.title);
             let th = ui.measure(fonts, &name, 20.0)[1];
             ui.text(fonts, &name, 64.0 * k, top + (row - th) / 2.0, 20.0, [1.0; 4], 460.0 * k);
             if ui.button(fonts, [560.0 * k, top + 9.0 * k, 76.0 * k, 34.0 * k], if ar { "شيل" } else { "Remove" }) {

@@ -141,6 +141,11 @@ impl ApplicationHandler<UserEvent> for App {
         let window = g.window.clone();
         self.ui = Some(ui::Ui::new(&g.device, g.config.format, &g.glass.views[2]));
         self.gpu = Some(g);
+        if std::env::args_os().nth(1).is_none() && !self.playing
+            && let Some(track) = self.tracks.get(self.song).cloned()
+        {
+            self.fetch_song_cover(track, false);
+        }
         self.pattern_of = None;
         self.start_media(&window);
         self.title();
@@ -380,7 +385,10 @@ impl ApplicationHandler<UserEvent> for App {
             self.playing.then(|| Instant::now() + self.next_change())
         };
         let toast_end = self.status.as_ref().filter(|_| !unseen).map(|(_, t)| *t + std::time::Duration::from_millis(3600));
-        self.draw_at = [self.due, tick, toast_end, self.sleep_until, self.capture_retry_at.filter(|t| *t > Instant::now()), #[cfg(windows)] self.capture_starting.as_ref().map(|(s, _)| s.deadline()).filter(|t| *t > Instant::now())].into_iter().flatten().min();
+        let now = Instant::now();
+        let expired = expire_thumb_retries(&mut self.thumbs_retry, &mut self.thumbs_asked, now);
+        if expired && !unseen && let Some(g) = &self.gpu { g.window.request_redraw(); }
+        self.draw_at = [self.due, tick, toast_end, self.sleep_until, self.thumbs_retry.values().copied().min(), self.capture_retry_at.filter(|t| *t > Instant::now()), #[cfg(windows)] self.capture_starting.as_ref().map(|(s, _)| s.deadline()).filter(|t| *t > Instant::now())].into_iter().flatten().min();
         let soonest = [self.draw_at, alarm, background, saver, self.rest.at()].into_iter().flatten().min();
         el.set_control_flow(match soonest {
             Some(t) => ControlFlow::WaitUntil(t),

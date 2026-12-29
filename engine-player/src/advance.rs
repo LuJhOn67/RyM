@@ -155,11 +155,19 @@ impl App {
                     }
                 }
                 Got::Thumb(id, Some(px)) => {
+                    self.thumbs_failures.remove(&id);
                     if let (Some(ui), Some(g)) = (&mut self.ui, &self.gpu) {
                         // A cover pushed out can be asked for again when its row shows.
                         if let Some(gone) = ui.put_thumb(&g.queue, id, &px) {
                             self.thumbs_asked.remove(&gone);
                         }
+                    }
+                }
+                Got::Thumb(id, None) => {
+                    let failures = self.thumbs_failures.entry(id.clone()).or_default();
+                    *failures = failures.saturating_add(1);
+                    if *failures < 3 {
+                        self.thumbs_retry.insert(id, Instant::now() + std::time::Duration::from_secs(30));
                     }
                 }
                 Got::Home(data) => {
@@ -261,8 +269,10 @@ impl App {
                         None => self.play_from(found, 0),
                     }
                 }
-                Got::List(shelf, _) | Got::Playlists(shelf, _) if shelf != self.shelf => {}
-                Got::List(shelf, Ok(list)) if !list.is_empty() => {
+                Got::List(request, shelf, _) | Got::Playlists(request, shelf, _) if request != self.page_requests || shelf != self.shelf => {}
+                Got::List(_, shelf, Ok(list)) if !list.is_empty() => {
+                    self.shelf_pending = false;
+                    self.view_title = None;
                     if shelf == Shelf::Home {
                         self.learn_kinds(&list);
                     }
@@ -278,7 +288,15 @@ impl App {
                     self.queue = keep_queue(&mut self.tracks, queued);
                     self.list_in = 0.0;
                 }
-                Got::Page(title, Ok(list)) if !list.is_empty() => {
+                Got::Page(request, _, _) if !self.accepts_page_reply(request) => {
+                    if request == self.page_requests { self.page_origin = None; self.page_interrupted_shelf = false; }
+                }
+                Got::Page(_, title, Ok(list)) if !list.is_empty() => {
+                    if self.radio_coming { self.stop_after_end(); }
+                    let queued = self.page_origin.as_ref().filter(|origin| origin.queue != self.queue)
+                        .map(|_| self.queue.iter().filter_map(|&i| self.tracks.get(i).cloned()).collect::<Vec<_>>());
+                    self.page_origin = None;
+                    self.page_interrupted_shelf = false;
                     self.view_title = Some(title);
                     self.playlists.clear();
                     self.queue.clear();
@@ -286,15 +304,24 @@ impl App {
                     self.kb_row = None;
                     self.look_ahead(list.iter().take(4).map(|t| t.video_id.clone()).collect());
                     self.song = keep_playing(&mut self.tracks, self.song, list);
+                    if let Some(queued) = queued { self.queue = keep_queue(&mut self.tracks, queued); }
                     self.list_in = 0.0;
                 }
-                Got::Page(_, r) => {
+                Got::Page(_, _, r) => {
+                    self.page_origin = None;
                     let why = r.err().map_or((if self.config.arabic { "فاضية" } else { "Empty" }).to_string(), |e| e.to_string());
                     self.toast(why);
+                    if std::mem::take(&mut self.page_interrupted_shelf) && self.page == Page::Songs && self.view_title.is_none() {
+                        self.open_shelf(self.shelf);
+                    }
                 }
                 // Another song was picked while the auto radio was on its way.
-                Got::Radio(_, true, _) if !self.radio_coming => {}
-                Got::Radio(title, ended, Ok(list)) if !list.is_empty() => {
+                Got::Radio(request, _, ended, _) if (!ended && request != self.page_requests) || (ended && !self.radio_coming) => {}
+                Got::Radio(_, title, ended, Ok(list)) if !list.is_empty() => {
+                    let pending = if ended { self.page_origin.take() } else { None };
+                    let interrupted = self.page_interrupted_shelf;
+                    let shelf_pending = ended && self.shelf_pending;
+                    let latest_request = self.page_requests;
                     let title = if self.config.arabic { format!("راديو: {title}") } else { format!("Radio: {title}") };
                     let start = |app: &mut Self| {
                         app.kb_row = None;
@@ -308,9 +335,17 @@ impl App {
                     } else {
                         start(self);
                     }
+                    if ended {
+                        self.page_requests = latest_request;
+                        self.shelf_pending = shelf_pending;
+                    }
+                    if let Some(origin) = pending {
+                        self.page_origin = Some(self.search_position(origin.search));
+                        self.page_interrupted_shelf = interrupted;
+                    }
                     self.toast(if self.config.arabic { format!("اشتغل الراديو 📻 ({} أغنية)", self.tracks.len()) } else { format!("Radio started 📻 ({} songs)", self.tracks.len()) });
                 }
-                Got::Radio(_, ended, r) => {
+                Got::Radio(_, _, ended, r) => {
                     let fallback = if self.config.arabic { "ما لقينا أغاني مشابهة" } else { "No similar songs found" };
                     let why = r.err().map_or(fallback.to_string(), |e| e.to_string());
                     self.toast(why);
@@ -341,12 +376,14 @@ impl App {
                     self.signing_in = false;
                     self.toast(if self.config.arabic { format!("ما كمل تسجيل الدخول: {e}") } else { format!("Sign-in didn't finish: {e}") });
                 }
-                Got::Playlists(_, Ok(p)) if !p.is_empty() => {
+                Got::Playlists(_, _, Ok(p)) if !p.is_empty() => {
+                    self.shelf_pending = false;
+                    self.view_title = None;
                     self.playlists = p;
                     self.reset_scroll();
                 }
-                Got::List(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "فاضية" } else { "Empty" }).to_string(), |e| e.to_string()))),
-                Got::Playlists(_, r) => self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "ماكو قوائم" } else { "No playlists" }).to_string(), |e| e.to_string()))),
+                Got::List(_, _, r) => { self.shelf_pending = false; self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "فاضية" } else { "Empty" }).to_string(), |e| e.to_string()))); }
+                Got::Playlists(_, _, r) => { self.shelf_pending = false; self.show(&format!("{}\n{PANEL}", r.err().map_or((if self.config.arabic { "ماكو قوائم" } else { "No playlists" }).to_string(), |e| e.to_string()))); }
                 Got::Found(n, r) => {
                     self.search_origin = None;
                     let fallback = if self.config.arabic { "ماكو نتائج" } else { "No results" };

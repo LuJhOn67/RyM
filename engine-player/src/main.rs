@@ -337,6 +337,10 @@ struct App {
     ticket: u64,
     /// Bumped on every search, so a slow earlier one can't replace a later one's songs.
     searches: u64,
+    page_requests: u64,
+    page_origin: Option<SearchOrigin>,
+    shelf_pending: bool,
+    page_interrupted_shelf: bool,
     search_origin: Option<SearchOrigin>,
     /// This device's matches, on screen while their search's network answer is on its way.
     local_shown: Option<LocalShown>,
@@ -373,6 +377,9 @@ struct App {
     page_rect: [f32; 4],
     /// Songs whose small cover was asked for (once each).
     thumbs_asked: std::collections::HashSet<String>,
+    thumbs_retry: std::collections::HashMap<String, Instant>,
+    thumbs_failures: std::collections::HashMap<String, u8>,
+    cover_task: Option<tokio::task::AbortHandle>,
     /// The songs whose links were last looked up ahead (a hover asks on every frame).
     looked_ahead: Vec<String>,
     /// The song under the pointer (set while drawing), and how long it has been there.
@@ -980,10 +987,10 @@ enum Got {
     Song(u64, anyhow::Result<rymplayer::stream::Playable>),
     /// A shelf's or a playlist's songs: they replace the list, the song playing stays.
     /// Tagged with the shelf that asked, so a late answer for another shelf is dropped.
-    List(Shelf, anyhow::Result<Vec<Track>>),
+    List(u64, Shelf, anyhow::Result<Vec<Track>>),
     /// An artist, album, playlist, or mix page opened by the user.
-    Page(String, anyhow::Result<Vec<Track>>),
-    Playlists(Shelf, anyhow::Result<Vec<rymplayer::api::Playlist>>),
+    Page(u64, String, anyhow::Result<Vec<Track>>),
+    Playlists(u64, Shelf, anyhow::Result<Vec<rymplayer::api::Playlist>>),
     Cover(u64, image::RgbaImage, image::RgbaImage),
     /// A song's small cover for the list (`None`: it couldn't be had).
     Thumb(String, Option<Vec<u8>>),
@@ -995,7 +1002,7 @@ enum Got {
     /// The library's matches for a search, sent before its `Found`.
     Local(u64, Vec<Track>),
     /// Smart radio tracks generated from a seed song.
-    Radio(String, bool, anyhow::Result<Vec<Track>>),
+    Radio(u64, String, bool, anyhow::Result<Vec<Track>>),
     Downloaded(String, anyhow::Result<std::path::PathBuf>),
     SignedIn(anyhow::Result<String>),
     /// The account's liked songs, from YouTube Music.
@@ -1058,11 +1065,35 @@ fn prune_cover_cache(keep: usize) {
 }
 
 /// Loads a cached full cover from disk (if downloaded previously).
-fn load_cached_cover(video_id: &str) -> Option<image::RgbaImage> {
-    let p = cover_cache_dir().join(format!("cover_{}.jpg", cache_key(video_id)));
-    match image::open(&p) {
-        Ok(i) => Some(i.to_rgba8()),
-        Err(_) => {
+fn read_cover_image(path: &std::path::Path) -> Option<image::DynamicImage> {
+    image::load_from_memory(&std::fs::read(path).ok()?).ok()
+}
+
+fn write_cover_cache(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = path.parent().ok_or_else(|| std::io::Error::other("missing cache directory"))?;
+    std::fs::create_dir_all(dir)?;
+    loop {
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!(".cover-{}-{seq}.tmp", std::process::id()));
+        let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let result = file.write_all(bytes).and_then(|_| { drop(file); std::fs::rename(&temp, path) });
+        if result.is_err() { let _ = std::fs::remove_file(&temp); }
+        return result;
+    }
+}
+
+fn load_cached_cover(track: &Track) -> Option<image::RgbaImage> {
+    let p = cover_cache_dir().join(format!("cover_{}.jpg", cache_key(&thumb_key(track))));
+    match read_cover_image(&p) {
+        Some(i) => Some(i.to_rgba8()),
+        None => {
             if p.exists() {
                 let _ = std::fs::remove_file(&p);
             }
@@ -1071,17 +1102,26 @@ fn load_cached_cover(video_id: &str) -> Option<image::RgbaImage> {
     }
 }
 
+/// Share connections between cover requests and reject unsuccessful responses.
+async fn fetch_cover(url: &str) -> Option<Vec<u8>> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = CLIENT.get_or_init(|| reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15)).build().unwrap_or_default());
+    Some(client.get(url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?.to_vec())
+}
+
 /// Song `i`'s cover, cached atomically on disk so reopening the app shows it immediately.
 async fn cover(t: &Track, size: (u32, u32)) -> Option<(image::RgbaImage, image::RgbaImage)> {
-    let cache_p = cover_cache_dir().join(format!("cover_{}.jpg", cache_key(&t.video_id)));
-    let img = if let Ok(i) = image::open(&cache_p) {
+    let cache_p = cover_cache_dir().join(format!("cover_{}.jpg", cache_key(&thumb_key(t))));
+    let img = if let Some(i) = read_cover_image(&cache_p) {
         i
     } else {
         let url = rymplayer::api::thumb_sized(t.thumb.as_deref()?, 544);
-        let bytes = reqwest::get(url).await.ok()?.bytes().await.ok()?;
+        let bytes = fetch_cover(&url).await?;
+        let img = image::load_from_memory(&bytes).ok()?;
         let _ = std::fs::create_dir_all(cover_cache_dir());
-        let _ = rymplayer::write_atomic(&cache_p, &bytes);
-        image::load_from_memory(&bytes).ok()?
+        let _ = write_cover_cache(&cache_p, &bytes);
+        img
     };
     // Cropped to the picture's shape, not squashed into it; and whole, square, for the UI.
     let wide = img.resize_to_fill(size.0, size.1, image::imageops::FilterType::Triangle).to_rgba8();
@@ -1090,7 +1130,36 @@ async fn cover(t: &Track, size: (u32, u32)) -> Option<(image::RgbaImage, image::
 
 /// Song `t`'s small cover for the list: `ui::THUMB` square, RGBA, cached atomically on disk.
 async fn small_cover(t: &Track) -> Option<Vec<u8>> {
-    small_cover_keyed(&t.video_id, t).await
+    small_cover_keyed(&thumb_key(t), t).await
+}
+
+fn thumb_key(t: &Track) -> String {
+    if t.video_id.is_empty() {
+        format!("url:{}", t.thumb.as_deref().unwrap_or_default())
+    } else {
+        t.video_id.clone()
+    }
+}
+
+fn insert_first_preserving_selection(tracks: &mut Vec<Track>, song: &mut usize, queue: &mut [usize], selected: &mut Option<usize>, track: Track) {
+    if !tracks.is_empty() {
+        *song += 1;
+        for index in queue { *index += 1; }
+        if let Some(index) = selected { *index += 1; }
+    }
+    tracks.insert(0, track);
+}
+
+fn expire_thumb_retries(
+    retry: &mut std::collections::HashMap<String, Instant>,
+    asked: &mut std::collections::HashSet<String>,
+    now: Instant,
+) -> bool {
+    let mut expired = false;
+    retry.retain(|id, at| {
+        if *at <= now { asked.remove(id); expired = true; false } else { true }
+    });
+    expired
 }
 
 async fn small_cover_keyed(key: &str, t: &Track) -> Option<Vec<u8>> {
@@ -1099,11 +1168,11 @@ async fn small_cover_keyed(key: &str, t: &Track) -> Option<Vec<u8>> {
     }
     let cache_p = cover_cache_dir().join(format!("thumb_{}.rgba", cache_key(key)));
     let url = rymplayer::api::thumb_sized(t.thumb.as_deref()?, 120);
-    let bytes = reqwest::get(url).await.ok()?.bytes().await.ok()?;
+    let bytes = fetch_cover(&url).await?;
     let img = image::load_from_memory(&bytes).ok()?;
     let raw = img.resize_to_fill(ui::THUMB, ui::THUMB, image::imageops::FilterType::Triangle).to_rgba8().into_raw();
     let _ = std::fs::create_dir_all(cover_cache_dir());
-    let _ = rymplayer::write_atomic(&cache_p, &raw);
+    let _ = write_cover_cache(&cache_p, &raw);
     Some(raw)
 }
 
@@ -1144,6 +1213,29 @@ impl App {
         self.audio.as_ref().filter(|_| !self.loading).and_then(|a| a.duration())
     }
 
+    fn fetch_song_cover(&mut self, track: Track, show_fallback: bool) {
+        if let Some(task) = self.cover_task.take() { task.abort(); }
+        let (ticket, tx, wake) = (self.ticket, self.tx.clone(), self.wake.clone());
+        let size = self.gpu.as_ref().map_or((544, 544), |g| (g.bg_size[0] as u32, g.bg_size[1] as u32));
+        let task = self.rt.spawn(async move {
+            let send = |(wide, square)| {
+                let _ = tx.send(Got::Cover(ticket, wide, square));
+                if let Some(wake) = &wake { let _ = wake.send_event(UserEvent::Wake); }
+            };
+            if let Some(images) = cover(&track, size).await { send(images); return; }
+            if show_fallback {
+                let image = image::DynamicImage::ImageRgba8(plain_picture());
+                send((image.resize_to_fill(size.0, size.1, image::imageops::FilterType::Triangle).to_rgba8(),
+                      image.resize_to_fill(COVER, COVER, image::imageops::FilterType::Triangle).to_rgba8()));
+            }
+            if track.thumb.is_some() {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                if let Some(images) = cover(&track, size).await { send(images); }
+            }
+        });
+        self.cover_task = Some(task.abort_handle());
+    }
+
     /// Opens song `self.song` and its cover on `rt`; `draw` plays them when they come back.
     fn open(&mut self) {
         let Some(t) = self.tracks.get(self.song).cloned() else { return };
@@ -1159,7 +1251,6 @@ impl App {
         }
         self.ticket += 1;
         let (i, tx) = (self.ticket, self.tx.clone());
-        let size = self.gpu.as_ref().map_or((544, 544), |g| (g.bg_size[0] as u32, g.bg_size[1] as u32));
         self.loading = true;
         self.loading_since = Instant::now();
         let in_vlc = self.config.play_in_vlc && self.has_vlc && !rymplayer::local::is_local(&t.video_id);
@@ -1172,13 +1263,7 @@ impl App {
             a.stop();
         }
         // The cover comes in while the song still opens (a stream can take seconds).
-        let cover_tx = tx.clone();
-        let cover_t = t.clone();
-        self.rt.spawn(async move {
-            if let Some((c, square)) = cover(&cover_t, size).await {
-                let _ = cover_tx.send(Got::Cover(i, c, square));
-            }
-        });
+        self.fetch_song_cover(t.clone(), true);
         self.lyrics.clear();
         self.romaji.clear();
         self.lyric_alts.clear();
@@ -1322,9 +1407,9 @@ impl App {
         let ar = self.config.arabic;
         self.now_expanded = false;
         self.page = Page::Songs;
-        self.view_title = Some(if ar { format!("الفنان: {name}…") } else { format!("Artist: {name}…") });
         self.toast(if ar { format!("جاي يفتح صفحة الفنان: {name}…") } else { format!("Opening artist: {name}…") });
         let header = if ar { format!("الفنان: {name}") } else { format!("Artist: {name}") };
+        let request = self.begin_page_request();
         self.ask_account(async move {
             let played = rymplayer::recent::load();
             let (likes, plays) = artist_numbers(&name, &liked, &played);
@@ -1354,7 +1439,7 @@ impl App {
                 Ok(found)
             }
             .await;
-            Got::Page(format!("{header}\n{numbers}"), res)
+            Got::Page(request, format!("{header}\n{numbers}"), res)
         });
     }
 
@@ -1364,6 +1449,7 @@ impl App {
         self.page = Page::Songs;
         self.toast(if ar { format!("جاي يفتح الألبوم: {title}…") } else { format!("Opening album: {title}…") });
         let header = if ar { format!("الألبوم: {title}") } else { format!("Album: {title}") };
+        let request = self.begin_page_request();
         self.ask_account(async move {
             let res = async {
                 let api = match signed().await {
@@ -1373,7 +1459,7 @@ impl App {
                 api.album_tracks(album_id).await
             }
             .await;
-            Got::Page(header, res)
+            Got::Page(request, header, res)
         });
     }
 
@@ -1387,6 +1473,7 @@ impl App {
                 self.page = Page::Songs;
                 self.toast(if ar { format!("جاي يفتح القائمة: {title}…") } else { format!("Opening playlist: {title}…") });
                 let header = if ar { format!("القائمة: {title}") } else { format!("Playlist: {title}") };
+                let request = self.begin_page_request();
                 self.ask_account(async move {
                     let res = async {
                         let api = match signed().await {
@@ -1396,13 +1483,14 @@ impl App {
                         api.playlist_tracks(id).await
                     }
                     .await;
-                    Got::Page(header, res)
+                    Got::Page(request, header, res)
                 });
             }
             Link::Mix(id) => {
                 self.page = Page::Songs;
                 self.toast(if ar { format!("جاي يفتح المكس: {title}…") } else { format!("Opening mix: {title}…") });
                 let header = if ar { format!("مكس: {title}") } else { format!("Mix: {title}") };
+                let request = self.begin_page_request();
                 self.ask_account(async move {
                     let res = async {
                         let api = match signed().await {
@@ -1412,7 +1500,7 @@ impl App {
                         api.mix_tracks(id).await
                     }
                     .await;
-                    Got::Page(header, res)
+                    Got::Page(request, header, res)
                 });
             }
         }
@@ -1494,6 +1582,17 @@ impl App {
     /// Starts a smart radio of related songs seeded from `track`.
     /// `ended`: the song just finished by itself, so it isn't played again.
     fn start_radio(&mut self, track: Track, ended: bool) {
+        if !ended {
+            self.radio_coming = false;
+            self.searches += 1;
+            self.search_origin = None;
+            self.local_shown = None;
+            self.page_origin = None;
+            self.page_interrupted_shelf = false;
+            self.shelf_pending = false;
+            self.page_requests += 1;
+        }
+        let request = self.page_requests;
         let title = track.title.clone();
         self.toast(if self.config.arabic { format!("جاي يجهّز راديو من: {title}…") } else { format!("Starting radio from: {title}…") });
         let q = rymplayer::queue::Queue { songs: self.tracks.clone(), current: Some(self.song), added: 0 };
@@ -1507,7 +1606,7 @@ impl App {
                 Ok(tokio::task::spawn_blocking(move || points::ranked_radio(q, track, radio, ended)).await?)
             }
             .await;
-            Got::Radio(title, ended, res)
+            Got::Radio(request, title, ended, res)
         });
     }
 
@@ -1639,6 +1738,9 @@ impl App {
         if self.playing {
             self.open();
         } else {
+            if let Some(track) = self.tracks.get(self.song).cloned() {
+                self.fetch_song_cover(track, true);
+            }
             if let Some(a) = &mut self.audio {
                 a.stop();
             }
@@ -1964,7 +2066,12 @@ impl App {
                             let id = p.id.clone();
                             self.playlists.clear();
                             self.kb_row = None;
-                            self.ask_account(async move { Got::List(Shelf::Mine, async { signed().await?.playlist_tracks(id).await }.await) });
+                            self.page_requests += 1;
+                            let request = self.page_requests;
+                            self.page_origin = None;
+                            self.shelf_pending = true;
+                            self.page_interrupted_shelf = false;
+                            self.ask_account(async move { Got::List(request, Shelf::Mine, async { signed().await?.playlist_tracks(id).await }.await) });
                         }
                     } else if row < self.list_len() {
                         self.activate_row(row);
@@ -2011,6 +2118,13 @@ impl App {
 
     /// Shows `page`; the Home page's numbers are read again each time it opens.
     fn set_page(&mut self, page: Page) {
+        if page != self.page {
+            if self.page_origin.is_some() && self.page_interrupted_shelf && self.view_title.is_none() {
+                self.open_shelf(self.shelf);
+            }
+            self.page_origin = None;
+            self.page_interrupted_shelf = false;
+        }
         self.page = page;
         self.page_in = Spring { x: 1.0, v: 0.0 };
         // Measured when Settings opens: it reads a folder of thousands of files.
@@ -2070,7 +2184,7 @@ impl App {
         self.request_home();
         self.request_feed();
         // An artist's, a radio's or a playlist's page stays: reading the shelf would leave it.
-        if self.view_title.is_none() {
+        if self.view_title.is_none() && self.page_origin.is_none() {
             self.open_shelf(self.shelf);
             self.refreshing = true;
         }
@@ -2079,20 +2193,25 @@ impl App {
 
     /// Fills the songs list from `shelf`.
     fn open_shelf(&mut self, shelf: Shelf) {
+        self.page_origin = None;
+        self.page_interrupted_shelf = false;
+        self.shelf_pending = true;
+        self.page_requests += 1;
+        let request = self.page_requests;
         self.refreshing = false;
         self.shelf = shelf;
         self.view_title = None;
         self.playlists.clear();
         match shelf {
-            Shelf::Recent => self.ask_account(async move { Got::List(shelf, Ok(rymplayer::recent::tracks())) }),
-            Shelf::Liked => self.ask_account(async move { Got::List(shelf, Ok(rymplayer::likes::load().0)) }),
-            Shelf::Home => self.ask_account(async move { Got::List(shelf, async { signed().await?.home().await }.await) }),
-            Shelf::Mine => self.ask_account(async move { Got::Playlists(shelf, async { signed().await?.library_playlists().await }.await) }),
+            Shelf::Recent => self.ask_account(async move { Got::List(request, shelf, Ok(rymplayer::recent::tracks())) }),
+            Shelf::Liked => self.ask_account(async move { Got::List(request, shelf, Ok(rymplayer::likes::load().0)) }),
+            Shelf::Home => self.ask_account(async move { Got::List(request, shelf, async { signed().await?.home().await }.await) }),
+            Shelf::Mine => self.ask_account(async move { Got::Playlists(request, shelf, async { signed().await?.library_playlists().await }.await) }),
             Shelf::Downloads => {
                 let dirs = self.local_dirs();
                 self.ask(async move {
                     let list = tokio::task::spawn_blocking(move || rymplayer::local::scan(&dirs)).await.unwrap_or_default();
-                    Got::List(shelf, Ok(list))
+                    Got::List(request, shelf, Ok(list))
                 })
             }
             Shelf::AiPicks => {
@@ -2116,7 +2235,7 @@ impl App {
                         Ok(picks)
                     }
                     .await;
-                    Got::List(shelf, res)
+                    Got::List(request, shelf, res)
                 });
             }
         }
@@ -2760,6 +2879,12 @@ struct SearchOrigin {
     queue: Vec<usize>,
 }
 
+fn page_reply_matches(origin: Option<&SearchOrigin>, current: &SearchOrigin) -> bool {
+    origin.is_some_and(|origin| origin.search == current.search && origin.page == current.page
+        && origin.shelf == current.shelf && origin.title == current.title
+        && origin.playlists == current.playlists)
+}
+
 /// What a waiting search saved, after the player went on by itself: brought up to date, unless the
 /// user had changed something before that.
 fn carried(saved: SearchOrigin, before: &SearchOrigin, after: SearchOrigin) -> SearchOrigin {
@@ -2873,7 +2998,7 @@ fn main() {
             eprintln!("{path}: {e}; RyM's plain background in its place");
             plain_picture()
         })
-    } else if let Some(cached) = tracks.get(song0).and_then(|t| load_cached_cover(&t.video_id)) {
+    } else if let Some(cached) = tracks.get(song0).and_then(load_cached_cover) {
         cached
     } else {
         let path = r"C:\Windows\Web\Wallpaper\ThemeA\img20.jpg";
@@ -2937,6 +3062,10 @@ fn main() {
         query: String::new(),
         ticket: 0,
         searches: 0,
+        page_requests: 0,
+        page_origin: None,
+        shelf_pending: false,
+        page_interrupted_shelf: false,
         search_origin: None,
         local_shown: None,
         style: 0,
@@ -2953,6 +3082,9 @@ fn main() {
         content_off: [0.0, 0.0],
         page_rect: [0.0; 4],
         thumbs_asked: Default::default(),
+        thumbs_retry: Default::default(),
+        thumbs_failures: Default::default(),
+        cover_task: None,
         window_size: [1100.0, 720.0],
         media: None,
         media_told: None,

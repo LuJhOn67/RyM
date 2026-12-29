@@ -24,6 +24,10 @@ impl App {
         self.search_history.truncate(12);
         self.search_open = false;
         self.searches += 1;
+        self.page_origin = None;
+        self.page_requests += 1;
+        self.shelf_pending = false;
+        self.page_interrupted_shelf = false;
         self.search_origin = None;
         self.local_shown = None;
         let n = self.searches;
@@ -46,6 +50,7 @@ impl App {
                     let ar = self.config.arabic;
                     self.page = Page::Songs;
                     self.toast(if ar { "جاي يفتح صفحة الفنان…" } else { "Opening artist…" });
+                    let request = self.begin_page_request();
                     self.ask_account(async move {
                         let res = async {
                             let api = match signed().await {
@@ -55,7 +60,7 @@ impl App {
                             api.artist_page(cid).await
                         }
                         .await;
-                        Got::Page(if ar { "الفنان".into() } else { "Artist".into() }, res)
+                        Got::Page(request, if ar { "الفنان".into() } else { "Artist".into() }, res)
                     });
                     return;
                 }
@@ -104,6 +109,22 @@ impl App {
             }
             Got::Found(n, online.await.unwrap_or_else(|e| Err(e.into())))
         });
+    }
+
+    pub(super) fn begin_page_request(&mut self) -> u64 {
+        self.page_interrupted_shelf |= self.shelf_pending;
+        self.shelf_pending = false;
+        self.searches += 1;
+        self.search_origin = None;
+        self.local_shown = None;
+        self.page_requests += 1;
+        let request = self.page_requests;
+        self.page_origin = Some(self.search_position(request));
+        request
+    }
+
+    pub(super) fn accepts_page_reply(&self, request: u64) -> bool {
+        page_reply_matches(self.page_origin.as_ref(), &self.search_position(request))
     }
 
     pub(super) fn search_position(&self, search: u64) -> SearchOrigin {
