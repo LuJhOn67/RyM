@@ -1,3 +1,128 @@
+
+    #[test]
+    fn stale_page_replies_do_not_match_new_requests_or_contexts() {
+        use super::{Page, SearchOrigin, Shelf};
+        let position = || SearchOrigin { search: 7, page: Page::Songs, shelf: Shelf::Home,
+            title: Some("old".into()), playlists: 0, ticket: 2, kb_row: None, queue: vec![1] };
+        let origin = position();
+        assert!(super::page_reply_matches(Some(&origin), &position()));
+        assert!(!super::page_reply_matches(None, &position()));
+        assert!(!super::page_reply_matches(Some(&origin), &SearchOrigin { search: 8, ..position() }));
+        assert!(!super::page_reply_matches(Some(&origin), &SearchOrigin { page: Page::Queue, ..position() }));
+        assert!(super::page_reply_matches(Some(&origin), &SearchOrigin { ticket: 3, ..position() }));
+        assert!(super::page_reply_matches(Some(&origin), &SearchOrigin { queue: vec![2], ..position() }));
+    }
+    #[test]
+    fn inserting_suggested_song_preserves_current_and_queued_tracks() {
+        let song = |id: &str| super::Track {
+            video_id: id.into(), title: String::new(), artist: String::new(),
+            album: String::new(), duration: String::new(), thumb: None,
+            album_id: None, artist_id: None, link: None,
+        };
+        let mut tracks = vec![song("a"), song("b"), song("c")];
+        let mut current = 1;
+        let mut queue = vec![2, 0];
+        let mut selected = Some(2);
+        super::insert_first_preserving_selection(&mut tracks, &mut current, &mut queue, &mut selected, song("new"));
+        assert_eq!(tracks[current].video_id, "b");
+        assert_eq!(tracks[queue[0]].video_id, "c");
+        assert_eq!(tracks[queue[1]].video_id, "a");
+        assert_eq!(tracks[selected.unwrap()].video_id, "c");
+    }
+    #[test]
+    fn thumb_retries_expire_at_the_deadline() {
+        let now = std::time::Instant::now();
+        let deadline = now + std::time::Duration::from_secs(30);
+        let mut retries = std::collections::HashMap::from([("id".to_string(), deadline)]);
+        let mut asked = std::collections::HashSet::from(["id".to_string()]);
+        assert!(!super::expire_thumb_retries(&mut retries, &mut asked, now));
+        assert!(asked.contains("id"));
+        assert!(super::expire_thumb_retries(&mut retries, &mut asked, deadline));
+        assert!(asked.is_empty());
+        assert!(retries.is_empty());
+    }
+    #[test]
+    fn album_thumbnails_with_empty_ids_have_separate_keys() {
+        let track = |url: &str| super::Track {
+            video_id: String::new(), title: String::new(), artist: String::new(),
+            album: String::new(), duration: String::new(), thumb: Some(url.into()),
+            album_id: None, artist_id: None, link: None,
+        };
+        assert_ne!(super::thumb_key(&track("one")), super::thumb_key(&track("two")));
+    }
+    #[test]
+    fn concurrent_cover_cache_writes_stay_whole() {
+        let dir = std::env::temp_dir().join(format!("rym-cache-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cover.jpg");
+        std::thread::scope(|scope| {
+            for n in 0..8u8 {
+                let path = &path;
+                scope.spawn(move || {
+                    for _ in 0..10 {
+                        super::write_cover_cache(path, &vec![n; 4096]).unwrap();
+                    }
+                });
+            }
+        });
+        let data = std::fs::read(&path).unwrap();
+        assert_eq!(data.len(), 4096);
+        assert!(data.iter().all(|&byte| byte == data[0]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn cover_cache_reads_image_format_from_content() {
+        use std::io::Cursor;
+        let path = std::env::temp_dir().join(format!("rym-cover-test-{}.jpg", std::process::id()));
+        let img = image::DynamicImage::new_rgba8(2, 2);
+        let mut bytes = Cursor::new(Vec::new());
+        img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        std::fs::write(&path, bytes.into_inner()).unwrap();
+        let result = super::read_cover_image(&path);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(result.unwrap().width(), 2);
+    }
+    #[test]
+    fn cover_fetch_reuses_a_connection() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            for _ in 0..2 {
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" { break; }
+                }
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc").unwrap();
+            }
+        });
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let url = format!("http://{address}/cover");
+            assert_eq!(super::fetch_cover(&url).await.as_deref(), Some(&b"abc"[..]));
+            assert_eq!(super::fetch_cover(&url).await.as_deref(), Some(&b"abc"[..]));
+        });
+        server.join().unwrap();
+    }
+    #[test]
+    fn cover_fetch_rejects_http_errors() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            stream.read(&mut request).unwrap();
+            stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 3\r\nConnection: close\r\n\r\nerr").unwrap();
+        });
+        let result = tokio::runtime::Runtime::new().unwrap().block_on(super::fetch_cover(&format!("http://{address}/cover")));
+        server.join().unwrap();
+        assert!(result.is_none());
+    }
+
 #[test]
 fn less_motion_makes_springs_jump() {
     super::CALM.set(true);

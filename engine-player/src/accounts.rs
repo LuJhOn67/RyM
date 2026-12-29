@@ -105,6 +105,9 @@ impl App {
 
     /// What was read for the account before: gone.
     pub(super) fn forget_feed(&mut self) {
+        self.page_origin = None;
+        self.page_interrupted_shelf = false;
+        self.shelf_pending = false;
         self.account += 1;
         (self.for_you_at, self.home_at) = (None, None);
         self.for_you.clear();
@@ -144,7 +147,7 @@ impl App {
                 self.likes.sync(list.iter().map(|t| t.video_id.clone()));
                 self.liked_tracks = self.likes.shown(list, &self.liked_tracks);
                 rymplayer::likes::save(&self.liked_tracks, &self.likes);
-                if self.shelf == Shelf::Liked && self.view_title.is_none() {
+                if self.shelf == Shelf::Liked && self.view_title.is_none() && self.page_origin.is_none() {
                     self.open_shelf(Shelf::Liked);
                 }
             }
