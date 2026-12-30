@@ -16,6 +16,8 @@ object SongCache {
     private const val LIMIT = 1L shl 30
     private const val OFFLINE = "https://cache.rym/"
 
+    fun stopFilling() { writing?.cancel() }
+
     @Volatile private var cache: SimpleCache? = null
 
     fun get(ctx: Context): SimpleCache = cache ?: synchronized(this) {
@@ -40,6 +42,7 @@ object SongCache {
 
     /** Fetches the rest of a song as it plays, so one heard even in part plays offline later. */
     fun fill(ctx: Context, key: String, url: String) {
+        if (!CachePreference.enabled(ctx)) return
         val c = get(ctx)
         if (whole(c, key)) return
         val source = androidx.media3.datasource.cache.CacheDataSource(c, WebDataSource.Factory().createDataSource())
@@ -48,6 +51,7 @@ object SongCache {
         val w = androidx.media3.datasource.cache.CacheWriter(source, spec, null, null)
         writing?.cancel()
         writing = w
+        if (!CachePreference.enabled(ctx)) { w.cancel(); return }
         runCatching { w.cache() }
             .onFailure { if (it !is java.io.InterruptedIOException) android.util.Log.w("RyM", "song cache: $key not kept (${it.message})") }
     }

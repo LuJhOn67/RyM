@@ -220,7 +220,14 @@ class PlaybackService : androidx.media3.session.MediaLibraryService() {
                     // rym://song/<id> (Android Auto, the assistant): the song's link is looked up as it loads.
                     androidx.media3.datasource.ResolvingDataSource.Factory(DefaultDataSource.Factory(this,
                         // Streamed songs are kept as they play (SongCache); files and downloads are read as they are.
-                        androidx.media3.datasource.cache.CacheDataSource.Factory().setCache(SongCache.get(this)).setUpstreamDataSourceFactory(WebDataSource.Factory()),
+                        androidx.media3.datasource.DataSource.Factory {
+                            if (CachePreference.enabled(this)) {
+                                androidx.media3.datasource.cache.CacheDataSource.Factory().setCache(SongCache.get(this))
+                                    .setUpstreamDataSourceFactory(WebDataSource.Factory()).createDataSource()
+                            } else {
+                                WebDataSource.Factory().createDataSource()
+                            }
+                        },
                     )) { spec ->
                         if (spec.uri.scheme == "rym") spec.withUri(android.net.Uri.parse(Streams.resolve(spec.uri.lastPathSegment.orEmpty()))) else spec
                     },

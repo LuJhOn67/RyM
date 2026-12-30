@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -12,6 +12,10 @@ use anyhow::{Result, anyhow};
 
 /// A song's link, the headers its stream wants, its file type and length.
 type Found = (String, Vec<(String, String)>, String, Option<f32>);
+
+static MEDIA_CACHE: AtomicBool = AtomicBool::new(false);
+pub fn set_media_cache(enabled: bool) { MEDIA_CACHE.store(enabled, Ordering::Release); }
+pub fn media_cache_enabled() -> bool { MEDIA_CACHE.load(Ordering::Acquire) }
 
 /// Links looked up before they're needed (the first songs of a page that just opened), so a tap
 /// starts the download at once instead of asking YouTube first. Links last hours; kept for one.
@@ -102,7 +106,7 @@ pub fn cache_dir() -> PathBuf {
 /// Keeps the downloaded songs under `limit_gb` (0: no limit): the ones played longest ago go
 /// first, with their notes (.secs, .loud); `keep` (the playing song) stays. Returns the bytes freed.
 pub fn trim_cache(limit_gb: u32, keep: &str) -> u64 {
-    if limit_gb == 0 {
+    if !media_cache_enabled() || limit_gb == 0 {
         return 0;
     }
     trim_dir(&cache_dir(), limit_gb as u64 * 1024 * 1024 * 1024, keep)
@@ -169,6 +173,7 @@ fn trim_dir(dir: &Path, limit: u64, keep: &str) -> u64 {
 
 /// Already-downloaded file for this video, if any (a song on this device is its own file).
 pub fn cached(video_id: &str) -> Option<PathBuf> {
+    if !media_cache_enabled() { return None; }
     if let Some(p) = crate::local::path_of(video_id) {
         return p.is_file().then_some(p);
     }
@@ -181,6 +186,7 @@ pub fn cached(video_id: &str) -> Option<PathBuf> {
 
 /// Song length saved by an earlier download, in seconds.
 pub fn cached_duration(video_id: &str) -> Option<f32> {
+    if !media_cache_enabled() { return None; }
     std::fs::read_to_string(cache_dir().join(format!("{video_id}.secs"))).ok()?.trim().parse().ok()
 }
 
@@ -188,7 +194,31 @@ pub fn cached_duration(video_id: &str) -> Option<f32> {
 #[derive(Debug, Clone)]
 pub enum Playable {
     File(PathBuf),
+    Temporary(Arc<TemporaryAudio>),
     Arriving(crate::arriving::Arriving),
+}
+
+#[derive(Debug)]
+struct TemporaryDirectory(PathBuf);
+impl Drop for TemporaryDirectory {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+#[derive(Debug)]
+pub struct TemporaryAudio { pub path: PathBuf, _directory: TemporaryDirectory }
+
+async fn temporary_audio(video_id: &str) -> Result<Arc<TemporaryAudio>> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let directory = loop {
+        let dir = std::env::temp_dir().join(format!("rym-audio-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => break dir,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    let guard = TemporaryDirectory(directory);
+    let path = download(video_id, &guard.0, false).await?;
+    Ok(Arc::new(TemporaryAudio { path, _directory: guard }))
 }
 
 /// Opens a song, as FLAC first when "Prefer lossless" is on and the Internet Archive has it (kept
@@ -196,7 +226,7 @@ pub enum Playable {
 pub async fn open_track(t: crate::api::Track) -> Result<Playable> {
     if LOSSLESS.load(Ordering::Relaxed) && crate::is_youtube(&t.video_id) {
         let path = cache_dir().join(format!("{}.flac", t.video_id));
-        if path.is_file() {
+        if media_cache_enabled() && path.is_file() {
             return Ok(Playable::File(path));
         }
         if let Ok(Some(f)) = tokio::time::timeout(std::time::Duration::from_secs(8), crate::lossless::find(&t)).await {
@@ -213,6 +243,7 @@ pub async fn open_track(t: crate::api::Track) -> Result<Playable> {
 pub fn is_lossless(p: &Playable) -> bool {
     match p {
         Playable::File(path) => path.extension().is_some_and(|e| e.eq_ignore_ascii_case("flac")),
+        Playable::Temporary(file) => file.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("flac")),
         Playable::Arriving(a) => a.ext == "flac",
     }
 }
@@ -226,13 +257,14 @@ pub async fn open(video_id: String) -> Result<Playable> {
     }
     // SoundCloud sends songs in pieces (HLS): they're joined, then the song plays.
     if crate::soundcloud::is_soundcloud(&video_id) {
+        if !media_cache_enabled() { return Ok(Playable::Temporary(temporary_audio(&video_id).await?)); }
         return Ok(Playable::File(fetch(video_id).await?));
     }
     let dir = cache_dir();
     tokio::fs::create_dir_all(&dir).await?;
     let start = |(url, headers, ext, secs): Found| {
         let save_to = dir.join(format!("{video_id}.{ext}"));
-        if let Some(secs) = secs {
+        if media_cache_enabled() && let Some(secs) = secs {
             let _ = std::fs::write(dir.join(format!("{video_id}.secs")), secs.to_string());
         }
         crate::arriving::Arriving::start(url, headers, ext, secs, save_to)
@@ -290,7 +322,7 @@ fn keep_loudness(video_id: &str, db: Option<f32>) {
     if let Ok(mut m) = loudness_map().lock() {
         m.insert(video_id.to_string(), db);
     }
-    let _ = std::fs::write(cache_dir().join(format!("{video_id}.loud")), db.to_string());
+    if media_cache_enabled() { let _ = std::fs::write(cache_dir().join(format!("{video_id}.loud")), db.to_string()); }
 }
 
 /// The song's loudness from YouTube, when it's known (for "Even loudness").
@@ -301,6 +333,7 @@ pub fn loudness(video_id: &str) -> Option<f32> {
     if let Some(db) = loudness_map().lock().ok().and_then(|m| m.get(video_id).copied()) {
         return Some(db);
     }
+    if !media_cache_enabled() { return None; }
     std::fs::read_to_string(cache_dir().join(format!("{video_id}.loud"))).ok()?.trim().parse().ok()
 }
 
@@ -339,7 +372,7 @@ pub async fn fetch(video_id: String) -> Result<PathBuf> {
     let dir = cache_dir();
     let tmp = dir.join(format!(".dl-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
     tokio::fs::create_dir_all(&tmp).await?;
-    let result = download(&video_id, &tmp).await.and_then(|p| {
+    let result = download(&video_id, &tmp, true).await.and_then(|p| {
         let name = p.file_name().ok_or_else(|| anyhow!("bad file name"))?;
         let dest = dir.join(name);
         if !dest.exists() {
@@ -368,7 +401,8 @@ pub async fn save_to_music_as(video_id: &str, artist: &str, title: &str, best: b
     let name = file_name(artist, title);
     if !best || crate::soundcloud::is_soundcloud(video_id) {
         // Fast: the same file playback uses (in seconds, about 160 kbps).
-        let src = fetch(video_id.to_string()).await?;
+        let temporary = if media_cache_enabled() { None } else { Some(temporary_audio(video_id).await?) };
+        let src = if let Some(t) = &temporary { t.path.clone() } else { fetch(video_id.to_string()).await? };
         let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("webm");
         let dest = dir.join(format!("{name}.{ext}"));
         tokio::fs::copy(&src, &dest).await?;
@@ -575,7 +609,7 @@ fn file_name(artist: &str, title: &str) -> String {
     clean.trim().trim_end_matches('.').to_string()
 }
 
-async fn download(video_id: &str, dir: &Path) -> Result<PathBuf> {
+async fn download(video_id: &str, dir: &Path, keep_metadata: bool) -> Result<PathBuf> {
     let base = dir.join(video_id);
     let source = if crate::soundcloud::is_soundcloud(video_id) { 3 } else { SOURCE.load(Ordering::Relaxed) };
     let (secs, path) = if source == 3 {
@@ -587,7 +621,7 @@ async fn download(video_id: &str, dir: &Path) -> Result<PathBuf> {
         from_youtube(video_id, &base, false).await?
     };
     // WebM files don't carry their length; keep the one YouTube reported next to the cache.
-    if let Some(secs) = secs {
+    if keep_metadata && media_cache_enabled() && let Some(secs) = secs {
         let _ = std::fs::write(cache_dir().join(format!("{video_id}.secs")), secs.to_string());
     }
     Ok(path)
@@ -768,6 +802,20 @@ async fn ytdlp_once(video_id: &str, out: &Path, quick: bool) -> Result<(Option<f
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
+
+    #[test]
+    fn temporary_audio_is_removed_only_after_last_owner() {
+        let dir = std::env::temp_dir().join(format!("rym-guard-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("track.webm");
+        std::fs::write(&path, b"test").unwrap();
+        let audio = Arc::new(TemporaryAudio { path: path.clone(), _directory: TemporaryDirectory(dir.clone()) });
+        let player = audio.clone();
+        drop(audio);
+        assert!(path.exists());
+        drop(player);
+        assert!(!dir.exists());
+    }
 
     /// A download that fails must not leave a half file behind: in Music it would pass for the song.
     #[tokio::test]

@@ -233,11 +233,13 @@ object Streams {
         cachedFile(ctx, videoId)?.delete()
     }
 
-    private fun download(ctx: Context, videoId: String): File {
+    internal fun downloadForSave(ctx: Context, videoId: String, folder: File): File = download(ctx, videoId, folder, false)
+
+    private fun download(ctx: Context, videoId: String, folder: File = dir(ctx), keep: Boolean = true): File {
         if (com.rymplayer.data.SoundCloud.isSoundCloud(videoId)) {
-            return com.rymplayer.data.SoundCloud.download(videoId, dir(ctx)).also { trim(ctx) }
+            return com.rymplayer.data.SoundCloud.download(videoId, folder).also { if (keep) trim(ctx) }
         }
-        val part = File(dir(ctx), "$videoId.part")
+        val part = File(folder, "$videoId.part")
         // The stream wants the user agent of the client that made the link; a browser's otherwise.
         fun get(l: Link) = runCatching { save(l.url, userAgentFor(l.url), part) }.getOrElse { save(l.url, OkDownloader.UA, part) }
         val ext = try {
@@ -253,9 +255,9 @@ object Streams {
             android.util.Log.w("RyM", "download failed for $videoId", e)
             throw e
         }
-        val done = File(dir(ctx), "$videoId.$ext")
+        val done = File(folder, "$videoId.$ext")
         check(part.renameTo(done)) { "can't keep the downloaded song" }
-        trim(ctx)
+        if (keep) trim(ctx)
         return done
     }
 

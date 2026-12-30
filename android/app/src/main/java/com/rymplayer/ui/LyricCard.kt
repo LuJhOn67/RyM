@@ -49,7 +49,7 @@ object LyricCard {
 
     private suspend fun cover(ctx: Context, t: Track): Bitmap? {
         val req = coil.request.ImageRequest.Builder(ctx).data(thumbSized(t.thumb, 1080)).allowHardware(false).build()
-        val result = coil.ImageLoader(ctx).execute(req) as? coil.request.SuccessResult ?: return null
+        val result = coil.Coil.imageLoader(ctx).execute(req) as? coil.request.SuccessResult ?: return null
         return result.drawable.toBitmap()
     }
 

@@ -223,6 +223,21 @@ fun SettingsPage(vm: AppViewModel) {
     fun open(url: String) = runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     Column(Modifier.fillMaxSize().background(Page).statusBarsPadding().navigationBarsPadding()) {
         TopBar(tr("Settings")) { vm.settingsOpen = false }
+        var cacheEnabled by androidx.compose.runtime.remember { mutableStateOf(com.rymplayer.playback.CachePreference.enabled(ctx)) }
+        var explainCache by androidx.compose.runtime.remember { mutableStateOf(false) }
+        SwitchRow(Icons.Default.Tune, "كاش الأغاني والأغلفة", "تشغيله يوفر النت عند إعادة الاستماع ويستخدم مساحة؛ إطفاؤه يوفر مساحة ويحتاج نت أكثر", cacheEnabled) {
+            cacheEnabled = !cacheEnabled
+            com.rymplayer.playback.CachePreference.setEnabled(ctx, cacheEnabled)
+            explainCache = true
+        }
+        if (explainCache) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { explainCache = false },
+                title = { Text("كاش الأغاني والأغلفة") },
+                text = { Text("إذا شغّلته، البرنامج يحتفظ بالأغاني والأغلفة لتقليل استهلاك النت وتسريع فتحها، لكنه يستخدم مساحة. إذا طفيته، يوفر مساحة لكن يحتاج ينزلها من جديد وقد يستهلك نت أكثر. التغيير ينطبق على الطلبات الجديدة، والكاش القديم ما ينحذف تلقائياً.") },
+                confirmButton = { TextButton({ explainCache = false }) { Text("فهمت") } },
+            )
+        }
         var overlayOk by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(android.provider.Settings.canDrawOverlays(ctx)) }
         fun notesAllowed() = android.os.Build.VERSION.SDK_INT < 33 ||
             androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED

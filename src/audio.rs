@@ -43,6 +43,7 @@ struct FileSource {
     channels: u16,
     rate: u32,
     duration: Option<Duration>,
+    _temporary: Option<Arc<crate::stream::TemporaryAudio>>,
 }
 
 impl FileSource {
@@ -89,6 +90,7 @@ impl FileSource {
             channels,
             rate,
             duration,
+            _temporary: None,
         };
         // Decode the first packet so the reported spec matches the real output.
         src.refill();
@@ -236,6 +238,11 @@ impl Audio {
     fn source(song: &crate::stream::Playable, gate: Option<(Arc<Meter>, u64)>, cue_in: bool) -> Result<(Chain, Option<Duration>, Arc<Meter>)> {
         let (src, seconds, id) = match song {
             crate::stream::Playable::File(path) => (FileSource::open(path)?, None, path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
+            crate::stream::Playable::Temporary(file) => {
+                let mut src = FileSource::open(&file.path)?;
+                src._temporary = Some(file.clone());
+                (src, None, file.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())
+            },
             crate::stream::Playable::Arriving(a) => (FileSource::from_source(Box::new(a.reader()), Some(&a.ext))?, a.seconds, a.id.clone()),
         };
         let d = src.total_duration().or(seconds.map(Duration::from_secs_f32));

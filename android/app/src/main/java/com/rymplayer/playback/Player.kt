@@ -442,7 +442,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
             val url = flac ?: Downloads.uriForAsync(context, t.videoId)?.toString()
                 ?: runCatching { Streams.playable(context, t.videoId) }
                     // No link (no internet): the song plays from what was kept when it was heard.
-                    .recoverCatching { e -> if (e is kotlinx.coroutines.CancellationException) throw e; SongCache.offlineUrl(context, t.videoId) ?: throw e }
+                    .recoverCatching { e -> if (e is kotlinx.coroutines.CancellationException) throw e; if (CachePreference.enabled(context)) SongCache.offlineUrl(context, t.videoId) ?: throw e else throw e }
                     .onFailure { if (it !is kotlinx.coroutines.CancellationException) message = "${com.rymplayer.tr("Can't play")}: ${it.message}" }
                     .getOrNull()
             if (url == null) {
@@ -464,7 +464,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
             c.prepare()
             c.play()
             // The whole song is kept for offline play while it plays.
-            SongCache.keyFor(t.videoId, url)?.takeIf { !url.startsWith("https://cache.rym/") }?.let { key ->
+            SongCache.keyFor(t.videoId, url)?.takeIf { CachePreference.enabled(context) && !url.startsWith("https://cache.rym/") }?.let { key ->
                 val ctx = context
                 scope.launch(kotlinx.coroutines.Dispatchers.IO) { SongCache.fill(ctx, key, url) }
             }
@@ -501,7 +501,7 @@ class Player(private val context: Context, private val scope: CoroutineScope) {
         if (useVlc && Vlc.installed(context)) return null
         val url = Downloads.uriForAsync(context, t.videoId)?.toString()
             ?: runCatching { Streams.playable(context, t.videoId) }.getOrNull()
-            ?: SongCache.offlineUrl(context, t.videoId)
+            ?: (if (CachePreference.enabled(context)) SongCache.offlineUrl(context, t.videoId) else null)
             ?: return null
         if (index + 1 != i || queue.getOrNull(i)?.videoId != t.videoId) return null
         countListening()

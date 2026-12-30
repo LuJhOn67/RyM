@@ -452,6 +452,13 @@ impl App {
                 a.save_config();
                 a.toast(a.tr("التغيير يشتغل من الأغنية الجاية", "The change applies to the next song").to_string());
             }),
+            self.switch("كاش الأغاني والأغلفة", "Cache songs and covers", self.config.media_cache, |a| {
+                a.config.media_cache ^= true;
+                a.save_config();
+                let title = a.tr("كاش الأغاني والأغلفة", "Song and cover cache").to_string();
+                let text = a.tr("تشغيل الكاش يوفر النت ويسرّع إعادة الفتح لكنه يستخدم مساحة. إطفاؤه يوفر مساحة لكنه يحتاج نت أكثر. التغيير للأغاني الجديدة؛ الكاش القديم ما ينحذف تلقائياً.", "Cache saves data and speeds up repeat playback but uses disk space. Turning it off saves space but uses more data. It applies to new songs; existing cache is not deleted.").to_string();
+                a.rt.spawn_blocking(move || { rfd::MessageDialog::new().set_title(title).set_description(text).show(); });
+            }),
             self.switch("تخطي الصمت", "Skip silence", self.config.skip_silence, |a| {
                 a.config.skip_silence ^= true;
                 a.save_sound();

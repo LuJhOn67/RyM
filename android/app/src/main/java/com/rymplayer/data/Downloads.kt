@@ -129,13 +129,14 @@ object Downloads {
         // file playback uses (about 160 kbps, in seconds).
         val best = best && !cookie.isNullOrBlank()
         val tmp = File(ctx.cacheDir, "saving").apply { mkdirs() }
-        val audio = runCatching { com.rymplayer.playback.SongCache.saveTo(ctx, t.videoId, tmp, best) }.getOrNull()
+        suspend fun playerFile(): File = if (com.rymplayer.playback.CachePreference.enabled(ctx)) Streams.audioFile(ctx, t.videoId) else Streams.downloadForSave(ctx, t.videoId, tmp)
+        val audio = (if (com.rymplayer.playback.CachePreference.enabled(ctx)) runCatching { com.rymplayer.playback.SongCache.saveTo(ctx, t.videoId, tmp, best) }.getOrNull() else null)
             ?: if (best && isYouTube(t.videoId)) {
                 runCatching { Streams.bestFile(t.videoId, tmp) }
                     .onFailure { android.util.Log.w("RyM", "YouTube Music's player gave no file for ${t.videoId}, using the player's file", it) }
-                    .getOrElse { Streams.audioFile(ctx, t.videoId) }
+                    .getOrElse { playerFile() }
             } else {
-                Streams.audioFile(ctx, t.videoId)
+                playerFile()
             }
         try {
             val mp4 = audio.extension == "m4a"

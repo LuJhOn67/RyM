@@ -164,12 +164,12 @@ impl Arriving {
         seconds: Option<f32>,
         save_to: PathBuf,
     ) -> Result<Arriving> {
-        Self::start_with_mode(url, headers, ext, seconds, save_to, USE_RAM.load(Ordering::Relaxed)).await
+        Self::start_with_mode(url, headers, ext, seconds, save_to, USE_RAM.load(Ordering::Relaxed), crate::stream::media_cache_enabled()).await
     }
 
     async fn start_with_mode(
         url: String, headers: Vec<(String, String)>, ext: String,
-        seconds: Option<f32>, save_to: PathBuf, in_ram: bool,
+        seconds: Option<f32>, save_to: PathBuf, in_ram: bool, keep_cache: bool,
     ) -> Result<Arriving> {
         let shared = Arc::new(Shared {
             data: Mutex::new(Storage::new(in_ram, &save_to)?),
@@ -188,7 +188,7 @@ impl Arriving {
             }
             worker.done.store(true, Ordering::Release);
             worker.arrived.notify_all();
-            if result.is_ok() {
+            if result.is_ok() && keep_cache {
                 // Keep the song for next time: written aside, then moved in, so the cache never
                 // holds half a file. Written straight from the buffer (no second copy in memory).
                 let _ = tokio::task::spawn_blocking(move || save_cache(&worker, &save_to)).await;
@@ -657,12 +657,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn disabled_cache_does_not_keep_streamed_song() {
+        let data: Arc<Vec<u8>> = Arc::new((0..(1 << 20)).map(|i| (i % 251) as u8).collect());
+        let dir = std::env::temp_dir().join(format!("rym-no-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = dir.join("song.webm");
+        let stream = Arriving::start_with_mode(serve(data.clone()), Vec::new(), "webm".into(), None, cache.clone(), false, false).await.unwrap();
+        let mut reader = stream.reader();
+        let got = tokio::task::spawn_blocking(move || { let mut out = Vec::new(); reader.read_to_end(&mut out).unwrap(); out }).await.unwrap();
+        assert_eq!(got, *data);
+        drop(stream);
+        for _ in 0..200 {
+            if std::fs::read_dir(&dir).unwrap().next().is_none() { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!cache.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn disk_stream_reads_seeks_and_cleans_its_temporary_file() {
         let data: Arc<Vec<u8>> = Arc::new((0..(2 << 20) + 777).map(|i| (i * 11 % 251) as u8).collect());
         let dir = std::env::temp_dir().join(format!("rym-disk-stream-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let cache = dir.join("song.webm");
-        let stream = Arriving::start_with_mode(serve(data.clone()), Vec::new(), "webm".into(), None, cache.clone(), false).await.unwrap();
+        let stream = Arriving::start_with_mode(serve(data.clone()), Vec::new(), "webm".into(), None, cache.clone(), false, true).await.unwrap();
         let temp = match &*stream.shared.data.lock().unwrap() {
             Storage::Disk { path, .. } => path.clone(),
             Storage::Memory(_) => panic!("disk mode used RAM"),
@@ -701,7 +721,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("song.webm");
         let started = std::time::Instant::now();
-        let a = Arriving::start(url, Vec::new(), "webm".into(), None, file.clone()).await.unwrap();
+        let a = Arriving::start_with_mode(url, Vec::new(), "webm".into(), None, file.clone(), true, true).await.unwrap();
         // Ready to play long before the whole song is in.
         assert!(!a.shared.done.load(Ordering::Acquire), "returned only after the whole song: {:?}", started.elapsed());
         // The reader gives the whole song, waiting where it's ahead, and can jump around.

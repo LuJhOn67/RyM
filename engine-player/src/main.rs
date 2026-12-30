@@ -1043,6 +1043,7 @@ fn cache_key(id: &str) -> String {
 }
 
 fn read_cached_thumb(key: &str) -> Option<Vec<u8>> {
+    if !rymplayer::stream::media_cache_enabled() { return None; }
     let expected = (ui::THUMB * ui::THUMB * 4) as usize;
     let p = cover_cache_dir().join(format!("thumb_{}.rgba", cache_key(key)));
     std::fs::read(&p).ok().filter(|raw| raw.len() == expected)
@@ -1050,6 +1051,7 @@ fn read_cached_thumb(key: &str) -> Option<Vec<u8>> {
 
 /// Keeps at most `keep` newest files in `engine-cache/` so disk usage stays bounded.
 fn prune_cover_cache(keep: usize) {
+    if !rymplayer::stream::media_cache_enabled() { return; }
     let Ok(entries) = std::fs::read_dir(cover_cache_dir()) else { return };
     let mut files: Vec<_> = entries
         .flatten()
@@ -1090,6 +1092,7 @@ fn write_cover_cache(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()
 }
 
 fn load_cached_cover(track: &Track) -> Option<image::RgbaImage> {
+    if !rymplayer::stream::media_cache_enabled() { return None; }
     let p = cover_cache_dir().join(format!("cover_{}.jpg", cache_key(&thumb_key(track))));
     match read_cover_image(&p) {
         Some(i) => Some(i.to_rgba8()),
@@ -1125,14 +1128,16 @@ async fn fetch_cover_limited(url: &str, limit: usize) -> Option<Vec<u8>> {
 /// Song `i`'s cover, cached atomically on disk so reopening the app shows it immediately.
 async fn cover(t: &Track, size: (u32, u32)) -> Option<(image::RgbaImage, image::RgbaImage)> {
     let cache_p = cover_cache_dir().join(format!("cover_{}.jpg", cache_key(&thumb_key(t))));
-    let img = if let Some(i) = read_cover_image(&cache_p) {
+    let img = if let Some(i) = rymplayer::stream::media_cache_enabled().then(|| read_cover_image(&cache_p)).flatten() {
         i
     } else {
         let url = rymplayer::api::thumb_sized(t.thumb.as_deref()?, 544);
         let bytes = fetch_cover(&url).await?;
         let img = image::load_from_memory(&bytes).ok()?;
-        let _ = std::fs::create_dir_all(cover_cache_dir());
-        let _ = write_cover_cache(&cache_p, &bytes);
+        if rymplayer::stream::media_cache_enabled() {
+            let _ = std::fs::create_dir_all(cover_cache_dir());
+            let _ = write_cover_cache(&cache_p, &bytes);
+        }
         img
     };
     // Cropped to the picture's shape, not squashed into it; and whole, square, for the UI.
@@ -1183,8 +1188,10 @@ async fn small_cover_keyed(key: &str, t: &Track) -> Option<Vec<u8>> {
     let bytes = fetch_cover(&url).await?;
     let img = image::load_from_memory(&bytes).ok()?;
     let raw = img.resize_to_fill(ui::THUMB, ui::THUMB, image::imageops::FilterType::Triangle).to_rgba8().into_raw();
-    let _ = std::fs::create_dir_all(cover_cache_dir());
-    let _ = write_cover_cache(&cache_p, &raw);
+    if rymplayer::stream::media_cache_enabled() {
+        let _ = std::fs::create_dir_all(cover_cache_dir());
+        let _ = write_cover_cache(&cache_p, &raw);
+    }
     Some(raw)
 }
 
@@ -2694,6 +2701,7 @@ fn has_video(t: &Track) -> bool {
 fn apply_settings(c: &rymplayer::config::Config) {
     CALM.set(c.less_motion);
     rymplayer::arriving::use_ram(c.buffer_song_in_ram);
+    rymplayer::stream::set_media_cache(c.media_cache);
     rymplayer::i18n::set_arabic(c.arabic);
     rymplayer::fx::set(c.fx());
     rymplayer::stream::use_source(c.source);
@@ -2995,6 +3003,8 @@ fn main() {
         rymplayer::crash::record("RyM Engine", &at, &what);
         eprintln!("RyM Engine crashed at {at}: {what}");
     }));
+    let config = rymplayer::config::Config::load();
+    apply_settings(&config);
     // Where the last session ended: its queue, song and position; else RyM's recent songs.
     let session = rymplayer::session::load().filter(|s| !s.songs.is_empty());
     let (tracks, song0, at0) = match session {
@@ -3019,8 +3029,6 @@ fn main() {
     };
     let audio = rymplayer::audio::Audio::new().map_err(|e| eprintln!("no sound: {e}")).ok();
     // RyM's own sound: its last volume, speed and EQ.
-    let config = rymplayer::config::Config::load();
-    apply_settings(&config);
     if let Some(a) = &audio {
         a.set_volume(rymplayer::session::load().map_or(0.8, |s| s.volume).clamp(0.0, config.volume_max.clamp(1.0, 3.0)));
         a.set_speed(config.speed);

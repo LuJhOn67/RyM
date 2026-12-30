@@ -156,6 +156,30 @@ fun RymApp(vm: AppViewModel) {
     // Android 13+ asks before an app may show notifications (the music controls are one).
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val ctx = LocalContext.current
+    var cacheMobilePrompt by remember { mutableStateOf(false) }
+    var cacheMobileWarned by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val cm = ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            val cellular = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true &&
+                !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+            if (vm.signedIn == true && com.rymplayer.playback.CachePreference.warnMobile(com.rymplayer.playback.CachePreference.enabled(ctx), cellular, cacheMobileWarned)) {
+                cacheMobileWarned = true
+                cacheMobilePrompt = true
+            }
+            kotlinx.coroutines.delay(15_000)
+        }
+    }
+    if (cacheMobilePrompt) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { cacheMobilePrompt = false },
+            title = { Text("تستخدم نت الشريحة") },
+            text = { Text("الكاش مطفي، فإعادة تشغيل الأغاني وفتح الأغلفة ممكن تستهلك نت أكثر. تكدر تشغّله من الإعدادات حتى تقلل التنزيل المتكرر، ويستخدم مساحة بالجهاز.") },
+            confirmButton = { androidx.compose.material3.TextButton({ cacheMobilePrompt = false; vm.settingsOpen = true }) { Text("افتح إعداد الكاش") } },
+            dismissButton = { androidx.compose.material3.TextButton({ cacheMobilePrompt = false }) { Text("بعدين") } },
+        )
+    }
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED

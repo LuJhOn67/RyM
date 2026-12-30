@@ -414,6 +414,8 @@ pub struct Config {
     pub gapless: bool,
     /// Keep incoming audio in memory; off streams it through a temporary disk file.
     pub buffer_song_in_ram: bool,
+    /// Retain streamed songs and cover art on disk for reuse.
+    pub media_cache: bool,
     /// Downloaded songs kept under this many GB (0: no limit).
     pub cache_limit_gb: u32,
     /// Liked songs read from the account, at most this many.
@@ -685,6 +687,7 @@ impl Default for Config {
             sponsorblock: true,
             gapless: true,
             buffer_song_in_ram: true,
+            media_cache: false,
             cache_limit_gb: 5,
             liked_limit: 50_000,
             less_motion: false,
@@ -1221,6 +1224,9 @@ mod tests {
         let partial: Config = serde_json::from_str(r#"{"theme": 2}"#).unwrap();
         assert_eq!(partial.library_width, 28);
         assert!(partial.buffer_song_in_ram);
+        assert!(!partial.media_cache);
+        let enabled: Config = serde_json::from_str(r#"{"media_cache":true}"#).unwrap();
+        assert!(serde_json::from_str::<Config>(&serde_json::to_string(&enabled).unwrap()).unwrap().media_cache);
         let off: Config = serde_json::from_str(r#"{"buffer_song_in_ram":false}"#).unwrap();
         let saved = serde_json::to_string(&off).unwrap();
         assert!(!serde_json::from_str::<Config>(&saved).unwrap().buffer_song_in_ram);
