@@ -123,6 +123,29 @@
         assert!(result.is_none());
     }
 
+    #[test]
+    fn cover_fetch_limits_known_and_streamed_sizes() {
+        use std::io::{Read, Write};
+        for (header, body, expected) in [
+            ("Content-Length: 5\r\n", "hello", true),
+            ("Content-Length: 6\r\n", "", false),
+            ("Transfer-Encoding: chunked\r\n", "6\r\nabcdef\r\n0\r\n\r\n", false),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 4096];
+                let _ = stream.read(&mut request);
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\n{header}Connection: close\r\n\r\n{body}");
+            });
+            let result = tokio::runtime::Runtime::new().unwrap().block_on(super::fetch_cover_limited(&format!("http://{address}/cover"), 5));
+            server.join().unwrap();
+            assert_eq!(result.is_some(), expected);
+            if expected { assert_eq!(result.as_deref(), Some(&b"hello"[..])); }
+        }
+    }
+
 #[test]
 fn less_motion_makes_springs_jump() {
     super::CALM.set(true);

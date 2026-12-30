@@ -1577,6 +1577,85 @@ impl Lately {
 const HOUR: u64 = 60 * 60;
 const DAY: u64 = 24 * HOUR;
 
+/// Count liked artists and find radio matches in one pass, keeping liked songs in their order.
+fn liked_for_radio<'a>(liked: &'a [Track], seed_artist: &str, radio_artists: &HashSet<String>) -> (HashMap<String, usize>, Vec<&'a Track>) {
+    let mut counts = HashMap::new();
+    let mut matches = Vec::new();
+    for track in liked {
+        let artist = first_artist(&track.artist);
+        if !artist.is_empty() && (artist == seed_artist || radio_artists.contains(&artist)) {
+            matches.push(track);
+        }
+        *counts.entry(artist).or_default() += 1;
+    }
+    (counts, matches)
+}
+
+#[cfg(test)]
+mod liked_radio_checks {
+    use super::*;
+
+    fn old<'a>(liked: &'a [Track], seed: &str, radio: &HashSet<String>) -> (HashMap<String, usize>, Vec<&'a Track>) {
+        let mut counts = HashMap::new();
+        for track in liked {
+            *counts.entry(first_artist(&track.artist)).or_default() += 1;
+        }
+        let matches = liked.iter().filter(|track| {
+            let artist = first_artist(&track.artist);
+            !artist.is_empty() && (artist == seed || radio.contains(&artist))
+        }).collect();
+        (counts, matches)
+    }
+
+    fn tracks(count: usize) -> Vec<Track> {
+        (0..count).map(|i| Track {
+            video_id: i.to_string(), title: format!("Song {i}"),
+            artist: match i % 5 { 0 => "  Adele - Topic", 1 => "AdeleVEVO, Guest", 2 => "فنان عربي", 3 => "", _ => "Other & guest" }.into(),
+            album: String::new(), duration: String::new(), thumb: None, album_id: None, artist_id: None, link: None,
+        }).collect()
+    }
+
+    #[test]
+    fn liked_radio_matches_previous_counts_and_order() {
+        let liked = tracks(101);
+        for (seed, radio) in [("adele", HashSet::from(["فنان عربي".into()])), ("", HashSet::new()), ("other", HashSet::from(["adele".into()]))] {
+            let (a, b) = old(&liked, seed, &radio);
+            let (c, d) = liked_for_radio(&liked, seed, &radio);
+            assert_eq!(a, c);
+            assert_eq!(b.iter().map(|t| &t.video_id).collect::<Vec<_>>(), d.iter().map(|t| &t.video_id).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    #[ignore = "manual performance measurement"]
+    fn measure_liked_radio_preparation() {
+        use std::{hint::black_box, time::Instant};
+        let liked = tracks(10_000);
+        let radio = HashSet::from(["فنان عربي".into()]);
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for _ in 0..11 {
+            let start = Instant::now();
+            let mut counts: HashMap<String, usize> = HashMap::new();
+            for track in black_box(&liked) {
+                *counts.entry(first_artist(&track.artist)).or_default() += 1;
+            }
+            let matches = liked.iter().filter(|track| {
+                let artist = first_artist(&track.artist);
+                !artist.is_empty() && (artist == "adele" || radio.contains(&artist))
+            }).count();
+            black_box((counts, matches));
+            before.push(start.elapsed().as_secs_f64() * 1000.0);
+            let start = Instant::now();
+            black_box(liked_for_radio(black_box(&liked), "adele", &radio));
+            after.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        before.sort_by(f64::total_cmp);
+        after.sort_by(f64::total_cmp);
+        println!("10,000 liked songs median: before {:.3} ms, after {:.3} ms", before[5], after[5]);
+    }
+}
+
 /// Up next for the playing song (`seed`) from its radio: only its kind, songs by its artist and
 /// ones like it first, liked songs (same artist or an artist of the radio) one in four at
 /// most, nothing in `skip` (played or queued), no song twice. `heard`: first artists heard this
@@ -1596,11 +1675,8 @@ fn rank_up_next(notes: &mut Notes, radio: Vec<Track>, seed: &Track, liked: &[Tra
     notes.learn(kind, seed, &radio);
     let seed_artist = first_artist(&seed.artist);
     let seed_script = script(seed);
-    let mut liked_artists: HashMap<String, usize> = HashMap::new();
-    for t in liked {
-        *liked_artists.entry(first_artist(&t.artist)).or_default() += 1;
-    }
     let radio_artists: HashSet<String> = radio.iter().map(|t| first_artist(&t.artist)).collect();
+    let (liked_artists, liked_ones) = liked_for_radio(liked, &seed_artist, &radio_artists);
     // The playing song's feel (tempo and energy), when it was measured.
     let seed_feel = crate::feel::get(&seed.video_id);
     let level = discovery_level(notes.tried);
@@ -1608,13 +1684,9 @@ fn rank_up_next(notes: &mut Notes, radio: Vec<Track>, seed: &Track, liked: &[Tra
     let mut ids: HashSet<String> = HashSet::from([seed.video_id.clone()]);
     let mut keys: HashSet<String> = HashSet::from([same_song_key(seed)]);
     let len = radio.len().max(1) as i32;
-    let liked_ones = liked.iter().filter(|t| {
-        let a = first_artist(&t.artist);
-        !a.is_empty() && (a == seed_artist || radio_artists.contains(&a))
-    });
     let from_radio = radio.into_iter().enumerate().map(|(i, t)| (t, 30 - 30 * i as i32 / len, false));
     let mut cands = Vec::new();
-    for (t, base, is_liked) in from_radio.chain(liked_ones.cloned().map(|t| (t, 0, true))) {
+    for (t, base, is_liked) in from_radio.chain(liked_ones.into_iter().cloned().map(|t| (t, 0, true))) {
         if t.link.is_some() || t.video_id.is_empty() || skip.contains(&t.video_id) || notes.hidden.contains(&t.video_id) {
             continue;
         }

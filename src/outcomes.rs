@@ -298,8 +298,9 @@ pub fn beta_draw(a: u32, b: u32, mut uniform: impl FnMut() -> f32) -> f32 {
     let k = (a + b).max(1) as f32 / 60.0;
     let (a, b) = if k > 1.0 { (((a as f32) / k).round().max(1.0) as u32, ((b as f32) / k).round().max(1.0) as u32) } else { (a, b) };
     let mut u: Vec<f32> = (0..a + b - 1).map(|_| uniform()).collect();
-    u.sort_by(f32::total_cmp);
-    u.get(a as usize - 1).copied().unwrap_or(0.5)
+    if a as usize > u.len() { return 0.5; }
+    let (_, selected, _) = u.select_nth_unstable_by(a as usize - 1, f32::total_cmp);
+    *selected
 }
 
 /// An artist's points for today's kind of day (see [`day_boost_from`]).
@@ -466,6 +467,28 @@ mod tests {
         assert!(good > 0.8 && bad < 0.2, "{good} {bad}");
         let spread = unknown.iter().cloned().fold(0f32, f32::max) - unknown.iter().cloned().fold(1f32, f32::min);
         assert!(spread > 0.9, "an unknown artist's draws spread wide: {spread}");
+    }
+
+    #[test]
+    fn beta_selection_matches_sorting_and_uses_the_same_random_draws() {
+        for &(a, b) in &[(0, 0), (1, 1), (2, 8), (20, 3), (29, 31), (1, 100_000), (500, 900)] {
+            for seed in 1..=50u64 {
+                let mut state = seed;
+                let mut draws = Vec::new();
+                let selected = beta_draw(a, b, || {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    let value = (state >> 40) as f32 / (1u64 << 24) as f32;
+                    draws.push(value);
+                    value
+                });
+                let (a, b) = (a.max(1), b.max(1));
+                let scale = (a + b).max(1) as f32 / 60.0;
+                let (a, b) = if scale > 1.0 { (((a as f32) / scale).round().max(1.0) as u32, ((b as f32) / scale).round().max(1.0) as u32) } else { (a, b) };
+                assert_eq!(draws.len(), (a + b - 1) as usize);
+                draws.sort_by(f32::total_cmp);
+                assert_eq!(selected, draws[a as usize - 1]);
+            }
+        }
     }
 
     #[test]

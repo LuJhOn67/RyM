@@ -1104,10 +1104,22 @@ fn load_cached_cover(track: &Track) -> Option<image::RgbaImage> {
 
 /// Share connections between cover requests and reject unsuccessful responses.
 async fn fetch_cover(url: &str) -> Option<Vec<u8>> {
+    fetch_cover_limited(url, 12 * 1024 * 1024).await
+}
+
+/// Bound the encoded download even when the server doesn't report its size.
+async fn fetch_cover_limited(url: &str, limit: usize) -> Option<Vec<u8>> {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     let client = CLIENT.get_or_init(|| reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15)).build().unwrap_or_default());
-    Some(client.get(url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?.to_vec())
+    let mut response = client.get(url).send().await.ok()?.error_for_status().ok()?;
+    if response.content_length().is_some_and(|size| size > limit as u64) { return None; }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if chunk.len() > limit.saturating_sub(bytes.len()) { return None; }
+        bytes.extend_from_slice(&chunk);
+    }
+    Some(bytes)
 }
 
 /// Song `i`'s cover, cached atomically on disk so reopening the app shows it immediately.
