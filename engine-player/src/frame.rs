@@ -137,7 +137,11 @@ impl App {
         // The screen behind the window: its corner in the monitor's pixels, and whether a picture is in.
         // A maximized or full-screen window has no edges to bend at.
         let edged = !g.window.is_maximized() && g.window.fullscreen().is_none();
-        let flags = glass::flags(g.config.format.is_srgb(), self.song_color, self.look.light) + if edged { glass::EDGES } else { 0.0 } + if self.look.bg.is_some() { glass::THEMED } else { 0.0 };
+        #[cfg(target_os = "linux")]
+        let hypr_flag = if g.hyprland_refraction { glass::HYPRLAND_GLASS } else { 0.0 };
+        #[cfg(not(target_os = "linux"))]
+        let hypr_flag = 0.0;
+        let flags = glass::flags(g.config.format.is_srgb(), self.song_color, self.look.light) + if edged { glass::EDGES } else { 0.0 } + if self.look.bg.is_some() { glass::THEMED } else { 0.0 } + hypr_flag;
         #[cfg(windows)]
         let cap = match &self.capture {
             Some(c) if c.total() > 0 && g.glass.desk_idx.is_some() => {
@@ -147,7 +151,7 @@ impl App {
             _ => [0.0, 0.0, 0.0, flags],
         };
         #[cfg(target_os = "linux")]
-        let cap = if self.see_through() { [1.0 - self.clear, 0.0, 0.0, flags + 32.0] } else { [0.0, 0.0, 0.0, flags] };
+        let cap = if self.see_through() { [1.0 - self.clear, 0.0, 0.0, flags + glass::COMPOSITOR_DESKTOP] } else { [0.0, 0.0, 0.0, flags] };
         #[cfg(not(any(windows, target_os = "linux")))]
         let cap = [0.0, 0.0, 0.0, flags];
         // The drops fall on the glass shapes and on what the UI drew this frame (covers, buttons).

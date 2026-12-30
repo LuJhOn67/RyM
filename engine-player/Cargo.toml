@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 # The renderer itself, in its own repository.
-rym-engine = { git = "https://github.com/LuJhOn67/rym-engine", rev = "17549a7caf5f8cdef6e5a6494367657b1c0e2c88" }
+rym-engine = { git = "https://github.com/LuJhOn67/rym-engine", rev = "eb87cac2faa91aede539c9b2c8d85dff8a312061" }
 wgpu = "30.0.2"
 winit = "0.30.13"
 cosmic-text = "0.19"
