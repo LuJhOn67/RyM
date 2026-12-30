@@ -2681,6 +2681,7 @@ fn has_video(t: &Track) -> bool {
 /// Hands the library the settings it keeps for itself, as RyM's own window does.
 fn apply_settings(c: &rymplayer::config::Config) {
     CALM.set(c.less_motion);
+    rymplayer::arriving::use_ram(c.buffer_song_in_ram);
     rymplayer::i18n::set_arabic(c.arabic);
     rymplayer::fx::set(c.fx());
     rymplayer::stream::use_source(c.source);

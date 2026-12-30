@@ -447,6 +447,11 @@ impl App {
                 a.config.gapless ^= true;
                 a.save_config();
             }),
+            self.switch("تخزين الأغنية بالرام (إذا طافي يستخدم القرص)", "Buffer song in RAM (off uses disk)", self.config.buffer_song_in_ram, |a| {
+                a.config.buffer_song_in_ram ^= true;
+                a.save_config();
+                a.toast(a.tr("التغيير يشتغل من الأغنية الجاية", "The change applies to the next song").to_string());
+            }),
             self.switch("تخطي الصمت", "Skip silence", self.config.skip_silence, |a| {
                 a.config.skip_silence ^= true;
                 a.save_sound();

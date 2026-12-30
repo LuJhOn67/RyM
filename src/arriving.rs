@@ -2,7 +2,7 @@
 //! decoder reads from what has arrived and waits for the rest. When the whole song is in, it's
 //! saved to the cache so the next play opens the file.
 
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -19,13 +19,121 @@ const RANGE: u64 = 4 << 20;
 /// A link that sends nothing for this long is given up on (the caller tries another way).
 const FIRST_BYTES_WITHIN: Duration = Duration::from_secs(12);
 
+static USE_RAM: AtomicBool = AtomicBool::new(true);
+static TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Choose storage for subsequently opened streams. Existing streams keep their current storage.
+pub fn use_ram(enabled: bool) {
+    USE_RAM.store(enabled, Ordering::Relaxed);
+}
+
+enum Storage {
+    Memory(Vec<u8>),
+    Disk { file: Option<std::fs::File>, path: PathBuf, len: u64 },
+}
+
+impl Storage {
+    fn new(in_ram: bool, save_to: &std::path::Path) -> io::Result<Self> {
+        if in_ram { return Ok(Self::Memory(Vec::new())); }
+        let dir = save_to.parent().ok_or_else(|| io::Error::other("no cache directory"))?;
+        std::fs::create_dir_all(dir)?;
+        loop {
+            let n = TEMP_ID.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!(".rym-stream-{}-{n}.tmp", std::process::id()));
+            match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
+                Ok(file) => return Ok(Self::Disk { file: Some(file), path, len: 0 }),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn len(&self) -> u64 {
+        match self { Self::Memory(data) => data.len() as u64, Self::Disk { len, .. } => *len }
+    }
+
+    fn reserve(&mut self, total: u64) {
+        if let Self::Memory(data) = self
+            && let Ok(total) = usize::try_from(total)
+        {
+            let need = total.saturating_sub(data.len());
+            if data.capacity() - data.len() < need { data.reserve_exact(need); }
+        }
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Memory(data) => data.extend_from_slice(bytes),
+            Self::Disk { file, len, .. } => {
+                let file = file.as_mut().ok_or_else(|| io::Error::other("stream file closed"))?;
+                file.seek(SeekFrom::Start(*len))?;
+                file.write_all(bytes)?;
+                *len += bytes.len() as u64;
+            }
+        }
+        Ok(())
+    }
+
+    fn read_at(&mut self, pos: u64, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Memory(data) => {
+                let n = buf.len().min(data.len().saturating_sub(pos as usize));
+                buf[..n].copy_from_slice(&data[pos as usize..pos as usize + n]);
+                Ok(n)
+            }
+            Self::Disk { file, .. } => {
+                let file = file.as_mut().ok_or_else(|| io::Error::other("stream file closed"))?;
+                file.seek(SeekFrom::Start(pos))?;
+                file.read(buf)
+            }
+        }
+    }
+
+}
+
+impl Drop for Storage {
+    fn drop(&mut self) {
+        if let Self::Disk { file, path, .. } = self {
+            drop(file.take());
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 struct Shared {
-    data: Mutex<Vec<u8>>,
+    data: Mutex<Storage>,
     arrived: Condvar,
     /// The song's size once the server said it (0 until then).
     total: AtomicU64,
     done: AtomicBool,
     failed: Mutex<Option<String>>,
+}
+
+fn save_cache(shared: &Shared, destination: &std::path::Path) -> io::Result<()> {
+    let part = destination.with_extension(format!("{}-{}.part", std::process::id(), TEMP_ID.fetch_add(1, Ordering::Relaxed)));
+    let disk = {
+        let mut data = shared.data.lock().unwrap();
+        match &mut *data {
+            Storage::Disk { file, path, .. } => {
+                file.as_mut().ok_or_else(|| io::Error::other("stream file closed"))?.flush()?;
+                Some(path.clone())
+            }
+            Storage::Memory(_) => None,
+        }
+    };
+    // The file-backed reader must not wait for a copy of the whole song.
+    let written = if let Some(path) = disk {
+        std::fs::copy(path, &part).map(|_| ())
+    } else {
+        let data = shared.data.lock().unwrap();
+        match &*data {
+            Storage::Memory(data) => std::fs::write(&part, data),
+            Storage::Disk { .. } => unreachable!(),
+        }
+    };
+    let result = written.and_then(|_| std::fs::rename(&part, destination));
+    if result.is_err() { let _ = std::fs::remove_file(&part); }
+    result
 }
 
 /// A song on its way. Cloning shares the same download.
@@ -56,8 +164,15 @@ impl Arriving {
         seconds: Option<f32>,
         save_to: PathBuf,
     ) -> Result<Arriving> {
+        Self::start_with_mode(url, headers, ext, seconds, save_to, USE_RAM.load(Ordering::Relaxed)).await
+    }
+
+    async fn start_with_mode(
+        url: String, headers: Vec<(String, String)>, ext: String,
+        seconds: Option<f32>, save_to: PathBuf, in_ram: bool,
+    ) -> Result<Arriving> {
         let shared = Arc::new(Shared {
-            data: Mutex::new(Vec::new()),
+            data: Mutex::new(Storage::new(in_ram, &save_to)?),
             arrived: Condvar::new(),
             total: AtomicU64::new(0),
             done: AtomicBool::new(false),
@@ -76,11 +191,7 @@ impl Arriving {
             if result.is_ok() {
                 // Keep the song for next time: written aside, then moved in, so the cache never
                 // holds half a file. Written straight from the buffer (no second copy in memory).
-                let part = save_to.with_extension("part");
-                let written = std::fs::write(&part, worker.data.lock().unwrap().as_slice()).is_ok();
-                if written && std::fs::rename(&part, &save_to).is_err() {
-                    let _ = std::fs::remove_file(&part);
-                }
+                let _ = tokio::task::spawn_blocking(move || save_cache(&worker, &save_to)).await;
             }
         });
         // Wait for the start of the song (or the end, or a failure), up to FIRST_BYTES_WITHIN.
@@ -90,7 +201,7 @@ impl Arriving {
                 return Err(anyhow!("no audio arrived in {} s", FIRST_BYTES_WITHIN.as_secs()));
             }
             let have = shared.data.lock().unwrap().len();
-            if have >= START_AFTER || shared.done.load(Ordering::Acquire) {
+            if have >= START_AFTER as u64 || shared.done.load(Ordering::Acquire) {
                 if have == 0 {
                     let why = shared.failed.lock().unwrap().clone().unwrap_or_else(|| "no audio arrived".into());
                     return Err(anyhow!(why));
@@ -234,10 +345,7 @@ async fn fetch_range(url: &str, headers: &[(String, String)], shared: &Arc<Share
             shared.total.store(t, Ordering::Relaxed);
             // The whole size at once: a growing buffer would take up to twice the song.
             let mut data = shared.data.lock().unwrap();
-            let need = (t as usize).saturating_sub(data.len());
-            if data.capacity() - data.len() < need {
-                data.reserve_exact(need);
-            }
+            data.reserve(t);
         }
         if whole && *pos > 0 {
             // A whole-song answer to a request for the middle: what arrived would come twice.
@@ -245,7 +353,7 @@ async fn fetch_range(url: &str, headers: &[(String, String)], shared: &Arc<Share
         }
         let before = *pos;
         while let Some(chunk) = resp.chunk().await.map_err(retry)? {
-            shared.data.lock().unwrap().extend_from_slice(&chunk);
+            shared.data.lock().unwrap().append(&chunk).map_err(|e| Fail::Stop(anyhow!("audio storage: {e}")))?;
             *pos += chunk.len() as u64;
             shared.arrived.notify_all();
             if nobody_listens() {
@@ -324,14 +432,15 @@ pub struct ArrivingReader {
 
 impl Read for ArrivingReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() { return Ok(0); }
         let mut data = self.shared.data.lock().unwrap();
         loop {
-            let have = data.len() as u64;
+            let have = data.len();
             if self.pos < have {
                 let n = buf.len().min((have - self.pos) as usize);
-                buf[..n].copy_from_slice(&data[self.pos as usize..self.pos as usize + n]);
-                self.pos += n as u64;
-                return Ok(n);
+                let read = data.read_at(self.pos, &mut buf[..n])?;
+                self.pos += read as u64;
+                return Ok(read);
             }
             if self.shared.done.load(Ordering::Acquire) {
                 return match self.shared.failed.lock().unwrap().clone() {
@@ -545,6 +654,43 @@ mod tests {
         .unwrap();
         assert!(all == *data, "{} of {} bytes after two drops", all.len(), data.len());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn disk_stream_reads_seeks_and_cleans_its_temporary_file() {
+        let data: Arc<Vec<u8>> = Arc::new((0..(2 << 20) + 777).map(|i| (i * 11 % 251) as u8).collect());
+        let dir = std::env::temp_dir().join(format!("rym-disk-stream-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = dir.join("song.webm");
+        let stream = Arriving::start_with_mode(serve(data.clone()), Vec::new(), "webm".into(), None, cache.clone(), false).await.unwrap();
+        let temp = match &*stream.shared.data.lock().unwrap() {
+            Storage::Disk { path, .. } => path.clone(),
+            Storage::Memory(_) => panic!("disk mode used RAM"),
+        };
+        let mut reader = stream.reader();
+        let (bytes, slice) = tokio::task::spawn_blocking(move || {
+            reader.seek(SeekFrom::Start(1 << 20)).unwrap();
+            let mut slice = [0; 32];
+            reader.read_exact(&mut slice).unwrap();
+            reader.seek(SeekFrom::Start(0)).unwrap();
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).unwrap();
+            (bytes, slice)
+        }).await.unwrap();
+        assert_eq!(bytes, *data);
+        assert_eq!(&slice, &data[1 << 20..(1 << 20) + 32]);
+        for _ in 0..200 {
+            if cache.exists() { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(std::fs::read(&cache).unwrap(), *data);
+        drop(stream);
+        for _ in 0..200 {
+            if !temp.exists() { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!temp.exists(), "temporary stream was not removed");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
